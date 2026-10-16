@@ -6,6 +6,7 @@ using SecondMonitor.Agent.Capture;
 using SecondMonitor.Agent.Configuration;
 using SecondMonitor.Agent.Input;
 using SecondMonitor.Agent.Session;
+using SecondMonitor.Agent.Streaming;
 using SecondMonitor.Agent.VirtualDisplay;
 
 namespace SecondMonitor.Agent.Networking;
@@ -575,7 +576,11 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             {
                 var lease = await _sessionManager.BeginNegotiationAsync(sessionToken, targetDisplayIndex, width, height, fps, nowUtc).ConfigureAwait(false);
 
-                _adaptiveQualityController?.Reset();
+                QualityProfileLevel initialProfile = (width >= 1920 && fps >= 60)
+                    ? QualityProfileLevel.Ultra
+                    : (width >= 1920 ? QualityProfileLevel.High : QualityProfileLevel.Balanced);
+
+                _adaptiveQualityController?.Reset(initialProfile);
                 _iceRestartCoordinator?.CancelActiveRecovery();
                 await TeardownStreamSessionInternalAsync().ConfigureAwait(false);
                 _iceQueue.Reset();

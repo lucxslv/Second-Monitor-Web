@@ -141,4 +141,17 @@ public sealed class AdaptiveQualityControllerTests
         Assert.False(r3.ProfileChanged);
         Assert.Equal(QualityProfileLevel.Balanced, controller.CurrentProfile.Level);
     }
+
+    [Fact]
+    public void Controller_ResetToUltra_Configures1080p60WithHighBitrate()
+    {
+        var controller = new AdaptiveQualityController();
+        controller.Reset(QualityProfileLevel.Ultra);
+
+        Assert.Equal(QualityProfileLevel.Ultra, controller.CurrentProfile.Level);
+        Assert.Equal(1920, controller.CurrentProfile.TargetWidth);
+        Assert.Equal(1080, controller.CurrentProfile.TargetHeight);
+        Assert.Equal(60, controller.CurrentProfile.TargetFps);
+        Assert.True(controller.CurrentProfile.TargetBitrateKbps >= 10000);
+    }
 }

@@ -9,7 +9,7 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
             [QualityProfileLevel.Low] = new(QualityProfileLevel.Low, "Low", 2000, 25, 1280, 720),
             [QualityProfileLevel.Balanced] = new(QualityProfileLevel.Balanced, "Balanced", 3500, 30, 1280, 720),
             [QualityProfileLevel.High] = new(QualityProfileLevel.High, "High", 6000, 30, 1920, 1080),
-            [QualityProfileLevel.Ultra] = new(QualityProfileLevel.Ultra, "Ultra", 10000, 60, 1920, 1080),
+            [QualityProfileLevel.Ultra] = new(QualityProfileLevel.Ultra, "Ultra", 12000, 60, 1920, 1080),
         };
 
     private readonly object _syncLock = new();
