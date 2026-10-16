@@ -324,6 +324,9 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
 
         try
         {
+            bool hasSeenWindowOrContent = false;
+            int emptyFrameCheckCount = 0;
+
             while (!workerCt.IsCancellationRequested)
             {
                 CaptureRequest request;
@@ -364,10 +367,18 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
                         CopyPixelOperation.SourceCopy);
 
                     // Se for monitor virtual estendido e nenhuma janela estiver aberta nele (tela preta do Windows),
-                    // desenha o fundo instrucional informativo para que o usuário veja a tela ativa no Chromebook
-                    if (!display.IsPrimary && IsDisplayFrameEmpty(sourceBitmap, display.Width, display.Height))
+                    // desenha o fundo instrucional informativo apenas nos primeiros frames de inicialização.
+                    if (!display.IsPrimary && !hasSeenWindowOrContent && emptyFrameCheckCount < 10)
                     {
-                        DrawVirtualDisplayPlaceholder(gSource, display.Width, display.Height);
+                        emptyFrameCheckCount++;
+                        if (IsDisplayFrameEmpty(sourceBitmap, display.Width, display.Height))
+                        {
+                            DrawVirtualDisplayPlaceholder(gSource, display.Width, display.Height);
+                        }
+                        else
+                        {
+                            hasSeenWindowOrContent = true;
+                        }
                     }
 
                     DrawCursorOnGraphics(gSource, display);
@@ -465,23 +476,39 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
 
     private static bool IsDisplayFrameEmpty(Bitmap bitmap, int width, int height)
     {
-        // Amostra 36 pontos distribuídos na tela (grade 6x6)
-        int stepX = Math.Max(1, width / 7);
-        int stepY = Math.Max(1, height / 7);
-
-        for (int y = stepY; y < height; y += stepY)
+        var rect = new Rectangle(0, 0, width, height);
+        BitmapData data = bitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+        try
         {
-            for (int x = stepX; x < width; x += stepX)
+            unsafe
             {
-                Color c = bitmap.GetPixel(x, y);
-                if (c.R > 2 || c.G > 2 || c.B > 2)
+                byte* scan0 = (byte*)data.Scan0;
+                int stride = data.Stride;
+                int stepX = Math.Max(1, width / 7);
+                int stepY = Math.Max(1, height / 7);
+
+                for (int y = stepY; y < height; y += stepY)
                 {
-                    return false; // Conteúdo não-preto detectado (janela ou wallpaper presente)
+                    byte* row = scan0 + (y * stride);
+                    for (int x = stepX; x < width; x += stepX)
+                    {
+                        int offset = x * 3;
+                        byte b = row[offset];
+                        byte g = row[offset + 1];
+                        byte r = row[offset + 2];
+                        if (r > 2 || g > 2 || b > 2)
+                        {
+                            return false;
+                        }
+                    }
                 }
             }
+            return true;
         }
-
-        return true; // Tela 100% preta
+        finally
+        {
+            bitmap.UnlockBits(data);
+        }
     }
 
     private static void DrawVirtualDisplayPlaceholder(Graphics g, int width, int height)
