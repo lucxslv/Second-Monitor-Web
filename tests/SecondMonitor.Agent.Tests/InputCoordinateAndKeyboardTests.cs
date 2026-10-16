@@ -91,6 +91,8 @@ public sealed class InputCoordinateAndKeyboardTests
     [InlineData("ArrowRight", 0x27, true)]
     [InlineData("Delete", 0x2E, true)]
     [InlineData("F12", 0x7B, false)]
+    [InlineData("IntlRo", 0xC1, false)]
+    [InlineData("NumpadComma", 0xC2, false)]
     public void TryMapCode_ValidDomCodes_MapsToExpectedVirtualKeyAndExtendedFlag(
         string domCode,
         ushort expectedVk,

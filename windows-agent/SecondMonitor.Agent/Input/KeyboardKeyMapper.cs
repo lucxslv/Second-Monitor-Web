@@ -61,6 +61,8 @@ public static class KeyboardKeyMapper
         ["BracketRight"] = new(0xDD, false),
         ["Quote"] = new(0xDE, false),
         ["IntlBackslash"] = new(0xE2, false),
+        ["IntlRo"] = new(0xC1, false),
+        ["NumpadComma"] = new(0xC2, false),
         ["Numpad0"] = new(0x60, false),
         ["Numpad1"] = new(0x61, false),
         ["Numpad2"] = new(0x62, false),

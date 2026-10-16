@@ -7,14 +7,19 @@ namespace SecondMonitor.Agent.Input;
 
 public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
 {
+    private static readonly TimeSpan DisplayCacheTtl = TimeSpan.FromSeconds(2);
+
     private readonly AgentOptions _options;
     private readonly SessionManager _sessionManager;
     private readonly IScreenCaptureSource _screenCaptureSource;
     private readonly ILowLevelInputSender _inputSender;
     private readonly PressedInputStateTracker _stateTracker;
     private readonly object _rateLimitSync = new();
+    private readonly object _displayCacheSync = new();
     private readonly Queue<DateTimeOffset> _commandWindow = new();
 
+    private IReadOnlyList<DisplayInfo>? _cachedDisplays;
+    private DateTimeOffset _displaysCachedAtUtc = DateTimeOffset.MinValue;
     private volatile bool _isEnabled = true;
     private bool _disposed;
 
@@ -90,7 +95,7 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
         {
             case "mouse_move":
             {
-                if (!TryMoveCursorIfProvided(command.NormX, command.NormY, requireCoordinates: true))
+                if (!TryMoveCursorIfProvided(command.NormX, command.NormY, requireCoordinates: true, nowUtc))
                 {
                     return Complete(false, "INVALID_COORDINATES", startStamp, command.ClientTimestampMs);
                 }
@@ -107,15 +112,16 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
                     return Complete(false, "INVALID_BUTTON", startStamp, command.ClientTimestampMs);
                 }
 
+                bool isDown = action == "mouse_down";
                 if (command.NormX.HasValue && command.NormY.HasValue)
                 {
-                    if (!TryMoveCursorIfProvided(command.NormX, command.NormY, requireCoordinates: true))
+                    bool moved = TryMoveCursorIfProvided(command.NormX, command.NormY, requireCoordinates: true, nowUtc);
+                    if (!moved && isDown)
                     {
                         return Complete(false, "INVALID_COORDINATES", startStamp, command.ClientTimestampMs);
                     }
                 }
 
-                bool isDown = action == "mouse_down";
                 _inputSender.SendMouseButton(button, isDown);
                 _stateTracker.RecordMouseButton(button, isDown, nowUtc);
                 return Complete(true, "OK", startStamp, command.ClientTimestampMs);
@@ -180,14 +186,14 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
         }
     }
 
-    private bool TryMoveCursorIfProvided(double? normX, double? normY, bool requireCoordinates)
+    private bool TryMoveCursorIfProvided(double? normX, double? normY, bool requireCoordinates, DateTimeOffset nowUtc)
     {
         if (!normX.HasValue || !normY.HasValue)
         {
             return !requireCoordinates;
         }
 
-        DisplayInfo? targetDisplay = ResolveSelectedDisplay();
+        DisplayInfo? targetDisplay = ResolveSelectedDisplay(nowUtc);
         if (targetDisplay is null)
         {
             return false;
@@ -208,9 +214,22 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
         return true;
     }
 
-    private DisplayInfo? ResolveSelectedDisplay()
+    private DisplayInfo? ResolveSelectedDisplay(DateTimeOffset nowUtc)
     {
-        IReadOnlyList<DisplayInfo> displays = _screenCaptureSource.GetAvailableDisplays();
+        IReadOnlyList<DisplayInfo> displays;
+        lock (_displayCacheSync)
+        {
+            if (_cachedDisplays is null ||
+                _displaysCachedAtUtc == DateTimeOffset.MinValue ||
+                (nowUtc - _displaysCachedAtUtc) > DisplayCacheTtl)
+            {
+                _cachedDisplays = _screenCaptureSource.GetAvailableDisplays();
+                _displaysCachedAtUtc = nowUtc;
+            }
+
+            displays = _cachedDisplays;
+        }
+
         if (displays.Count == 0)
         {
             return new DisplayInfo(
@@ -256,6 +275,12 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
 
     private void HandleSessionStateChanged(SessionState nextState, string reason)
     {
+        lock (_displayCacheSync)
+        {
+            _cachedDisplays = null;
+            _displaysCachedAtUtc = DateTimeOffset.MinValue;
+        }
+
         if (nextState != SessionState.Connected)
         {
             ReleaseAllPressedInputs();

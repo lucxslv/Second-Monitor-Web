@@ -16,8 +16,13 @@ public sealed class InputCommandChannelTests
             new DisplayInfo(1, @"\\.\DISPLAY2", 1280, 720, 1920, 0, false),
         ];
 
+        public int GetAvailableDisplaysCallCount { get; private set; }
         public bool IsRunning => false;
-        public IReadOnlyList<DisplayInfo> GetAvailableDisplays() => _displays;
+        public IReadOnlyList<DisplayInfo> GetAvailableDisplays()
+        {
+            GetAvailableDisplaysCallCount++;
+            return _displays;
+        }
         public Task StartAsync(int displayIndex, int targetWidth, int targetHeight, CancellationToken ct) => Task.CompletedTask;
         public ValueTask<RawFrame?> CaptureFrameAsync(CancellationToken ct) => ValueTask.FromResult<RawFrame?>(null);
         public ValueTask StopAsync() => ValueTask.CompletedTask;
@@ -307,5 +312,54 @@ public sealed class InputCommandChannelTests
         string msg2 = await consoleProcessor.ExecuteCommandAsync('I');
         Assert.True(channel.IsEnabled);
         Assert.Contains("Controle Ativo", msg2);
+    }
+
+    [Fact]
+    public async Task ProcessCommand_MouseUpWithInvalidCoordinates_StillReleasesMouseButtonAndCachesDisplayEnumeration()
+    {
+        var options = new AgentOptions();
+        var (sessionManager, token, now) = await CreateConnectedSessionAsync(options);
+        var capture = new FakeScreenCaptureSource();
+        var sender = new RecordingInputSender();
+        var tracker = new PressedInputStateTracker();
+        using var channel = new InputCommandChannel(options, sessionManager, capture, sender, tracker);
+
+        // 1. Hold left mouse button
+        Assert.True(channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "mouse_down",
+            Button = "left",
+            NormX = 0.5,
+            NormY = 0.5,
+        }, now).Accepted);
+        Assert.Single(tracker.PressedMouseButtons);
+
+        // 2. [I2] Send 20 mouse_move events within 200ms -> GetAvailableDisplays should be cached (called only once)
+        for (int i = 0; i < 20; i++)
+        {
+            Assert.True(channel.ProcessCommand(new InputCommandDto
+            {
+                SessionToken = token,
+                Action = "mouse_move",
+                NormX = 0.5,
+                NormY = 0.5,
+            }, now.AddMilliseconds(5 * (i + 1))).Accepted);
+        }
+        Assert.Equal(1, capture.GetAvailableDisplaysCallCount);
+
+        // 3. [I1] Send mouse_up with NaN coordinates -> MUST still release the left mouse button!
+        var mouseUpResult = channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "mouse_up",
+            Button = "left",
+            NormX = double.NaN,
+            NormY = double.NaN,
+        }, now.AddMilliseconds(200));
+
+        Assert.True(mouseUpResult.Accepted);
+        Assert.Empty(tracker.PressedMouseButtons);
+        Assert.Contains((MouseButton.Left, false), sender.MouseButtons);
     }
 }
