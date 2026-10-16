@@ -21,9 +21,14 @@
 
     <div id="session-controls" class="session-controls" hidden>
       <select id="display-select" aria-label="Monitor"></select>
+      <select id="placement-select" aria-label="Posição do Monitor Virtual" hidden>
+        <option value="Right" selected>À Direita (Monitor 2)</option>
+        <option value="Left">À Esquerda (Monitor 2)</option>
+      </select>
       <select id="resolution-select" aria-label="Resolução">
         <option value="1280x720" selected>1280 × 720 (HD)</option>
         <option value="1366x768">1366 × 768</option>
+        <option value="1600x900">1600 × 900</option>
         <option value="1920x1080">1920 × 1080 (FHD)</option>
       </select>
       <select id="fps-select" aria-label="Taxa de Quadros">

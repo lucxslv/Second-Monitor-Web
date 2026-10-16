@@ -184,3 +184,41 @@ test('RemoteInputController uses DataChannel when open, falls back to WebSocket,
   assert.equal(ackStats.rttMs, 8);
   assert.equal(ackStats.processDurationMs, 0.42);
 });
+
+test('buildStartSessionPayload formats virtual display requests with placement, resolution and fallback cleanly', async () => {
+  const { buildStartSessionPayload } = await import('../src/session-builder.js');
+
+  // Virtual display request
+  const vddPayload = buildStartSessionPayload({
+    sessionToken: 'token-abc',
+    selectedDisplay: 'virtual',
+    resolution: '1920x1080',
+    fps: 60,
+    placement: 'Left',
+    fallbackDisplayIndex: 0
+  });
+
+  assert.equal(vddPayload.type, 'start_session');
+  assert.equal(vddPayload.sessionToken, 'token-abc');
+  assert.equal(vddPayload.useVirtualDisplay, true);
+  assert.equal(vddPayload.virtualDisplayPlacement, 'Left');
+  assert.equal(vddPayload.width, 1920);
+  assert.equal(vddPayload.height, 1080);
+  assert.equal(vddPayload.fps, 60);
+  assert.equal(vddPayload.displayIndex, 0);
+
+  // Physical monitor request
+  const physPayload = buildStartSessionPayload({
+    sessionToken: 'token-abc',
+    selectedDisplay: '1',
+    resolution: '1280x720',
+    fps: 30
+  });
+
+  assert.equal(physPayload.useVirtualDisplay, false);
+  assert.equal(physPayload.displayIndex, 1);
+  assert.equal(physPayload.width, 1280);
+  assert.equal(physPayload.height, 720);
+  assert.equal(physPayload.fps, 30);
+});
+

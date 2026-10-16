@@ -11,9 +11,11 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using SecondMonitor.Agent.Capture;
 using SecondMonitor.Agent.Configuration;
 using SecondMonitor.Agent.Input;
 using SecondMonitor.Agent.Session;
+using SecondMonitor.Agent.VirtualDisplay;
 using Xunit;
 
 namespace SecondMonitor.Agent.Tests;
@@ -22,9 +24,15 @@ public class M1AcceptanceIntegrationTests : IClassFixture<WebApplicationFactory<
 {
     private readonly WebApplicationFactory<Program> _factory;
     private readonly InMemoryLowLevelInputSender _inputSender = new();
+    private readonly InMemoryScreenCaptureSource _captureSource = new();
+    private readonly InMemoryVirtualDisplayDriverAdapter _vddAdapter;
+    private readonly InMemoryTopologyConfigurator _topologyConfigurator;
 
     public M1AcceptanceIntegrationTests(WebApplicationFactory<Program> factory)
     {
+        _vddAdapter = new InMemoryVirtualDisplayDriverAdapter(_captureSource);
+        _topologyConfigurator = new InMemoryTopologyConfigurator(_captureSource);
+
         _factory = factory.WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
@@ -32,8 +40,91 @@ public class M1AcceptanceIntegrationTests : IClassFixture<WebApplicationFactory<
             {
                 services.RemoveAll<ILowLevelInputSender>();
                 services.AddSingleton<ILowLevelInputSender>(_inputSender);
+                services.RemoveAll<IScreenCaptureSource>();
+                services.AddSingleton<IScreenCaptureSource>(_captureSource);
+                services.RemoveAll<IVirtualDisplayDriverAdapter>();
+                services.AddSingleton<IVirtualDisplayDriverAdapter>(_vddAdapter);
+                services.RemoveAll<IDisplayTopologyConfigurator>();
+                services.AddSingleton<IDisplayTopologyConfigurator>(_topologyConfigurator);
             });
         });
+    }
+
+    private sealed class InMemoryScreenCaptureSource : IScreenCaptureSource
+    {
+        public DisplayInfo? VirtualDisplay { get; set; }
+
+        public IReadOnlyList<DisplayInfo> GetAvailableDisplays()
+        {
+            var list = new List<DisplayInfo>
+            {
+                new(0, @"\\.\DISPLAY1", 1920, 1080, 0, 0, true)
+            };
+            if (VirtualDisplay is not null)
+            {
+                list.Add(VirtualDisplay);
+            }
+            return list;
+        }
+
+        public bool IsRunning => false;
+        public Task StartAsync(int displayIndex, int targetWidth, int targetHeight, CancellationToken ct) => Task.CompletedTask;
+        public ValueTask<RawFrame?> CaptureFrameAsync(CancellationToken ct) => ValueTask.FromResult<RawFrame?>(null);
+        public ValueTask StopAsync() => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public void Dispose() { }
+    }
+
+    private sealed class InMemoryVirtualDisplayDriverAdapter(InMemoryScreenCaptureSource captureSource) : IVirtualDisplayDriverAdapter
+    {
+        public string DriverName => "Mock IDD Adapter";
+        public int PlugCalls { get; private set; }
+        public int UnplugCalls { get; private set; }
+
+        public VirtualDisplayDriverStatus Probe() => new(true, DriverName, "Ready");
+        public Task<int?> PlugMonitorAsync(CancellationToken ct)
+        {
+            PlugCalls++;
+            return Task.FromResult<int?>(0);
+        }
+        public Task<bool> UnplugMonitorAsync(int slotIndex, CancellationToken ct)
+        {
+            UnplugCalls++;
+            captureSource.VirtualDisplay = null;
+            return Task.FromResult(true);
+        }
+        public Task<bool> PingWatchdogAsync(int slotIndex, CancellationToken ct) => Task.FromResult(true);
+    }
+
+    private sealed class InMemoryTopologyConfigurator(InMemoryScreenCaptureSource captureSource) : IDisplayTopologyConfigurator
+    {
+        public Task<DisplayInfo?> ConfigureAndLocateVirtualDisplayAsync(
+            IReadOnlyList<DisplayInfo> previousDisplays,
+            int width,
+            int height,
+            int refreshRateHz,
+            VirtualDisplayPlacement placement,
+            CancellationToken ct)
+        {
+            var primary = previousDisplays.FirstOrDefault(d => d.IsPrimary) ?? previousDisplays[0];
+            var (targetX, targetY) = Win32DisplayTopologyConfigurator.CalculateExtendedBounds(
+                primary,
+                width,
+                height,
+                placement);
+
+            var vDisplay = new DisplayInfo(
+                Index: 1,
+                Name: @"\\.\DISPLAY2",
+                Width: width,
+                Height: height,
+                BoundsX: targetX,
+                BoundsY: targetY,
+                IsPrimary: false);
+
+            captureSource.VirtualDisplay = vDisplay;
+            return Task.FromResult<DisplayInfo?>(vDisplay);
+        }
     }
 
     private sealed class InMemoryLowLevelInputSender : ILowLevelInputSender
@@ -43,7 +134,7 @@ public class M1AcceptanceIntegrationTests : IClassFixture<WebApplicationFactory<
         public List<(int DeltaX, int DeltaY)> MouseWheels { get; } = [];
         public List<(ushort Vk, bool IsExtended, bool IsDown)> Keys { get; } = [];
 
-        public VirtualDesktopBounds GetVirtualDesktopBounds() => new(0, 0, 1920, 1080);
+        public VirtualDesktopBounds GetVirtualDesktopBounds() => new(0, 0, 3200, 1080);
 
         public void SendMouseMove(int absoluteVirtualX, int absoluteVirtualY) =>
             MouseMoves.Add((absoluteVirtualX, absoluteVirtualY));
@@ -234,6 +325,76 @@ public class M1AcceptanceIntegrationTests : IClassFixture<WebApplicationFactory<
 
         Assert.Contains((MouseButton.Left, false), _inputSender.MouseButtons);
         Assert.Contains(((ushort)0xA0, false, false), _inputSender.Keys);
+    }
+
+    [Fact]
+    public async Task M3_M4_EndToEnd_VirtualDisplayExtendedDesktop_TargetingCaptureAndInput()
+    {
+        _inputSender.Clear();
+        using var client = _factory.CreateClient();
+        var healthRes = await client.GetAsync("/api/health");
+        Assert.Equal(HttpStatusCode.OK, healthRes.StatusCode);
+        using var healthDoc = JsonDocument.Parse(await healthRes.Content.ReadAsStringAsync());
+        Assert.True(healthDoc.RootElement.GetProperty("virtualDisplaySupported").GetBoolean());
+
+        var pinManager = _factory.Services.GetRequiredService<PairingPinManager>();
+        var sessionManager = _factory.Services.GetRequiredService<SessionManager>();
+        var inputChannel = _factory.Services.GetRequiredService<IInputCommandChannel>();
+        inputChannel.SetEnabled(true);
+
+        string pin = pinManager.GenerateNewPin(DateTimeOffset.UtcNow);
+        var wsClient = _factory.Server.CreateWebSocketClient();
+        using var ws = await wsClient.ConnectAsync(new Uri("ws://localhost/ws/signaling"), CancellationToken.None);
+
+        await SendJsonAsync(ws, new { type = "auth_request", pin, clientName = "Chromebook-M3-M4" });
+        using var authDoc = await ReceiveJsonAsync(ws);
+        Assert.True(authDoc.RootElement.GetProperty("virtualDisplaySupported").GetBoolean());
+        Assert.Equal("Mock IDD Adapter", authDoc.RootElement.GetProperty("virtualDisplayDriverName").GetString());
+        string token = authDoc.RootElement.GetProperty("sessionToken").GetString()!;
+
+        // Solicita início com Monitor Virtual Estendido à Direita (1280x720 @ 60 FPS)
+        await SendJsonAsync(ws, new
+        {
+            type = "start_session",
+            sessionToken = token,
+            displayIndex = 0,
+            useVirtualDisplay = true,
+            virtualDisplayPlacement = "Right",
+            width = 1280,
+            height = 720,
+            fps = 60
+        });
+
+        using var offerDoc = await ReceiveUntilTypeAsync(ws, "webrtc_offer");
+        Assert.True(offerDoc.RootElement.GetProperty("virtualDisplayActive").GetBoolean());
+        Assert.Equal(1, offerDoc.RootElement.GetProperty("activeDisplayIndex").GetInt32());
+        Assert.Equal(1, sessionManager.ActiveSession?.DisplayIndex);
+
+        // Conecta e envia clique do mouse centralizado no monitor virtual (X=1920+640=2560, Y=0+360=360)
+        await sessionManager.MarkConnectedAsync(sessionManager.GenerationId);
+
+        await SendJsonAsync(ws, new
+        {
+            type = "input_command",
+            sessionToken = token,
+            seq = 1,
+            action = "mouse_move",
+            normX = 0.5,
+            normY = 0.5
+        });
+        using var ack1 = await ReceiveUntilTypeAsync(ws, "input_ack");
+        Assert.True(ack1.RootElement.GetProperty("success").GetBoolean());
+
+        Assert.Single(_inputSender.MouseMoves);
+        Assert.Equal(52429, _inputSender.MouseMoves[0].AbsX);
+        Assert.Equal(21846, _inputSender.MouseMoves[0].AbsY);
+
+        // Encerramento da sessão deve remover o monitor virtual sem deixar órfãos
+        int prevUnplug = _vddAdapter.UnplugCalls;
+        await SendJsonAsync(ws, new { type = "session_end", sessionToken = token });
+        using var endDoc = await ReceiveUntilTypeAsync(ws, "session_ended");
+        Assert.Equal("Disconnected", endDoc.RootElement.GetProperty("state").GetString());
+        Assert.True(_vddAdapter.UnplugCalls > prevUnplug);
     }
 
     private static async Task SendJsonAsync(WebSocket ws, object payload)

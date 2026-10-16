@@ -3,6 +3,7 @@ import { SignalingClient } from './signaling-client.js';
 import { WebRtcReceiver } from './webrtc-receiver.js';
 import { parseWebRtcStatsReport } from './metrics-collector.js';
 import { RemoteInputController } from './input-controller.js';
+import { buildStartSessionPayload } from './session-builder.js';
 
 const stateMachine = new ClientStateMachine();
 const signaling = new SignalingClient();
@@ -16,6 +17,7 @@ const els = {
   endSessionBtn: document.getElementById('end-session-btn'),
   fullscreenBtn: document.getElementById('fullscreen-btn'),
   displaySelect: document.getElementById('display-select'),
+  placementSelect: document.getElementById('placement-select'),
   resolutionSelect: document.getElementById('resolution-select'),
   fpsSelect: document.getElementById('fps-select'),
   sessionControls: document.getElementById('session-controls'),
@@ -125,22 +127,48 @@ signaling.on('auth_response', (msg) => {
   }
 
   els.displaySelect.innerHTML = '';
+  if (msg.virtualDisplaySupported) {
+    const vOpt = document.createElement('option');
+    vOpt.value = 'virtual';
+    vOpt.textContent = `➕ Monitor Virtual Estendido (${msg.virtualDisplayDriverName || 'IDD'})`;
+    vOpt.selected = true;
+    els.displaySelect.appendChild(vOpt);
+  }
+
   for (const d of msg.displays || []) {
     const opt = document.createElement('option');
     opt.value = String(d.index);
     opt.textContent = `${d.name} (${d.width}×${d.height})${d.isPrimary ? ' [Principal]' : ''}`;
+    if (!msg.virtualDisplaySupported && d.isPrimary) {
+      opt.selected = true;
+    }
     els.displaySelect.appendChild(opt);
   }
 
+  updatePlacementVisibility();
   els.sessionControls.hidden = false;
   stateMachine.transitionTo(SessionStates.Authorized, 'Session authorized');
 });
+
+function updatePlacementVisibility() {
+  if (els.placementSelect) {
+    els.placementSelect.hidden = els.displaySelect.value !== 'virtual';
+  }
+}
+
+els.displaySelect.addEventListener('change', updatePlacementVisibility);
 
 signaling.on('webrtc_offer', async (msg) => {
   try {
     stateMachine.transitionTo(SessionStates.Negotiating, 'Received SDP offer from Windows Agent');
     if (typeof msg.inputEnabled === 'boolean') {
       inputController.setEnabled(msg.inputEnabled, false);
+    }
+    if (msg.virtualDisplayActive) {
+      showError(''); // Clear error if virtual display activated cleanly
+      if (els.mInput) {
+        els.mInput.title = `Monitor Virtual Estendido Ativo: Display #${msg.activeDisplayIndex}`;
+      }
     }
     const answerSdp = await receiver.handleOfferAndCreateAnswer(msg.sdp, iceServers, iceTransportPolicy);
     signaling.send({
@@ -267,18 +295,17 @@ els.connectBtn.addEventListener('click', async () => {
 
 els.startStreamBtn.addEventListener('click', () => {
   if (!sessionToken) return;
-  const [width, height] = els.resolutionSelect.value.split('x').map(Number);
-  const fps = Number(els.fpsSelect.value) || 30;
-  const displayIndex = Number(els.displaySelect.value) || 0;
 
-  signaling.send({
-    type: 'start_session',
+  const payload = buildStartSessionPayload({
     sessionToken,
-    displayIndex,
-    width,
-    height,
-    fps
+    selectedDisplay: els.displaySelect.value,
+    resolution: els.resolutionSelect.value,
+    fps: Number(els.fpsSelect.value) || 30,
+    placement: els.placementSelect ? els.placementSelect.value : 'Right',
+    fallbackDisplayIndex: 0
   });
+
+  signaling.send(payload);
 });
 
 if (els.toggleInputBtn) {
