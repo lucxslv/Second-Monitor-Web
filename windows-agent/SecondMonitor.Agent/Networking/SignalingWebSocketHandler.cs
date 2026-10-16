@@ -175,6 +175,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     private readonly PendingIceCandidateQueue _iceQueue = new(maxCapacity: 64);
     private readonly SemaphoreSlim _sessionSwitchLock = new(1, 1);
     private readonly SemaphoreSlim _socketSendLock = new(1, 1);
+    private int _disposed;
 
     private IVideoStreamSession? _activeStreamSession;
     private WebSocket? _activeSocket;
@@ -952,6 +953,11 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+        {
+            return;
+        }
+
         await TeardownStreamSessionAsync().ConfigureAwait(false);
         _sessionSwitchLock.Dispose();
         _socketSendLock.Dispose();

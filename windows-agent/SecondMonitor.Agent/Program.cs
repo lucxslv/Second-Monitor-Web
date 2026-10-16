@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Microsoft.Extensions.FileProviders;
 using SecondMonitor.Agent.Capture;
 using SecondMonitor.Agent.Configuration;
+using SecondMonitor.Agent.Diagnostics;
 using SecondMonitor.Agent.Input;
 using SecondMonitor.Agent.Networking;
 using SecondMonitor.Agent.Session;
@@ -76,6 +77,7 @@ builder.Services.AddSingleton<IVideoStreamSessionFactory, SipsorceryVideoStreamS
 builder.Services.AddSingleton<SignalingWebSocketHandler>();
 builder.Services.AddSingleton<AgentConsoleCommandProcessor>();
 builder.Services.AddSingleton<GracefulShutdownCoordinator>();
+builder.Services.AddSingleton<AgentSetupDiagnostics>();
 
 builder.WebHost.ConfigureKestrel(serverOptions =>
 {
@@ -94,6 +96,15 @@ builder.WebHost.ConfigureKestrel(serverOptions =>
 });
 
 var app = builder.Build();
+
+if (args.Any(a => a.Equals("--check-setup", StringComparison.OrdinalIgnoreCase)))
+{
+    var diagnostics = app.Services.GetRequiredService<AgentSetupDiagnostics>();
+    var report = diagnostics.RunDiagnosticsAsync().GetAwaiter().GetResult();
+    Console.WriteLine(report.FormatConsoleReport());
+    Environment.ExitCode = report.AllCriticalChecksPassed ? 0 : 1;
+    return;
+}
 
 app.UseWebSockets(new WebSocketOptions
 {
@@ -135,6 +146,12 @@ app.MapGet("/api/health", (SessionManager sessionManager, IInputCommandChannel i
         virtualDisplayActive = virtualDisplay.IsVirtualDisplayActive,
         activeVirtualDisplayIndex = virtualDisplay.ActiveVirtualDisplayIndex
     });
+});
+
+app.MapGet("/api/setup-status", async (AgentSetupDiagnostics diagnostics) =>
+{
+    var report = await diagnostics.RunDiagnosticsAsync();
+    return Results.Ok(report);
 });
 
 app.Map("/ws/signaling", async context =>
