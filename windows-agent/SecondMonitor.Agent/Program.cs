@@ -8,10 +8,52 @@ using SecondMonitor.Agent.Networking;
 using SecondMonitor.Agent.Session;
 using SecondMonitor.Agent.VirtualDisplay;
 
+if (args.Contains("--minimized", StringComparer.OrdinalIgnoreCase))
+{
+    WindowVisibilityController.HideConsoleWindow();
+}
+
+if (args.Any(a => a.Equals("--autostart", StringComparison.OrdinalIgnoreCase)))
+{
+    var autoStartMgr = new WindowsRegistryAutoStartManager();
+    int autoStartIdx = Array.FindIndex(args, a => a.Equals("--autostart", StringComparison.OrdinalIgnoreCase));
+    string action = autoStartIdx + 1 < args.Length ? args[autoStartIdx + 1].ToLowerInvariant() : "status";
+    string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "SecondMonitor.Agent.exe");
+
+    switch (action)
+    {
+        case "enable":
+            bool enabled = autoStartMgr.EnableAutoStart(exePath, "--minimized");
+            Console.WriteLine(enabled
+                ? $"[AutoStart] Sucesso: Inicializacao automatica habilitada para '{exePath}'."
+                : "[AutoStart] Falha: Nao foi possivel acessar a chave de registro HKCU.");
+            return;
+
+        case "disable":
+            bool disabled = autoStartMgr.DisableAutoStart();
+            Console.WriteLine(disabled
+                ? "[AutoStart] Sucesso: Inicializacao automatica desabilitada."
+                : "[AutoStart] Falha ao desabilitar inicializacao automatica.");
+            return;
+
+        case "status":
+        default:
+            bool isEnabled = autoStartMgr.IsAutoStartEnabled();
+            string? currentCmd = autoStartMgr.GetCurrentRegistrationCommand();
+            Console.WriteLine($"[AutoStart] Status: {(isEnabled ? "Habilitado" : "Desabilitado")}");
+            if (isEnabled && !string.IsNullOrWhiteSpace(currentCmd))
+            {
+                Console.WriteLine($"[AutoStart] Comando Registrado: {currentCmd}");
+            }
+            return;
+    }
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 var agentOptions = builder.Configuration.GetSection(AgentOptions.SectionName).Get<AgentOptions>() ?? new AgentOptions();
 builder.Services.AddSingleton(agentOptions);
+builder.Services.AddSingleton<IAutoStartManager, WindowsRegistryAutoStartManager>();
 builder.Services.AddSingleton(sp => new PairingPinManager(TimeSpan.FromMinutes(agentOptions.PinExpirationMinutes)));
 builder.Services.AddSingleton<AuthRateLimiter>();
 builder.Services.AddSingleton<SessionManager>();
