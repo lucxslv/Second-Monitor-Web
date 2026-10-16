@@ -249,9 +249,15 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
 
     public Task SetTargetQualityAsync(int bitrateKbps, int fps, CancellationToken ct)
     {
-        _currentTargetBitrateKbps = Math.Clamp(bitrateKbps, 500, 20000);
+        _currentTargetBitrateKbps = Math.Clamp(bitrateKbps, 500, 25000);
         _currentTargetFps = Math.Clamp(fps, 10, 60);
         return Task.CompletedTask;
+    }
+
+    public static int CalculatePacedDelay(double targetFrameDurationMs, double elapsedWorkMs)
+    {
+        double remaining = targetFrameDurationMs - Math.Max(0.0, elapsedWorkMs);
+        return (int)Math.Max(1, Math.Floor(remaining));
     }
 
     private async Task RunCaptureAndEncodeLoopAsync(int width, int height, int fps, CancellationToken ct)
@@ -262,24 +268,24 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         {
             while (!ct.IsCancellationRequested)
             {
+                long loopStartTimestamp = Stopwatch.GetTimestamp();
+
                 int currentFps = _currentTargetFps;
-                int delayMs = (int)Math.Max(10, 1000.0 / currentFps);
-                uint frameDurationMs = (uint)Math.Max(1, (int)Math.Round(1000.0 / currentFps));
-                await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                double targetFrameDurationMs = 1000.0 / Math.Max(1, currentFps);
+                uint frameDurationMs = (uint)Math.Max(1, (int)Math.Round(targetFrameDurationMs));
 
-                if (!_sessionManager.IsCaptureAllowed)
+                if (!_sessionManager.IsCaptureAllowed || _peerConnection?.connectionState != RTCPeerConnectionState.connected)
                 {
-                    continue;
-                }
-
-                if (_peerConnection?.connectionState != RTCPeerConnectionState.connected)
-                {
+                    await Task.Delay(15, ct).ConfigureAwait(false);
                     continue;
                 }
 
                 using var frame = await _captureSource.CaptureFrameAsync(ct).ConfigureAwait(false);
                 if (frame is null || _videoEncoderEndPoint is null)
                 {
+                    double idleElapsed = Stopwatch.GetElapsedTime(loopStartTimestamp).TotalMilliseconds;
+                    int idleDelay = CalculatePacedDelay(targetFrameDurationMs, idleElapsed);
+                    await Task.Delay(idleDelay, ct).ConfigureAwait(false);
                     continue;
                 }
 
@@ -297,6 +303,10 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                     encodeDurationMs,
                     width,
                     height);
+
+                double totalWorkElapsedMs = Stopwatch.GetElapsedTime(loopStartTimestamp).TotalMilliseconds;
+                int delayMs = CalculatePacedDelay(targetFrameDurationMs, totalWorkElapsedMs);
+                await Task.Delay(delayMs, ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
