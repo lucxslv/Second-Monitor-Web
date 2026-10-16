@@ -6,11 +6,13 @@ export class WebRtcReceiver {
   #videoElement;
   #onLocalCandidate;
   #onConnectionState;
+  #onDataChannel;
 
-  constructor(videoElement, { onLocalCandidate, onConnectionState }) {
+  constructor(videoElement, { onLocalCandidate, onConnectionState, onDataChannel = null }) {
     this.#videoElement = videoElement;
     this.#onLocalCandidate = onLocalCandidate;
     this.#onConnectionState = onConnectionState;
+    this.#onDataChannel = onDataChannel;
   }
 
   get peerConnection() {
@@ -27,6 +29,13 @@ export class WebRtcReceiver {
 
     const pc = new RTCPeerConnection(config);
     this.#pc = pc;
+
+    pc.ondatachannel = (event) => {
+      const channel = event.channel;
+      if (channel && channel.label === 'control' && this.#onDataChannel) {
+        this.#onDataChannel(channel);
+      }
+    };
 
     pc.onicecandidate = (event) => {
       if (event.candidate && this.#onLocalCandidate) {

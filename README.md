@@ -4,13 +4,17 @@ Solução modular para transformar um Chromebook (ou qualquer dispositivo com na
 
 ---
 
-## Status Atual: Marco 1 (M1 — Transmissão Multiplataforma e Investigação IDD) Concluído
+## Status Atual: Marcos 1 e 2 (M1 + M2) Concluídos
 
-### Entregáveis Implementados no M1
+### Entregáveis Implementados no M1 (Transmissão Multiplataforma e Investigação IDD)
 1. **Estrutura Modular do Repositório:**
    - [docs/scope.md](docs/scope.md), [docs/architecture.md](docs/architecture.md), [docs/decisions.md](docs/decisions.md)
-   - Especificação técnica: [2026-10-16-m1-video-streaming-design.md](docs/superpowers/specs/2026-10-16-m1-video-streaming-design.md)
-   - Plano de implementação: [2026-10-16-m1-video-streaming.md](docs/superpowers/plans/2026-10-16-m1-video-streaming.md)
+   - Especificações técnicas:
+     - [2026-10-16-m1-video-streaming-design.md](docs/superpowers/specs/2026-10-16-m1-video-streaming-design.md)
+     - [2026-10-16-m2-remote-interaction-design.md](docs/superpowers/specs/2026-10-16-m2-remote-interaction-design.md)
+   - Planos de implementação:
+     - [2026-10-16-m1-video-streaming.md](docs/superpowers/plans/2026-10-16-m1-video-streaming.md)
+     - [2026-10-16-m2-remote-interaction.md](docs/superpowers/plans/2026-10-16-m2-remote-interaction.md)
 2. **Agente Windows (`windows-agent/SecondMonitor.Agent`):**
    - Captura de tela modular (`IScreenCaptureSource`, `DxgiScreenCapture` / `GdiScreenCapture`) com `ArrayPool<byte>`, enumeração real de monitores e renderização do cursor.
    - Disciplina estrita de ociosidade: nenhuma rotina de captura ou codificação é executada fora dos estados `Negotiating`, `Connected` ou `Recovering`.
@@ -20,11 +24,22 @@ Solução modular para transformar um Chromebook (ou qualquer dispositivo com na
    - Pareamento explícito por **PIN de 6 dígitos de uso único (One-Time PIN)** com expiração de 5 minutos.
    - Rate-limiting em duas camadas: **por IP** (backoff exponencial $2^{n-2}\text{s}$ a partir da 3ª falha, lockout de 5 min na 5ª falha) e **global** (10 falhas em 1 minuto invalidam preventivamente o PIN ativo).
    - Emissão de `sessionToken` CSPRNG de 256 bits validado em tempo constante (`FixedTimeEquals`) em todos os comandos pós-autenticação, combinado com verificação de `Origin` e limite de payload WebSocket de 64 KB.
-4. **Cliente Web para Chromebook (`web-client/`):**
-   - Interface responsiva sem dependências de instalação, com máquina de estados determinística, fila ICE pré-SDP, HUD de métricas estagiadas em tempo real e modo tela cheia.
-   - Ferramenta experimental [latency-stamp.html](web-client/public/latency-stamp.html) com relógio monotônico em milissegundos, contador de quadros e barra de fase cíclica para medição empírica de latência ponta a ponta via câmera de alta velocidade.
-5. **Investigação Técnica do Monitor Virtual (`virtual-display/README.md`):**
+4. **Investigação Técnica do Monitor Virtual (`virtual-display/README.md`):**
    - Matriz comparativa completa avaliando Driver UMDF2 IDD próprio, `IddSampleDriver` (Microsoft) e soluções open-source (`Virtual-Display-Driver` / `Parsec VDD`) nos 7 critérios técnicos obrigatórios.
+
+### Entregáveis Implementados no M2 (Interação Remota — Mouse e Teclado)
+1. **Canal de Controle Híbrido (`RTCDataChannel` `"control"` + Fallback WebSocket):**
+   - Criação automática do `RTCDataChannel` (`"control"`) pelo Ofertante SDP (`SipsorceryVideoStreamSession`) com fallback transparente para o WebSocket autenticado (`/ws/signaling`).
+2. **Mapeamento Multi-Monitor e Virtual Desktop (`DisplayCoordinateMapper` & `input-coordinates.js`):**
+   - Cálculo de coordenadas normalizadas no navegador descontando faixas de *letterbox/pillarbox* (`object-fit: contain`).
+   - Confinamento estrito (*clamp*) ao retângulo do monitor selecionado (`DisplayInfo`) no Windows e conversão para o espaço `0..65535` do *Virtual Desktop* (`MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK`), incluindo topologias com coordenadas negativas.
+3. **Injeção Nativa e Proteção Anti-Stuck Keys (`Win32LowLevelInputSender` & `PressedInputStateTracker`):**
+   - Injeção de movimento, cliques (`left`, `right`, `middle`), rolagem (`wheel`) e teclado (`KeyboardKeyMapper` W3C `KeyboardEvent.code` $\rightarrow$ Win32 `VK_*`) via `user32.dll!SendInput`.
+   - Liberação automática e atômica de todas as teclas/botões retidos em qualquer desconexão (`Recovering`, `Disconnected`, `Revoked`, `Expired`, `Failed`), perda de foco da janela no Chromebook (`blur`/`visibilitychange`), alternância para modo Somente Visualização ou inatividade superior a 10 segundos (*watchdog*).
+4. **Permissões, Rate-Limiting e Filtro de Atalhos (`InputCommandChannel`):**
+   - Alternância em tempo real entre **Controle Ativo** e **Somente Visualização** via tecla `[I]` no console do Agente Windows ou botão na barra superior do Chromebook.
+   - Rate-limiting de `250 comandos/segundo` que bloqueia excessos de `mouse_move`/`key_down`, mas **jamais** descarta eventos de liberação (`mouse_up`, `key_up`, `release_all`).
+   - Bloqueio de combinações críticas (`Win+L`, `Ctrl+Alt+Delete`).
 
 ---
 
@@ -42,29 +57,18 @@ $env:PATH="$env:USERPROFILE\.dotnet;$env:PATH"
 dotnet run --project windows-agent/SecondMonitor.Agent/SecondMonitor.Agent.csproj
 ```
 
-Ao iniciar, o Agente exibirá no terminal:
-- As URLs locais da rede (ex.: `http://192.168.1.X:5000`);
-- O **PIN One-Time de 6 dígitos** (válido por 5 minutos e para um único pareamento).
-
-### 3. Conectar na Mesma Rede Local (LAN — Teste 3)
-1. No navegador do Chromebook, acesse o endereço LAN exibido pelo Agente (`http://<IP-DO-WINDOWS>:5000`).
-2. Digite o **PIN de 6 dígitos** e clique em **Parear Dispositivo**.
-3. Escolha o monitor do Windows, a resolução (`1280 × 720` padrão) e a taxa de quadros (`30 FPS` padrão) e clique em **Iniciar Transmissão**.
-4. Para encerrar com segurança, clique em **Encerrar Sessão**.
-
-### 4. Conectar Entre Redes Diferentes (WAN / STUN / TURN — Teste 4)
-Configure `windows-agent/SecondMonitor.Agent/appsettings.json` (ou variáveis de ambiente `Agent__...`):
-- **`IceServers`**: Adicione seu servidor TURN (`turn:seu-servidor:3478?transport=udp` / `turns:...`).
-- **`TurnSharedSecret`**: Segredo compartilhado `coturn` (`use-auth-secret`) para geração automática de credenciais TURN temporárias HMAC-SHA1 com TTL de 1 hora.
-- **`IceTransportPolicy`**: Use `"all"` para operação normal (STUN/direto com fallback TURN) ou `"relay"` para forçar 100% do tráfego de mídia via servidor TURN durante testes de validação entre redes restritas.
-- **`TlsCertificatePath` / `AllowedOrigins`**: Configure o certificado TLS (`.pfx`) para servir sobre `https://` e `wss://`, ou exponha a porta via túnel seguro (Tailscale, Cloudflare Tunnel) mantendo a exigência obrigatória de PIN + `sessionToken`.
+Comandos interativos no console do Agente:
+- `[P]` — Gerar novo PIN One-Time de 6 dígitos
+- `[R]` — Revogar imediatamente a sessão ativa
+- `[I]` — Alternar entre **Controle Ativo** e **Somente Visualização**
+- `[S]` — Exibir status da sessão, captura e canal de controle
 
 ---
 
-## Como Executar os Testes Automatizados (M1)
+## Como Executar os Testes Automatizados (M1 + M2)
 
 ```powershell
-# Suíte .NET (xUnit — Unidade + Integração Ponta a Ponta dos Testes T1 a T7)
+# Suíte .NET (xUnit — Unidade + Integração Ponta a Ponta)
 $env:DOTNET_ROOT="$env:USERPROFILE\.dotnet"
 $env:PATH="$env:USERPROFILE\.dotnet;$env:PATH"
 dotnet test SecondMonitor.sln
@@ -72,20 +76,3 @@ dotnet test SecondMonitor.sln
 # Suíte Cliente Web (Node.js Test Runner)
 node --test web-client/tests/client-unit.test.mjs
 ```
-
----
-
-## Métricas Estagiadas e Medição Experimental de Latência (Teste 2 e Teste 6)
-
-Durante qualquer sessão ativa, o Agente grava amostras a cada segundo em `logs/metrics-<sessionId>.jsonl` separando rigorosamente cada estágio:
-- `captureDurationMs`: Tempo gasto na captura e redimensionamento do quadro no Windows.
-- `encodeDurationMs`: Tempo gasto pelo codificador VP8 (`SIPSorceryMedia.Encoders`).
-- `rttMs`, `jitterMs`, `packetsLost`, `bitrateKbps`: Estatísticas de transporte WebRTC.
-- `framesDecoded`, `avgDecodeTimeMs`: Estatísticas de decodificação no navegador do Chromebook.
-- `renderedFps`, `framesDropped`: Taxa efetiva de quadros apresentados.
-- `agentCpuPercent`, `agentMemoryMb`: Consumo de recursos do Agente Windows.
-
-Para aferir experimentalmente a **latência ponta a ponta** sem depender de estimativas de rede ($\frac{1}{2}\text{RTT}$):
-1. Abra `http://localhost:5000/latency-stamp.html` no monitor capturado do Windows.
-2. Posicione o Chromebook ao lado do monitor do Windows exibindo a transmissão.
-3. Grave ambos os monitores simultaneamente em câmera de alta velocidade (120/240 FPS) e subtraia o timestamp visível no Chromebook do timestamp visível no monitor de origem.

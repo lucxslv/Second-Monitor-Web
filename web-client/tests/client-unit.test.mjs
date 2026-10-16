@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { ClientStateMachine, SessionStates } from '../src/state-machine.js';
 import { PendingIceQueue } from '../src/ice-queue.js';
 import { parseWebRtcStatsReport } from '../src/metrics-collector.js';
+import { computeNormalizedVideoCoordinates } from '../src/input-coordinates.js';
+import { RemoteInputController } from '../src/input-controller.js';
 
 test('PendingIceQueue buffers candidates before remote SDP and drains FIFO when set', () => {
   const queue = new PendingIceQueue(64);
@@ -93,4 +95,92 @@ test('parseWebRtcStatsReport separates transport, decode, and render stages with
   assert.equal(payload.renderedFps, 30);
   assert.equal(payload.framesDropped, 0);
   assert.equal('oneWayLatencyMs' in payload, false);
+});
+
+test('computeNormalizedVideoCoordinates discounts letterbox and pillarbox black bars under object-fit contain', () => {
+  // Container is 1600x900 (16:9), video is 1280x720 (16:9) -> fills container
+  const exactRect = { left: 100, top: 50, width: 1600, height: 900 };
+  const center = computeNormalizedVideoCoordinates(900, 500, exactRect, 1280, 720);
+  assert.equal(center.normX, 0.5);
+  assert.equal(center.normY, 0.5);
+  assert.equal(center.insideContent, true);
+
+  // Container is 1600x1200 (4:3), video is 1600x900 (16:9) -> letterbox bars top/bottom (150px each)
+  const letterboxRect = { left: 0, top: 0, width: 1600, height: 1200 };
+  const topEdgeOfVideo = computeNormalizedVideoCoordinates(800, 150, letterboxRect, 1600, 900);
+  assert.equal(topEdgeOfVideo.normX, 0.5);
+  assert.equal(topEdgeOfVideo.normY, 0);
+  assert.equal(topEdgeOfVideo.insideContent, true);
+
+  // Click in top black bar (y = 20) -> clamped to normY = 0, insideContent = false
+  const inBlackBar = computeNormalizedVideoCoordinates(800, 20, letterboxRect, 1600, 900);
+  assert.equal(inBlackBar.normX, 0.5);
+  assert.equal(inBlackBar.normY, 0);
+  assert.equal(inBlackBar.insideContent, false);
+});
+
+test('RemoteInputController uses DataChannel when open, falls back to WebSocket, and sends release_all on blur', () => {
+  const dcMessages = [];
+  const wsMessages = [];
+
+  const fakeDataChannel = {
+    readyState: 'open',
+    send(payload) {
+      dcMessages.push(JSON.parse(payload));
+    }
+  };
+
+  const fakeSignaling = {
+    send(payload) {
+      wsMessages.push(payload);
+    }
+  };
+
+  const controller = new RemoteInputController({
+    getSessionToken: () => 'tok-123',
+    isSessionConnected: () => true,
+    signaling: fakeSignaling
+  });
+
+  controller.setDataChannel(fakeDataChannel);
+
+  // 1. Sends via open DataChannel
+  const sentDc = controller.sendInputAction('key_down', { code: 'KeyW' }, 1000);
+  assert.equal(sentDc, true);
+  assert.equal(dcMessages.length, 1);
+  assert.equal(dcMessages[0].action, 'key_down');
+  assert.equal(dcMessages[0].code, 'KeyW');
+  assert.equal(wsMessages.length, 0);
+
+  // 2. When DataChannel closes, falls back automatically to WebSocket
+  fakeDataChannel.readyState = 'closed';
+  const sentWs = controller.sendInputAction('key_up', { code: 'KeyW' }, 1020);
+  assert.equal(sentWs, true);
+  assert.equal(wsMessages.length, 1);
+  assert.equal(wsMessages[0].action, 'key_up');
+  assert.equal(wsMessages[0].sessionToken, 'tok-123');
+
+  // 3. Focus loss (blur / visibilitychange) emits release_all even if local input toggle is disabled
+  controller.setEnabled(false);
+  assert.equal(wsMessages.length, 2);
+  assert.equal(wsMessages[1].action, 'release_all');
+
+  // Normal input blocked while disabled
+  assert.equal(controller.sendInputAction('mouse_move', { normX: 0.5, normY: 0.5 }, 1030), false);
+
+  // Explicit focus loss still sends release_all
+  controller.handleFocusLoss(1040);
+  assert.equal(wsMessages.length, 3);
+  assert.equal(wsMessages[2].action, 'release_all');
+
+  // 4. Input ACK calculates RTT
+  const ackStats = controller.handleInputAck({
+    seq: 1,
+    success: true,
+    statusCode: 'OK',
+    clientTimestampMs: 1000,
+    inputProcessDurationMs: 0.42
+  }, 1008);
+  assert.equal(ackStats.rttMs, 8);
+  assert.equal(ackStats.processDurationMs, 0.42);
 });

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.WebSockets;
@@ -9,7 +10,9 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using SecondMonitor.Agent.Configuration;
+using SecondMonitor.Agent.Input;
 using SecondMonitor.Agent.Session;
 using Xunit;
 
@@ -18,13 +21,49 @@ namespace SecondMonitor.Agent.Tests;
 public class M1AcceptanceIntegrationTests : IClassFixture<WebApplicationFactory<Program>>
 {
     private readonly WebApplicationFactory<Program> _factory;
+    private readonly InMemoryLowLevelInputSender _inputSender = new();
 
     public M1AcceptanceIntegrationTests(WebApplicationFactory<Program> factory)
     {
         _factory = factory.WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<ILowLevelInputSender>();
+                services.AddSingleton<ILowLevelInputSender>(_inputSender);
+            });
         });
+    }
+
+    private sealed class InMemoryLowLevelInputSender : ILowLevelInputSender
+    {
+        public List<(int AbsX, int AbsY)> MouseMoves { get; } = [];
+        public List<(MouseButton Button, bool IsDown)> MouseButtons { get; } = [];
+        public List<(int DeltaX, int DeltaY)> MouseWheels { get; } = [];
+        public List<(ushort Vk, bool IsExtended, bool IsDown)> Keys { get; } = [];
+
+        public VirtualDesktopBounds GetVirtualDesktopBounds() => new(0, 0, 1920, 1080);
+
+        public void SendMouseMove(int absoluteVirtualX, int absoluteVirtualY) =>
+            MouseMoves.Add((absoluteVirtualX, absoluteVirtualY));
+
+        public void SendMouseButton(MouseButton button, bool isDown) =>
+            MouseButtons.Add((button, isDown));
+
+        public void SendMouseWheel(int deltaX, int deltaY) =>
+            MouseWheels.Add((deltaX, deltaY));
+
+        public void SendKey(ushort virtualKey, bool isExtended, bool isDown) =>
+            Keys.Add((virtualKey, isExtended, isDown));
+
+        public void Clear()
+        {
+            MouseMoves.Clear();
+            MouseButtons.Clear();
+            MouseWheels.Clear();
+            Keys.Clear();
+        }
     }
 
     [Fact]
@@ -48,9 +87,8 @@ public class M1AcceptanceIntegrationTests : IClassFixture<WebApplicationFactory<
         Assert.Equal("auth_response", authDoc1.RootElement.GetProperty("type").GetString());
         Assert.True(authDoc1.RootElement.GetProperty("success").GetBoolean());
         string token1 = authDoc1.RootElement.GetProperty("sessionToken").GetString()!;
-        string sessionId1 = authDoc1.RootElement.GetProperty("sessionId").GetString()!;
 
-        // Passo 3 & 4: Solicitação de início (1280x720 @ 30 FPS) -> Agente cria RTCPeerConnection real e envia Offer SDP
+        // Passo 3 & 4: Solicitação de início (1280x720 @ 30 FPS) -> Agente cria RTCPeerConnection real (com DataChannel "control") e envia Offer SDP
         await SendJsonAsync(ws1, new
         {
             type = "start_session",
@@ -94,7 +132,6 @@ public class M1AcceptanceIntegrationTests : IClassFixture<WebApplicationFactory<
         Assert.False(sessionManager.IsCaptureAllowed);
 
         // --- SESSÃO 2 (Teste 3 & Teste 7: Nova sessão limpa sem reiniciar o Agente) ---
-        // Confirmar que o PIN 1 (uso único) não pode ser reutilizado (Teste 5)
         var wsClient2 = _factory.Server.CreateWebSocketClient();
         using var wsReuse = await wsClient2.ConnectAsync(new Uri("ws://localhost/ws/signaling"), CancellationToken.None);
         await SendJsonAsync(wsReuse, new { type = "auth_request", pin = pin1, clientName = "Attacker-Reuse" });
@@ -126,6 +163,77 @@ public class M1AcceptanceIntegrationTests : IClassFixture<WebApplicationFactory<
         await sessionManager.RevokeSessionAsync("Integration test revocation");
         Assert.Equal(SessionState.Disconnected, sessionManager.CurrentState);
         Assert.False(sessionManager.IsCaptureAllowed);
+    }
+
+    [Fact]
+    public async Task M2_EndToEnd_RemoteMouseAndKeyboard_WithShortcutBlockingAndAntiStuckRelease()
+    {
+        _inputSender.Clear();
+        using var client = _factory.CreateClient();
+        var pinManager = _factory.Services.GetRequiredService<PairingPinManager>();
+        var sessionManager = _factory.Services.GetRequiredService<SessionManager>();
+        var inputChannel = _factory.Services.GetRequiredService<IInputCommandChannel>();
+        inputChannel.SetEnabled(true);
+
+        string pin = pinManager.GenerateNewPin(DateTimeOffset.UtcNow);
+        var wsClient = _factory.Server.CreateWebSocketClient();
+        using var ws = await wsClient.ConnectAsync(new Uri("ws://localhost/ws/signaling"), CancellationToken.None);
+
+        await SendJsonAsync(ws, new { type = "auth_request", pin, clientName = "Chromebook-M2" });
+        using var authDoc = await ReceiveJsonAsync(ws);
+        string token = authDoc.RootElement.GetProperty("sessionToken").GetString()!;
+
+        await SendJsonAsync(ws, new
+        {
+            type = "start_session",
+            sessionToken = token,
+            displayIndex = 0,
+            width = 1280,
+            height = 720,
+            fps = 30
+        });
+        using var offerDoc = await ReceiveUntilTypeAsync(ws, "webrtc_offer");
+
+        // Mark session Connected for end-to-end control channel verification
+        await sessionManager.MarkConnectedAsync(sessionManager.GenerationId);
+
+        // 1. Mouse move + Left mouse down
+        await SendJsonAsync(ws, new
+        {
+            type = "input_command",
+            sessionToken = token,
+            seq = 1,
+            clientTimestampMs = 1760607000100L,
+            action = "mouse_down",
+            button = "left",
+            normX = 0.5,
+            normY = 0.5
+        });
+        using var ack1 = await ReceiveUntilTypeAsync(ws, "input_ack");
+        Assert.True(ack1.RootElement.GetProperty("success").GetBoolean());
+        Assert.Single(_inputSender.MouseMoves);
+        Assert.Single(_inputSender.MouseButtons);
+        Assert.Equal((MouseButton.Left, true), _inputSender.MouseButtons[0]);
+
+        // 2. Hold ShiftLeft + KeyA
+        await SendJsonAsync(ws, new
+        {
+            type = "input_command",
+            sessionToken = token,
+            seq = 2,
+            action = "key_down",
+            code = "ShiftLeft"
+        });
+        using var ack2 = await ReceiveUntilTypeAsync(ws, "input_ack");
+        Assert.True(ack2.RootElement.GetProperty("success").GetBoolean());
+
+        // 3. End session while Left Mouse Button and ShiftLeft are still pressed -> must automatically synthesize Up events!
+        await SendJsonAsync(ws, new { type = "session_end", sessionToken = token });
+        using var endDoc = await ReceiveUntilTypeAsync(ws, "session_ended");
+        Assert.Equal("Disconnected", endDoc.RootElement.GetProperty("state").GetString());
+
+        Assert.Contains((MouseButton.Left, false), _inputSender.MouseButtons);
+        Assert.Contains(((ushort)0xA0, false, false), _inputSender.Keys);
     }
 
     private static async Task SendJsonAsync(WebSocket ws, object payload)

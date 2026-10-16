@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Segundo Monitor Virtual — Chromebook Web Client (M1)</title>
+  <title>Segundo Monitor Virtual — Chromebook Web Client (M1 + M2)</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -31,6 +31,7 @@
         <option value="60">60 FPS</option>
       </select>
       <button id="start-stream-btn" type="button" class="primary">Iniciar Transmissão</button>
+      <button id="toggle-input-btn" type="button" data-enabled="true">Controle: Ativo</button>
       <button id="fullscreen-btn" type="button">Tela Cheia</button>
       <button id="end-session-btn" type="button" class="danger">Encerrar Sessão</button>
     </div>
@@ -39,16 +40,17 @@
   <div id="error-banner" class="error-banner" hidden></div>
 
   <main class="stage">
-    <video id="remote-video" autoplay playsinline muted></video>
+    <video id="remote-video" autoplay playsinline muted tabindex="0"></video>
 
     <aside class="metrics-hud" aria-label="Métricas por Estágio">
-      <h3>Métricas Estagiadas (M1)</h3>
+      <h3>Métricas Estagiadas (M1 + M2)</h3>
       <dl>
         <dt>Captura (Agente):</dt><dd id="m-capture">-</dd>
         <dt>Codificação (VP8):</dt><dd id="m-encode">-</dd>
         <dt>Transporte (WebRTC):</dt><dd id="m-transport">-</dd>
         <dt>Decodificação:</dt><dd id="m-decode">-</dd>
         <dt>Renderização:</dt><dd id="m-render">-</dd>
+        <dt>Canal de Controle:</dt><dd id="m-input">Ativo</dd>
         <dt>Recursos Agente:</dt><dd id="m-agent">-</dd>
       </dl>
     </aside>

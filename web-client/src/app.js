@@ -2,6 +2,7 @@ import { ClientStateMachine, SessionStates } from './state-machine.js';
 import { SignalingClient } from './signaling-client.js';
 import { WebRtcReceiver } from './webrtc-receiver.js';
 import { parseWebRtcStatsReport } from './metrics-collector.js';
+import { RemoteInputController } from './input-controller.js';
 
 const stateMachine = new ClientStateMachine();
 const signaling = new SignalingClient();
@@ -11,6 +12,7 @@ const els = {
   pinInput: document.getElementById('pin-input'),
   connectBtn: document.getElementById('connect-btn'),
   startStreamBtn: document.getElementById('start-stream-btn'),
+  toggleInputBtn: document.getElementById('toggle-input-btn'),
   endSessionBtn: document.getElementById('end-session-btn'),
   fullscreenBtn: document.getElementById('fullscreen-btn'),
   displaySelect: document.getElementById('display-select'),
@@ -24,6 +26,7 @@ const els = {
   mTransport: document.getElementById('m-transport'),
   mDecode: document.getElementById('m-decode'),
   mRender: document.getElementById('m-render'),
+  mInput: document.getElementById('m-input'),
   mAgent: document.getElementById('m-agent')
 };
 
@@ -32,6 +35,32 @@ let iceServers = [];
 let iceTransportPolicy = 'all';
 let statsTimer = null;
 let prevStatsSample = null;
+
+function updateInputUi(enabled, stats = null) {
+  if (els.toggleInputBtn) {
+    els.toggleInputBtn.textContent = enabled ? 'Controle: Ativo' : 'Controle: Visualização';
+    els.toggleInputBtn.dataset.enabled = String(enabled);
+  }
+  if (els.mInput) {
+    if (!enabled) {
+      els.mInput.textContent = 'Somente Visualização (bloqueado)';
+    } else if (stats) {
+      els.mInput.textContent = `${stats.transport} | RTT: ${stats.rttMs ?? '-'} ms | Injeção: ${stats.processDurationMs ?? '-'} ms`;
+    } else {
+      els.mInput.textContent = `Ativo (${inputController.transportName})`;
+    }
+  }
+}
+
+const inputController = new RemoteInputController({
+  getSessionToken: () => sessionToken,
+  isSessionConnected: () => stateMachine.state === SessionStates.Connected,
+  signaling,
+  onAckStats: (stats) => updateInputUi(inputController.isEnabled, stats),
+  onModeChange: (enabled) => updateInputUi(enabled)
+});
+
+inputController.attachToDom(els.video);
 
 const receiver = new WebRtcReceiver(els.video, {
   onLocalCandidate: (cand) => {
@@ -47,11 +76,22 @@ const receiver = new WebRtcReceiver(els.video, {
   onConnectionState: (rtcState) => {
     if (rtcState === 'connected') {
       stateMachine.transitionTo(SessionStates.Connected, 'Media stream established');
+      updateInputUi(inputController.isEnabled);
     } else if (rtcState === 'disconnected') {
+      inputController.sendReleaseAll();
       stateMachine.transitionTo(SessionStates.Recovering, 'Transient disconnect; waiting grace period');
     } else if (rtcState === 'failed') {
+      inputController.sendReleaseAll();
       stateMachine.transitionTo(SessionStates.Failed, 'WebRTC connection failed');
     }
+  },
+  onDataChannel: (channel) => {
+    inputController.setDataChannel(channel);
+    channel.onopen = () => updateInputUi(inputController.isEnabled);
+    channel.onclose = () => {
+      inputController.setDataChannel(null);
+      updateInputUi(inputController.isEnabled);
+    };
   }
 });
 
@@ -80,6 +120,10 @@ signaling.on('auth_response', (msg) => {
   iceServers = msg.iceServers || [];
   iceTransportPolicy = msg.iceTransportPolicy || 'all';
 
+  if (typeof msg.inputEnabled === 'boolean') {
+    inputController.setEnabled(msg.inputEnabled, false);
+  }
+
   els.displaySelect.innerHTML = '';
   for (const d of msg.displays || []) {
     const opt = document.createElement('option');
@@ -95,6 +139,9 @@ signaling.on('auth_response', (msg) => {
 signaling.on('webrtc_offer', async (msg) => {
   try {
     stateMachine.transitionTo(SessionStates.Negotiating, 'Received SDP offer from Windows Agent');
+    if (typeof msg.inputEnabled === 'boolean') {
+      inputController.setEnabled(msg.inputEnabled, false);
+    }
     const answerSdp = await receiver.handleOfferAndCreateAnswer(msg.sdp, iceServers, iceTransportPolicy);
     signaling.send({
       type: 'webrtc_answer',
@@ -113,6 +160,16 @@ signaling.on('ice_candidate', async (msg) => {
     sdpMid: msg.sdpMid,
     sdpMLineIndex: msg.sdpMLineIndex
   });
+});
+
+signaling.on('input_ack', (msg) => {
+  inputController.handleInputAck(msg, Date.now());
+});
+
+signaling.on('input_mode_changed', (msg) => {
+  if (typeof msg.inputEnabled === 'boolean') {
+    inputController.setEnabled(msg.inputEnabled, false);
+  }
 });
 
 signaling.on('server_metrics', (msg) => {
@@ -174,6 +231,8 @@ function stopMetricsReporting() {
 }
 
 function teardownClient(targetState, reason) {
+  inputController.sendReleaseAll();
+  inputController.setDataChannel(null);
   stopMetricsReporting();
   receiver.close();
   signaling.close();
@@ -222,8 +281,15 @@ els.startStreamBtn.addEventListener('click', () => {
   });
 });
 
+if (els.toggleInputBtn) {
+  els.toggleInputBtn.addEventListener('click', () => {
+    inputController.setEnabled(!inputController.isEnabled, true);
+  });
+}
+
 els.endSessionBtn.addEventListener('click', () => {
   if (sessionToken) {
+    inputController.sendReleaseAll();
     signaling.send({ type: 'session_end', sessionToken });
   }
   teardownClient(SessionStates.Disconnected, 'Ended by user');
