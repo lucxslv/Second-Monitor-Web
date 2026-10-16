@@ -143,6 +143,10 @@ public sealed class SignalingResponseEnvelope
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Reason { get; init; }
 
+    [JsonPropertyName("pairedToken")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PairedToken { get; init; }
+
     [JsonIgnore]
     public bool ShouldCloseConnection { get; init; }
 }
@@ -167,6 +171,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     private readonly ITurnCredentialsProvider? _turnCredentialsProvider;
     private readonly SecondMonitor.Agent.Streaming.IAdaptiveQualityController? _adaptiveQualityController;
     private readonly IIceRestartCoordinator? _iceRestartCoordinator;
+    private readonly IPairedDeviceStore? _pairedDeviceStore;
     private readonly PendingIceCandidateQueue _iceQueue = new(maxCapacity: 64);
     private readonly SemaphoreSlim _sessionSwitchLock = new(1, 1);
     private readonly SemaphoreSlim _socketSendLock = new(1, 1);
@@ -185,7 +190,8 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         IVirtualDisplayController? virtualDisplayController = null,
         ITurnCredentialsProvider? turnCredentialsProvider = null,
         SecondMonitor.Agent.Streaming.IAdaptiveQualityController? adaptiveQualityController = null,
-        IIceRestartCoordinator? iceRestartCoordinator = null)
+        IIceRestartCoordinator? iceRestartCoordinator = null,
+        IPairedDeviceStore? pairedDeviceStore = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
@@ -198,6 +204,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         _turnCredentialsProvider = turnCredentialsProvider;
         _adaptiveQualityController = adaptiveQualityController;
         _iceRestartCoordinator = iceRestartCoordinator;
+        _pairedDeviceStore = pairedDeviceStore;
 
         if (_iceRestartCoordinator is not null)
         {
@@ -417,11 +424,36 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         string? pin = root.TryGetProperty("pin", out var pinProp) && pinProp.ValueKind == JsonValueKind.String
             ? pinProp.GetString()
             : null;
-        string? clientName = root.TryGetProperty("clientName", out var nameProp) && nameProp.ValueKind == JsonValueKind.String
-            ? nameProp.GetString()
+        string? pairedToken = root.TryGetProperty("pairedToken", out var ptProp) && ptProp.ValueKind == JsonValueKind.String
+            ? ptProp.GetString()
+            : null;
+        bool rememberDevice = root.TryGetProperty("rememberDevice", out var remProp) &&
+            (remProp.ValueKind == JsonValueKind.True || remProp.ValueKind == JsonValueKind.False) &&
+            remProp.GetBoolean();
+        string clientName = root.TryGetProperty("clientName", out var nameProp) && nameProp.ValueKind == JsonValueKind.String
+            ? (nameProp.GetString() ?? "Chromebook-Web")
             : "Chromebook-Web";
 
-        var authResult = await _sessionManager.AuthenticateAsync(clientIp, pin, clientName, nowUtc).ConfigureAwait(false);
+        AuthResult authResult;
+        string? newPairedToken = null;
+
+        if (!string.IsNullOrWhiteSpace(pairedToken) && _pairedDeviceStore is not null)
+        {
+            bool isPairedValid = await _pairedDeviceStore.ValidateDeviceTokenAsync(pairedToken).ConfigureAwait(false);
+            if (isPairedValid)
+            {
+                authResult = await _sessionManager.AuthenticateWithPrevalidatedTokenAsync(clientIp, clientName, nowUtc).ConfigureAwait(false);
+            }
+            else
+            {
+                authResult = await _sessionManager.AuthenticateAsync(clientIp, pin, clientName, nowUtc).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            authResult = await _sessionManager.AuthenticateAsync(clientIp, pin, clientName, nowUtc).ConfigureAwait(false);
+        }
+
         if (!authResult.Success || authResult.SessionId is null || authResult.SessionToken is null)
         {
             return new SignalingResponseEnvelope
@@ -433,6 +465,11 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 RetryAfterSeconds = Math.Round(authResult.RetryAfter.TotalSeconds, 1),
                 ShouldCloseConnection = authResult.ErrorCode == "RATE_LIMITED"
             };
+        }
+
+        if (rememberDevice && _pairedDeviceStore is not null)
+        {
+            newPairedToken = await _pairedDeviceStore.RegisterDeviceAsync(clientName).ConfigureAwait(false);
         }
 
         if (senderSocket is not null)
@@ -459,6 +496,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             Success = true,
             SessionId = authResult.SessionId,
             SessionToken = authResult.SessionToken,
+            PairedToken = newPairedToken,
             ExpiresAtUtc = authResult.ExpiresAtUtc,
             Displays = displays,
             IceServers = iceServers,

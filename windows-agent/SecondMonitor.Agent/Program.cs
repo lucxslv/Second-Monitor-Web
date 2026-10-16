@@ -54,6 +54,7 @@ var builder = WebApplication.CreateBuilder(args);
 var agentOptions = builder.Configuration.GetSection(AgentOptions.SectionName).Get<AgentOptions>() ?? new AgentOptions();
 builder.Services.AddSingleton(agentOptions);
 builder.Services.AddSingleton<IAutoStartManager, WindowsRegistryAutoStartManager>();
+builder.Services.AddSingleton<IPairedDeviceStore, PairedDeviceStore>();
 builder.Services.AddSingleton(sp => new PairingPinManager(TimeSpan.FromMinutes(agentOptions.PinExpirationMinutes)));
 builder.Services.AddSingleton<AuthRateLimiter>();
 builder.Services.AddSingleton<SessionManager>();

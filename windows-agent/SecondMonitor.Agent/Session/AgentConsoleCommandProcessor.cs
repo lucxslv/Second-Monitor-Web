@@ -9,17 +9,20 @@ public sealed class AgentConsoleCommandProcessor
     private readonly SessionManager _sessionManager;
     private readonly IInputCommandChannel? _inputChannel;
     private readonly IVirtualDisplayController? _virtualDisplayController;
+    private readonly IPairedDeviceStore? _pairedDeviceStore;
 
     public AgentConsoleCommandProcessor(
         PairingPinManager pinManager,
         SessionManager sessionManager,
         IInputCommandChannel? inputChannel = null,
-        IVirtualDisplayController? virtualDisplayController = null)
+        IVirtualDisplayController? virtualDisplayController = null,
+        IPairedDeviceStore? pairedDeviceStore = null)
     {
         _pinManager = pinManager ?? throw new ArgumentNullException(nameof(pinManager));
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
         _inputChannel = inputChannel;
         _virtualDisplayController = virtualDisplayController;
+        _pairedDeviceStore = pairedDeviceStore;
     }
 
     public async Task<string> ExecuteCommandAsync(char keyChar)
@@ -39,7 +42,11 @@ public sealed class AgentConsoleCommandProcessor
             case 'R':
             {
                 await _sessionManager.RevokeSessionAsync("Revogado pelo operador via console [R]").ConfigureAwait(false);
-                return $"[REVOKE] Sessão revogada. Estado atual: {_sessionManager.CurrentState}";
+                if (_pairedDeviceStore is not null)
+                {
+                    await _pairedDeviceStore.RevokeAllDevicesAsync().ConfigureAwait(false);
+                }
+                return $"[REVOKE] Sessão revogada e dispositivos despareados. Estado atual: {_sessionManager.CurrentState}";
             }
 
             case 'I':

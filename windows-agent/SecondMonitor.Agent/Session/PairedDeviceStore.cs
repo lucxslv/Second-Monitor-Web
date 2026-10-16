@@ -1,0 +1,201 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace SecondMonitor.Agent.Session;
+
+public sealed class PairedDeviceStore : IPairedDeviceStore, IDisposable
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true
+    };
+
+    private readonly string _filePath;
+    private readonly SemaphoreSlim _lock = new(1, 1);
+    private List<PairedDeviceRecord>? _cachedDevices;
+
+    public PairedDeviceStore(string? filePath = null)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            _filePath = Path.Combine(appData, "SecondMonitorAgent", "paired_devices.json");
+        }
+        else
+        {
+            _filePath = filePath;
+        }
+    }
+
+    public async Task<string> RegisterDeviceAsync(string deviceName, CancellationToken ct = default)
+    {
+        string safeName = string.IsNullOrWhiteSpace(deviceName) ? "Chromebook" : deviceName.Trim();
+        string rawToken = GenerateSecureToken();
+        string tokenHash = ComputeSha256Hash(rawToken);
+
+        var record = new PairedDeviceRecord(
+            DeviceId: Guid.NewGuid().ToString("N"),
+            TokenHash: tokenHash,
+            DeviceName: safeName,
+            CreatedAtUtc: DateTimeOffset.UtcNow,
+            LastUsedAtUtc: DateTimeOffset.UtcNow);
+
+        await _lock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var devices = await LoadDevicesInternalAsync(ct).ConfigureAwait(false);
+            devices.Add(record);
+            await SaveDevicesInternalAsync(devices, ct).ConfigureAwait(false);
+            _cachedDevices = devices;
+            return rawToken;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public async Task<bool> ValidateDeviceTokenAsync(string token, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return false;
+        }
+
+        string tokenHash = ComputeSha256Hash(token.Trim());
+
+        await _lock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var devices = await LoadDevicesInternalAsync(ct).ConfigureAwait(false);
+            int matchIndex = devices.FindIndex(d => string.Equals(d.TokenHash, tokenHash, StringComparison.OrdinalIgnoreCase));
+            if (matchIndex < 0)
+            {
+                return false;
+            }
+
+            var matched = devices[matchIndex];
+            devices[matchIndex] = matched with { LastUsedAtUtc = DateTimeOffset.UtcNow };
+            await SaveDevicesInternalAsync(devices, ct).ConfigureAwait(false);
+            _cachedDevices = devices;
+            return true;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public async Task<IReadOnlyList<PairedDeviceRecord>> ListDevicesAsync(CancellationToken ct = default)
+    {
+        await _lock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var devices = await LoadDevicesInternalAsync(ct).ConfigureAwait(false);
+            return devices.AsReadOnly();
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public async Task<bool> RevokeDeviceAsync(string deviceId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId))
+        {
+            return false;
+        }
+
+        await _lock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var devices = await LoadDevicesInternalAsync(ct).ConfigureAwait(false);
+            int removedCount = devices.RemoveAll(d => string.Equals(d.DeviceId, deviceId.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (removedCount > 0)
+            {
+                await SaveDevicesInternalAsync(devices, ct).ConfigureAwait(false);
+                _cachedDevices = devices;
+                return true;
+            }
+
+            return false;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public async Task RevokeAllDevicesAsync(CancellationToken ct = default)
+    {
+        await _lock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var empty = new List<PairedDeviceRecord>();
+            await SaveDevicesInternalAsync(empty, ct).ConfigureAwait(false);
+            _cachedDevices = empty;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    private async Task<List<PairedDeviceRecord>> LoadDevicesInternalAsync(CancellationToken ct)
+    {
+        if (_cachedDevices is not null)
+        {
+            return _cachedDevices;
+        }
+
+        if (!File.Exists(_filePath))
+        {
+            return new List<PairedDeviceRecord>();
+        }
+
+        try
+        {
+            await using var stream = File.OpenRead(_filePath);
+            var items = await JsonSerializer.DeserializeAsync<List<PairedDeviceRecord>>(stream, JsonOptions, ct).ConfigureAwait(false);
+            return items ?? new List<PairedDeviceRecord>();
+        }
+        catch
+        {
+            // Resiliência a arquivo corrompido
+            return new List<PairedDeviceRecord>();
+        }
+    }
+
+    private async Task SaveDevicesInternalAsync(List<PairedDeviceRecord> devices, CancellationToken ct)
+    {
+        string? directory = Path.GetDirectoryName(_filePath);
+        if (!string.IsNullOrWhiteSpace(directory) && !Directory.Exists(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        await using var stream = File.Create(_filePath);
+        await JsonSerializer.SerializeAsync(stream, devices, JsonOptions, ct).ConfigureAwait(false);
+    }
+
+    public static string ComputeSha256Hash(string raw)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(raw);
+        byte[] hash = SHA256.HashData(bytes);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    public static string GenerateSecureToken()
+    {
+        byte[] randomBytes = RandomNumberGenerator.GetBytes(32);
+        return Convert.ToHexString(randomBytes).ToLowerInvariant();
+    }
+
+    public void Dispose()
+    {
+        _lock.Dispose();
+    }
+}

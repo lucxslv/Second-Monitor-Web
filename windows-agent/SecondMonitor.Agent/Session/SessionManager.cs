@@ -124,6 +124,53 @@ public sealed class SessionManager : IAsyncDisposable
         }
     }
 
+    public async Task<AuthResult> AuthenticateWithPrevalidatedTokenAsync(string clientIp, string clientName, DateTimeOffset nowUtc)
+    {
+        await _mutex.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var preCheck = _rateLimiter.CheckPreAuth(clientIp, nowUtc);
+            if (!preCheck.IsAllowed)
+            {
+                return new AuthResult(
+                    false,
+                    null,
+                    null,
+                    null,
+                    "RATE_LIMITED",
+                    preCheck.Reason,
+                    preCheck.RetryAfter);
+            }
+
+            _rateLimiter.RecordSuccess(clientIp);
+            await TeardownActiveResourcesInternalAsync().ConfigureAwait(false);
+
+            string sessionId = Guid.NewGuid().ToString("N")[..12];
+            string sessionToken = GenerateSecureToken();
+            DateTimeOffset expiresAt = nowUtc.AddHours(Math.Max(1, _options.SessionTokenExpirationHours));
+
+            _activeSession = new SessionContext
+            {
+                SessionId = sessionId,
+                SessionToken = sessionToken,
+                ClientIp = clientIp,
+                ClientName = string.IsNullOrWhiteSpace(clientName) ? "Chromebook-Web" : clientName.Trim(),
+                CreatedAtUtc = nowUtc,
+                ExpiresAtUtc = expiresAt,
+                Width = _options.DefaultWidth,
+                Height = _options.DefaultHeight,
+                Fps = _options.DefaultFps
+            };
+
+            TransitionTo(SessionState.Authorized, $"Session {sessionId} authorized via paired device");
+            return new AuthResult(true, sessionId, sessionToken, expiresAt, null, null, TimeSpan.Zero);
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
     public bool ValidateToken(string? sessionToken, DateTimeOffset nowUtc)
     {
         var session = _activeSession;
