@@ -345,6 +345,34 @@ public sealed class VirtualDisplayLifecycleTests
         Assert.Equal(0, adapter.PlugCalls);
     }
 
+    [Fact]
+    public async Task AcquireForSessionAsync_RunsWatchdogHeartbeatPeriodically()
+    {
+        var options = new AgentOptions { EnableVirtualDisplay = true };
+        var (sessionManager, _, _, _) = await CreateSessionAsync(options);
+        var captureSource = new FakeCaptureSource();
+        var driver = new FakeDriverAdapter(available: true);
+        var topology = new FakeTopologyConfigurator(captureSource, shouldSucceed: true);
+
+        await using var manager = new VirtualDisplayLifecycleManager(
+            options, sessionManager, captureSource, driver, topology);
+
+        var result = await manager.AcquireForSessionAsync(
+            new VirtualDisplaySessionRequest(true, 0, 1920, 1080, 60, VirtualDisplayPlacement.Right),
+            CancellationToken.None);
+
+        Assert.True(result.IsVirtualDisplayActive);
+
+        // Aguarda execução do loop de watchdog (150ms por tick)
+        await Task.Delay(350);
+        Assert.True(driver.PingCalls >= 2, $"Esperado ao menos 2 pings de watchdog, obtido {driver.PingCalls}");
+
+        await manager.ReleaseActiveVirtualDisplayAsync(CancellationToken.None);
+        int pingsAfterRelease = driver.PingCalls;
+        await Task.Delay(250);
+        Assert.Equal(pingsAfterRelease, driver.PingCalls);
+    }
+
     private sealed class ThrowingTopologyConfigurator : IDisplayTopologyConfigurator
     {
         public Task<DisplayInfo?> ConfigureAndLocateVirtualDisplayAsync(

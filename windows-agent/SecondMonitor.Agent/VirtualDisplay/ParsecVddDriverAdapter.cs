@@ -16,8 +16,9 @@ public sealed class ParsecVddDriverAdapter : IVirtualDisplayDriverAdapter
     private static readonly Guid VddAdapterInterfaceGuid = new("00b41627-04c4-429e-a26e-0265cf50c8fa");
 
     private const uint IoctlVddAdd = 0x0022e004;
-    private const uint IoctlVddRemove = 0x0022e008;
-    private const uint IoctlVddUpdate = 0x0022e00c;
+    private const uint IoctlVddRemove = 0x0022a008;
+    private const uint IoctlVddUpdate = 0x0022a00c;
+    private const uint IoctlVddVersion = 0x0022e010;
 
     private const uint DigcfPresent = 0x00000002;
     private const uint DigcfDeviceInterface = 0x00000010;
@@ -56,18 +57,25 @@ public sealed class ParsecVddDriverAdapter : IVirtualDisplayDriverAdapter
             return Task.FromResult<int?>(null);
         }
 
-        int slotIndex = -1;
+        byte[] inBuffer = new byte[32];
+        byte[] outBuffer = new byte[4];
         bool ok = DeviceIoControl(
             handle,
             IoctlVddAdd,
-            nint.Zero,
-            0,
-            ref slotIndex,
-            sizeof(int),
+            inBuffer,
+            (uint)inBuffer.Length,
+            outBuffer,
+            (uint)outBuffer.Length,
             out uint bytesReturned,
             nint.Zero);
 
-        if (!ok || bytesReturned < sizeof(int) || slotIndex < 0)
+        if (!ok || bytesReturned < sizeof(int))
+        {
+            return Task.FromResult<int?>(null);
+        }
+
+        int slotIndex = BitConverter.ToInt32(outBuffer, 0);
+        if (slotIndex < 0)
         {
             return Task.FromResult<int?>(null);
         }
@@ -84,30 +92,21 @@ public sealed class ParsecVddDriverAdapter : IVirtualDisplayDriverAdapter
             return Task.FromResult(false);
         }
 
-        // Parsec VDD expects a 16-bit big-endian slot buffer for remove
-        nint inBuffer = Marshal.AllocHGlobal(2);
-        try
-        {
-            Marshal.WriteByte(inBuffer, 0, 0);
-            Marshal.WriteByte(inBuffer, 1, (byte)Math.Clamp(slotIndex, 0, 15));
+        byte[] inBuffer = new byte[32];
+        inBuffer[1] = (byte)Math.Clamp(slotIndex, 0, 15);
 
-            int dummyOut = 0;
-            bool ok = DeviceIoControl(
-                handle,
-                IoctlVddRemove,
-                inBuffer,
-                2,
-                ref dummyOut,
-                0,
-                out _,
-                nint.Zero);
-            _ = PingWatchdogInternal(handle);
-            return Task.FromResult(ok);
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(inBuffer);
-        }
+        bool ok = DeviceIoControl(
+            handle,
+            IoctlVddRemove,
+            inBuffer,
+            (uint)inBuffer.Length,
+            null,
+            0,
+            out _,
+            nint.Zero);
+
+        _ = PingWatchdogInternal(handle);
+        return Task.FromResult(ok);
     }
 
     public Task<bool> PingWatchdogAsync(int slotIndex, CancellationToken ct)
@@ -123,13 +122,13 @@ public sealed class ParsecVddDriverAdapter : IVirtualDisplayDriverAdapter
 
     private static bool PingWatchdogInternal(SafeFileHandle handle)
     {
-        int dummy = 0;
+        byte[] inBuffer = new byte[32];
         return DeviceIoControl(
             handle,
             IoctlVddUpdate,
-            nint.Zero,
-            0,
-            ref dummy,
+            inBuffer,
+            (uint)inBuffer.Length,
+            null,
             0,
             out _,
             nint.Zero);
@@ -290,9 +289,9 @@ public sealed class ParsecVddDriverAdapter : IVirtualDisplayDriverAdapter
     private static extern bool DeviceIoControl(
         SafeFileHandle hDevice,
         uint dwIoControlCode,
-        nint lpInBuffer,
+        [In] byte[]? lpInBuffer,
         uint nInBufferSize,
-        ref int lpOutBuffer,
+        [Out] byte[]? lpOutBuffer,
         uint nOutBufferSize,
         out uint lpBytesReturned,
         nint lpOverlapped);

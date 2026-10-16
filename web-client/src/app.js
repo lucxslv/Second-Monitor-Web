@@ -28,6 +28,7 @@ const els = {
   offlineBanner: document.getElementById('offline-banner'),
   pairingBar: document.querySelector('.pairing-bar'),
   startStreamBtn: document.getElementById('start-stream-btn'),
+  settingsToggleBtn: document.getElementById('settings-toggle-btn'),
   toggleInputBtn: document.getElementById('toggle-input-btn'),
   endSessionBtn: document.getElementById('end-session-btn'),
   fullscreenBtn: document.getElementById('fullscreen-btn'),
@@ -52,6 +53,21 @@ let iceServers = [];
 let iceTransportPolicy = 'all';
 let statsTimer = null;
 let prevStatsSample = null;
+
+function setStreamingUi(isStreaming) {
+  if (els.sessionControls) {
+    els.sessionControls.dataset.streaming = isStreaming ? 'true' : 'false';
+    if (!isStreaming) {
+      els.sessionControls.classList.remove('show-settings');
+      if (els.settingsToggleBtn) {
+        els.settingsToggleBtn.textContent = '⚙ Ajustar';
+      }
+      if (els.startStreamBtn) {
+        els.startStreamBtn.textContent = 'Iniciar Transmissão';
+      }
+    }
+  }
+}
 
 function updateInputUi(enabled, stats = null) {
   if (els.toggleInputBtn) {
@@ -92,6 +108,7 @@ const receiver = new WebRtcReceiver(els.video, {
   },
   onConnectionState: (rtcState) => {
     if (rtcState === 'connected') {
+      setStreamingUi(true);
       stateMachine.transitionTo(SessionStates.Connected, 'Media stream established');
       updateInputUi(inputController.isEnabled);
     } else if (rtcState === 'disconnected') {
@@ -210,6 +227,7 @@ signaling.on('auth_response', (msg) => {
     els.fpsSelect.value = '60';
   }
 
+  setStreamingUi(false);
   updatePlacementVisibility();
   if (els.sessionControls) {
     els.sessionControls.hidden = false;
@@ -230,6 +248,7 @@ signaling.on('webrtc_offer', async (msg) => {
   try {
     const isRestart = shouldPerformIceRestart(msg);
     if (!isRestart) {
+      setStreamingUi(true);
       stateMachine.transitionTo(SessionStates.Negotiating, 'Received SDP offer from Windows Agent');
     }
     if (typeof msg.inputEnabled === 'boolean') {
@@ -344,6 +363,7 @@ function stopMetricsReporting() {
 }
 
 function teardownClient(targetState, reason) {
+  setStreamingUi(false);
   inputController.sendReleaseAll();
   inputController.setDataChannel(null);
   stopMetricsReporting();
@@ -390,6 +410,14 @@ els.connectBtn.addEventListener('click', async () => {
 els.startStreamBtn.addEventListener('click', () => {
   if (!sessionToken) return;
 
+  if (els.sessionControls) {
+    els.sessionControls.classList.remove('show-settings');
+    if (els.settingsToggleBtn) {
+      els.settingsToggleBtn.textContent = '⚙ Ajustar';
+    }
+  }
+  setStreamingUi(true);
+
   const payload = buildStartSessionPayload({
     sessionToken,
     selectedDisplay: els.displaySelect.value,
@@ -401,6 +429,18 @@ els.startStreamBtn.addEventListener('click', () => {
 
   signaling.send(payload);
 });
+
+if (els.settingsToggleBtn) {
+  els.settingsToggleBtn.addEventListener('click', () => {
+    if (els.sessionControls) {
+      const isExpanded = els.sessionControls.classList.toggle('show-settings');
+      els.settingsToggleBtn.textContent = isExpanded ? '✕ Fechar Ajustes' : '⚙ Ajustar';
+      if (els.startStreamBtn) {
+        els.startStreamBtn.textContent = isExpanded ? 'Aplicar Mudanças' : 'Iniciar Transmissão';
+      }
+    }
+  });
+}
 
 if (els.toggleInputBtn) {
   els.toggleInputBtn.addEventListener('click', () => {
@@ -455,6 +495,10 @@ if (els.shortcutsBtn) {
 
 if (els.closeShortcutsBtn) {
   els.closeShortcutsBtn.addEventListener('click', closeShortcutsModal);
+  els.closeShortcutsBtn.addEventListener('touchend', (e) => {
+    e.preventDefault();
+    closeShortcutsModal();
+  });
 }
 
 if (els.shortcutsModal) {

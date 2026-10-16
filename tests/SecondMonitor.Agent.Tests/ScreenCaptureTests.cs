@@ -43,4 +43,31 @@ public class ScreenCaptureTests
         var stoppedFrame = await capture.CaptureFrameAsync(CancellationToken.None);
         Assert.Null(stoppedFrame);
     }
+
+    [Fact]
+    public async Task CaptureFrameAsync_SuccessiveFrames_MaintainsIntegrity()
+    {
+        var factory = new CompositeScreenCaptureFactory();
+        await using var capture = factory.CreateCaptureSource();
+
+        await capture.StartAsync(0, 800, 600, CancellationToken.None);
+
+        for (int i = 0; i < 3; i++)
+        {
+            using var frame = await capture.CaptureFrameAsync(CancellationToken.None);
+            Assert.NotNull(frame);
+            Assert.Equal(800, frame!.Width);
+            Assert.Equal(600, frame.Height);
+            Assert.True(frame.DataLength >= 800 * 600 * 3);
+
+            int nonZero = 0;
+            for (int b = 0; b < Math.Min(frame.DataLength, 20000); b++)
+            {
+                if (frame.Buffer[b] != 0) nonZero++;
+            }
+            Assert.True(nonZero > 0, $"Frame {i} was completely black (nonZero == 0)!");
+        }
+
+        await capture.StopAsync();
+    }
 }

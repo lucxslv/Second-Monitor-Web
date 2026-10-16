@@ -129,8 +129,14 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         {
             if (candidate is not null && !string.IsNullOrWhiteSpace(candidate.candidate))
             {
+                string candStr = candidate.candidate.Trim();
+                if (!candStr.StartsWith("candidate:", StringComparison.OrdinalIgnoreCase))
+                {
+                    candStr = "candidate:" + candStr;
+                }
+
                 OnLocalIceCandidate?.Invoke(new IceCandidateDto(
-                    candidate.candidate,
+                    candStr,
                     candidate.sdpMid ?? "0",
                     candidate.sdpMLineIndex));
             }

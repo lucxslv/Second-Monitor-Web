@@ -65,7 +65,14 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
             _lastSample = sample;
 
             // Degradação Imediata (Multiplicative Step Down)
-            if (lossRatio > 0.03 || sample.RttMs > 180.0 || sample.JitterMs > 50.0)
+            // Jitter em Wi-Fi doméstico varia entre 30-100ms naturalmente devido a rajadas de quadros VP8;
+            // só degradar por jitter se for severo (> 140ms com RTT elevado) ou perda de pacotes real.
+            bool isDegraded = lossRatio > 0.03 ||
+                              sample.RttMs > 180.0 ||
+                              (sample.JitterMs > 140.0 && sample.RttMs > 60.0) ||
+                              sample.JitterMs > 220.0;
+
+            if (isDegraded)
             {
                 _consecutiveCleanWindows = 0;
 
@@ -93,7 +100,7 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
             }
 
             // Promoção Progressiva (Additive Step Up com Histerese de 3 janelas limpas)
-            if (lossRatio == 0.0 && sample.RttMs < 60.0 && sample.JitterMs < 20.0)
+            if (lossRatio == 0.0 && sample.RttMs < 60.0 && sample.JitterMs < 30.0)
             {
                 _consecutiveCleanWindows++;
 

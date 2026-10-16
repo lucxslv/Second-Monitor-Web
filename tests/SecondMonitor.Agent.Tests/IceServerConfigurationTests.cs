@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Text;
+using SecondMonitor.Agent.Capture;
 using SecondMonitor.Agent.Configuration;
 using SecondMonitor.Agent.Networking;
+using SecondMonitor.Agent.Session;
 using Xunit;
 
 namespace SecondMonitor.Agent.Tests;
@@ -39,4 +41,45 @@ public class IceServerConfigurationTests
         Assert.Equal(expectedUsername, servers[1].Username);
         Assert.Equal(expectedCredential, servers[1].Credential);
     }
+
+    [Fact]
+    public async Task SipsorceryVideoStreamSession_InspectOfferAndCandidates()
+    {
+        var factory = new CompositeScreenCaptureFactory();
+        var capture = factory.CreateCaptureSource();
+        var options = new AgentOptions();
+        var pinMgr = new PairingPinManager(TimeSpan.FromMinutes(5));
+        var rateLimiter = new AuthRateLimiter();
+        var sessionMgr = new SessionManager(options, pinMgr, rateLimiter);
+        var metrics = new PerformanceMetricsCollector(options);
+        var session = new SipsorceryVideoStreamSession(capture, sessionMgr, metrics);
+
+        var candidates = new List<IceCandidateDto>();
+        session.OnLocalIceCandidate += c =>
+        {
+            candidates.Add(c);
+            Console.WriteLine($"[TEST-ICE] candidate='{c.Candidate}' sdpMid='{c.SdpMid}' sdpMLineIndex={c.SdpMLineIndex}");
+        };
+
+        string offer = await session.InitializeAndCreateOfferAsync(
+            0,
+            1280,
+            720,
+            30,
+            new List<IceServerDto> { new(new List<string> { "stun:stun.l.google.com:19302" }, null, null) },
+            "all",
+            CancellationToken.None);
+
+        Console.WriteLine("[TEST-SDP] Offer SDP:\n" + offer);
+
+        await Task.Delay(500);
+
+        foreach (var c in candidates)
+        {
+            Console.WriteLine($"[COLLECTED-ICE] {c.Candidate} | mid={c.SdpMid} | mLine={c.SdpMLineIndex}");
+        }
+
+        await session.DisposeAsync();
+    }
 }
+

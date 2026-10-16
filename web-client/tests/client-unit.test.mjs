@@ -5,6 +5,7 @@ import { PendingIceQueue } from '../src/ice-queue.js';
 import { parseWebRtcStatsReport } from '../src/metrics-collector.js';
 import { computeNormalizedVideoCoordinates } from '../src/input-coordinates.js';
 import { RemoteInputController } from '../src/input-controller.js';
+import { normalizeIceCandidate } from '../src/webrtc-receiver.js';
 
 test('PendingIceQueue buffers candidates before remote SDP and drains FIFO when set', () => {
   const queue = new PendingIceQueue(64);
@@ -298,5 +299,23 @@ test('buildAuthPayload and pairedToken storage helpers handle persistent pairing
   assert.equal(mockStorage.has(PAIRED_TOKEN_STORAGE_KEY), false);
   assert.equal(loadPairedToken(fakeStorage), null);
 });
+
+test('normalizeIceCandidate adds candidate: prefix if missing and preserves W3C fields', () => {
+  assert.equal(normalizeIceCandidate(null), null);
+  assert.equal(normalizeIceCandidate({ candidate: '' }), null);
+
+  const raw1 = { candidate: '934185722 1 udp 2113940223 192.168.0.190 51966 typ host', sdpMid: '0', sdpMLineIndex: 0 };
+  const norm1 = normalizeIceCandidate(raw1);
+  assert.equal(norm1.candidate, 'candidate:934185722 1 udp 2113940223 192.168.0.190 51966 typ host');
+  assert.equal(norm1.sdpMid, '0');
+  assert.equal(norm1.sdpMLineIndex, 0);
+
+  const raw2 = { candidate: 'candidate:12345 1 udp 127.0.0.1 5000 typ host', sdpMid: 'video', sdpMLineIndex: 1 };
+  const norm2 = normalizeIceCandidate(raw2);
+  assert.equal(norm2.candidate, 'candidate:12345 1 udp 127.0.0.1 5000 typ host');
+  assert.equal(norm2.sdpMid, 'video');
+  assert.equal(norm2.sdpMLineIndex, 1);
+});
+
 
 

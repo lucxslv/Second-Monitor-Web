@@ -45,6 +45,21 @@ public sealed class Win32LowLevelInputSender : ILowLevelInputSender
         return new VirtualDesktopBounds(left, top, width, height);
     }
 
+    public void SendMouseMove(int pixelX, int pixelY, int absoluteVirtualX, int absoluteVirtualY)
+    {
+        if (SetPhysicalCursorPos(pixelX, pixelY))
+        {
+            return;
+        }
+
+        if (SetCursorPos(pixelX, pixelY))
+        {
+            return;
+        }
+
+        SendMouseMove(absoluteVirtualX, absoluteVirtualY);
+    }
+
     public void SendMouseMove(int absoluteVirtualX, int absoluteVirtualY)
     {
         var input = new INPUT
@@ -179,6 +194,12 @@ public sealed class Win32LowLevelInputSender : ILowLevelInputSender
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetPhysicalCursorPos(int x, int y);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetCursorPos(int x, int y);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, ref INPUT pInputs, int cbSize);

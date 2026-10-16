@@ -1,5 +1,19 @@
 import { PendingIceQueue } from './ice-queue.js';
 
+export function normalizeIceCandidate(candidateDto) {
+  if (!candidateDto || !candidateDto.candidate) return null;
+  let cand = String(candidateDto.candidate).trim();
+  if (!cand) return null;
+  if (!cand.startsWith('candidate:')) {
+    cand = 'candidate:' + cand;
+  }
+  return {
+    candidate: cand,
+    sdpMid: candidateDto.sdpMid != null ? String(candidateDto.sdpMid) : '0',
+    sdpMLineIndex: candidateDto.sdpMLineIndex != null ? Number(candidateDto.sdpMLineIndex) : 0
+  };
+}
+
 export class WebRtcReceiver {
   #pc = null;
   #iceQueue = new PendingIceQueue(64);
@@ -84,8 +98,15 @@ export class WebRtcReceiver {
     await pc.setRemoteDescription({ type: 'offer', sdp: sdpOffer });
 
     const queued = this.#iceQueue.markRemoteDescriptionSetAndDrain();
-    for (const cand of queued) {
-      await pc.addIceCandidate(cand);
+    for (const rawCand of queued) {
+      const cand = normalizeIceCandidate(rawCand);
+      if (cand) {
+        try {
+          await pc.addIceCandidate(cand);
+        } catch (err) {
+          console.warn('[WebRTC] Ignored ICE candidate error during drain:', err?.message || err);
+        }
+      }
     }
 
     const answer = await pc.createAnswer();
@@ -94,9 +115,16 @@ export class WebRtcReceiver {
   }
 
   async addServerIceCandidate(candidateDto) {
-    const result = this.#iceQueue.enqueueOrReady(candidateDto);
-    if (result.ready && this.#pc) {
-      await this.#pc.addIceCandidate(result.candidate);
+    const cand = normalizeIceCandidate(candidateDto);
+    if (!cand) return;
+
+    const result = this.#iceQueue.enqueueOrReady(cand);
+    if (result.ready && this.#pc && this.#pc.remoteDescription) {
+      try {
+        await this.#pc.addIceCandidate(result.candidate);
+      } catch (err) {
+        console.warn('[WebRTC] Ignored ICE candidate error:', err?.message || err);
+      }
     }
   }
 

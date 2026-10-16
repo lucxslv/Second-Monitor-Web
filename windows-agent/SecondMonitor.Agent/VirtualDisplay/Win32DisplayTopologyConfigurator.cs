@@ -84,8 +84,8 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
         DisplayInfo? attached = null;
         IReadOnlyList<DisplayInfo> currentDisplays = [];
 
-        // Poll up to 1.5s for PnP / DWM to surface the newly plugged virtual monitor
-        for (int attempt = 0; attempt < 15 && !ct.IsCancellationRequested; attempt++)
+        // Poll up to 3.5s for PnP / DWM to surface the newly plugged virtual monitor
+        for (int attempt = 0; attempt < 35 && !ct.IsCancellationRequested; attempt++)
         {
             currentDisplays = _captureSource.GetAvailableDisplays();
             attached = DetectNewlyAttachedDisplay(previousDisplays, currentDisplays);

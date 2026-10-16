@@ -21,6 +21,8 @@ public sealed class VirtualDisplayLifecycleManager : IVirtualDisplayController
 
     private int? _activeSlotIndex;
     private int? _activeDisplayIndex;
+    private CancellationTokenSource? _watchdogCts;
+    private Task? _watchdogTask;
     private bool _disposed;
 
     public VirtualDisplayLifecycleManager(
@@ -117,6 +119,10 @@ public sealed class VirtualDisplayLifecycleManager : IVirtualDisplayController
                     VirtualDisplayInfo: null);
             }
 
+            // Inicia o heartbeat do watchdog imediatamente para manter o monitor conectado
+            // enquanto o Windows PnP e DWM negociam a topologia (evita timeout do driver Parsec VDD).
+            StartWatchdogLoop(slotIndex.Value);
+
             int width = request.Width > 0 ? request.Width : _options.DefaultWidth;
             int height = request.Height > 0 ? request.Height : _options.DefaultHeight;
             int refreshRateHz = request.RefreshRateHz is > 0 and <= 120 ? request.RefreshRateHz : _options.DefaultFps;
@@ -135,6 +141,7 @@ public sealed class VirtualDisplayLifecycleManager : IVirtualDisplayController
             }
             catch
             {
+                StopWatchdogLoop();
                 // IMPORTANT-2: Garantir que o slot recém-plugado seja sempre removido mesmo em cancelamento de ct
                 await _driverAdapter.UnplugMonitorAsync(slotIndex.Value, CancellationToken.None).ConfigureAwait(false);
                 throw;
@@ -142,6 +149,7 @@ public sealed class VirtualDisplayLifecycleManager : IVirtualDisplayController
 
             if (configuredDisplay is null)
             {
+                StopWatchdogLoop();
                 // Garante que o slot recém-plugado não fique órfão caso a topologia falhe
                 _ = await _driverAdapter.UnplugMonitorAsync(slotIndex.Value, CancellationToken.None).ConfigureAwait(false);
                 return new VirtualDisplayActivationResult(
@@ -211,8 +219,56 @@ public sealed class VirtualDisplayLifecycleManager : IVirtualDisplayController
         }
     }
 
+    private void StartWatchdogLoop(int slotIndex)
+    {
+        StopWatchdogLoop();
+        _watchdogCts = new CancellationTokenSource();
+        var token = _watchdogCts.Token;
+
+        _watchdogTask = Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(150));
+            try
+            {
+                while (!token.IsCancellationRequested && await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
+                {
+                    await _driverAdapter.PingWatchdogAsync(slotIndex, token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Normal cancellation
+            }
+            catch
+            {
+                // Ignorar exceções em loop de background
+            }
+        }, token);
+    }
+
+    private void StopWatchdogLoop()
+    {
+        if (_watchdogCts is not null)
+        {
+            try
+            {
+                _watchdogCts.Cancel();
+                _watchdogCts.Dispose();
+            }
+            catch
+            {
+                // Ignorar exceções de cancelamento
+            }
+
+            _watchdogCts = null;
+            _watchdogTask = null;
+        }
+    }
+
     private async Task ReleaseSlotInternalAsync(CancellationToken ct)
     {
+        StopWatchdogLoop();
+
         if (!_activeSlotIndex.HasValue)
         {
             _activeDisplayIndex = null;
@@ -251,6 +307,7 @@ public sealed class VirtualDisplayLifecycleManager : IVirtualDisplayController
             return;
         }
 
+        StopWatchdogLoop();
         _sessionManager.OnStateChanged -= HandleSessionStateChanged;
         await ReleaseActiveVirtualDisplayAsync(CancellationToken.None).ConfigureAwait(false);
         _disposed = true;

@@ -33,6 +33,7 @@ public sealed class InputCommandChannelTests
     private sealed class RecordingInputSender : ILowLevelInputSender
     {
         public List<(int AbsX, int AbsY)> MouseMoves { get; } = [];
+        public List<(int PixelX, int PixelY, int AbsX, int AbsY)> MouseMovesWithPixels { get; } = [];
         public List<(MouseButton Button, bool IsDown)> MouseButtons { get; } = [];
         public List<(int DeltaX, int DeltaY)> MouseWheels { get; } = [];
         public List<(ushort Vk, bool IsExtended, bool IsDown)> Keys { get; } = [];
@@ -41,6 +42,12 @@ public sealed class InputCommandChannelTests
 
         public void SendMouseMove(int absoluteVirtualX, int absoluteVirtualY) =>
             MouseMoves.Add((absoluteVirtualX, absoluteVirtualY));
+
+        public void SendMouseMove(int pixelX, int pixelY, int absoluteVirtualX, int absoluteVirtualY)
+        {
+            MouseMovesWithPixels.Add((pixelX, pixelY, absoluteVirtualX, absoluteVirtualY));
+            MouseMoves.Add((absoluteVirtualX, absoluteVirtualY));
+        }
 
         public void SendMouseButton(MouseButton button, bool isDown) =>
             MouseButtons.Add((button, isDown));
@@ -361,5 +368,33 @@ public sealed class InputCommandChannelTests
         Assert.True(mouseUpResult.Accepted);
         Assert.Empty(tracker.PressedMouseButtons);
         Assert.Contains((MouseButton.Left, false), sender.MouseButtons);
+    }
+
+    [Fact]
+    public async Task ProcessCommand_MouseMove_InvokesLowLevelSenderWithAccuratePixelCoordinates()
+    {
+        var options = new AgentOptions();
+        var (sessionManager, token, now) = await CreateConnectedSessionAsync(options, displayIndex: 1);
+        var capture = new FakeScreenCaptureSource();
+        var sender = new RecordingInputSender();
+        var tracker = new PressedInputStateTracker();
+        using var channel = new InputCommandChannel(options, sessionManager, capture, sender, tracker);
+
+        // Fake display 1: BoundsX=1920, BoundsY=0, Width=1280, Height=720
+        // NormX=0.5 -> localX=640 -> PixelX=1920+640=2560
+        // NormY=0.5 -> localY=360 -> PixelY=0+360=360
+        var res = channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "mouse_move",
+            NormX = 0.5,
+            NormY = 0.5,
+        }, now);
+
+        Assert.True(res.Accepted);
+        Assert.Single(sender.MouseMovesWithPixels);
+        var move = sender.MouseMovesWithPixels[0];
+        Assert.Equal(2560, move.PixelX);
+        Assert.Equal(360, move.PixelY);
     }
 }

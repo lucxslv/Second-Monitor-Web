@@ -7,7 +7,13 @@ using SecondMonitor.Agent.Diagnostics;
 using SecondMonitor.Agent.Input;
 using SecondMonitor.Agent.Networking;
 using SecondMonitor.Agent.Session;
+using System.Runtime.InteropServices;
 using SecondMonitor.Agent.VirtualDisplay;
+
+if (OperatingSystem.IsWindows())
+{
+    _ = SetProcessDpiAwarenessContext((nint)(-4)); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+}
 
 if (args.Contains("--minimized", StringComparer.OrdinalIgnoreCase))
 {
@@ -246,4 +252,8 @@ if (!Console.IsInputRedirected)
 
 app.Run();
 
-public partial class Program { }
+public partial class Program
+{
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetProcessDpiAwarenessContext(nint dpiContext);
+}

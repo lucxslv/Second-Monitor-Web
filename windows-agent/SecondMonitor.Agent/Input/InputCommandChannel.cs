@@ -210,7 +210,7 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
             return false;
         }
 
-        _inputSender.SendMouseMove(mapped.AbsoluteVirtualX, mapped.AbsoluteVirtualY);
+        _inputSender.SendMouseMove(mapped.PixelX, mapped.PixelY, mapped.AbsoluteVirtualX, mapped.AbsoluteVirtualY);
         return true;
     }
 
