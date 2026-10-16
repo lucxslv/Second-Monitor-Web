@@ -63,6 +63,9 @@ public class SignalingProtocolValidationTests
         public Task AddRemoteIceCandidateAsync(IceCandidateDto candidate, CancellationToken ct) =>
             Task.CompletedTask;
 
+        public Task SetTargetQualityAsync(int bitrateKbps, int fps, CancellationToken ct) =>
+            Task.CompletedTask;
+
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
@@ -333,6 +336,7 @@ public class SignalingProtocolValidationTests
 
             public Task ApplyRemoteAnswerAsync(string sdpAnswer, CancellationToken ct) => Task.CompletedTask;
             public Task AddRemoteIceCandidateAsync(IceCandidateDto candidate, CancellationToken ct) => Task.CompletedTask;
+            public Task SetTargetQualityAsync(int bitrateKbps, int fps, CancellationToken ct) => Task.CompletedTask;
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
     }

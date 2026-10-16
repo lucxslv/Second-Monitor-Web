@@ -56,6 +56,8 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
     private CancellationTokenSource? _captureLoopCts;
     private Task? _captureLoopTask;
     private int _disposed;
+    private volatile int _currentTargetFps = 30;
+    private volatile int _currentTargetBitrateKbps = 3500;
 
     public event Action<IceCandidateDto>? OnLocalIceCandidate;
     public event Action<string>? OnConnectionStateChanged;
@@ -226,16 +228,26 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         return Task.CompletedTask;
     }
 
+    public Task SetTargetQualityAsync(int bitrateKbps, int fps, CancellationToken ct)
+    {
+        _currentTargetBitrateKbps = Math.Clamp(bitrateKbps, 500, 20000);
+        _currentTargetFps = Math.Clamp(fps, 10, 60);
+        return Task.CompletedTask;
+    }
+
     private async Task RunCaptureAndEncodeLoopAsync(int width, int height, int fps, CancellationToken ct)
     {
-        int targetFps = Math.Clamp(fps, 1, 60);
-        uint frameDurationMs = (uint)Math.Max(1, (int)Math.Round(1000.0 / targetFps));
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(1000.0 / targetFps));
+        _currentTargetFps = Math.Clamp(fps, 1, 60);
 
         try
         {
-            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            while (!ct.IsCancellationRequested)
             {
+                int currentFps = _currentTargetFps;
+                int delayMs = (int)Math.Max(10, 1000.0 / currentFps);
+                uint frameDurationMs = (uint)Math.Max(1, (int)Math.Round(1000.0 / currentFps));
+                await Task.Delay(delayMs, ct).ConfigureAwait(false);
+
                 if (!_sessionManager.IsCaptureAllowed)
                 {
                     continue;
