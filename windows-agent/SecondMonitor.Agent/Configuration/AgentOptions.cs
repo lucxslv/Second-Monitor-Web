@@ -34,4 +34,6 @@ public sealed class AgentOptions
     public int TurnCredentialTtlSeconds { get; set; } = 3600;
     public List<string> AllowedOrigins { get; set; } = new();
     public string MetricsLogDirectory { get; set; } = "logs";
+    public int MaxInputCommandsPerSecond { get; set; } = 250;
+    public int InputIdleReleaseSeconds { get; set; } = 10;
 }

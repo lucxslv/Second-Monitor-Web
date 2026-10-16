@@ -1,0 +1,311 @@
+using SecondMonitor.Agent.Capture;
+using SecondMonitor.Agent.Configuration;
+using SecondMonitor.Agent.Input;
+using SecondMonitor.Agent.Session;
+using Xunit;
+
+namespace SecondMonitor.Agent.Tests;
+
+public sealed class InputCommandChannelTests
+{
+    private sealed class FakeScreenCaptureSource : IScreenCaptureSource
+    {
+        private readonly IReadOnlyList<DisplayInfo> _displays =
+        [
+            new DisplayInfo(0, @"\\.\DISPLAY1", 1920, 1080, 0, 0, true),
+            new DisplayInfo(1, @"\\.\DISPLAY2", 1280, 720, 1920, 0, false),
+        ];
+
+        public bool IsRunning => false;
+        public IReadOnlyList<DisplayInfo> GetAvailableDisplays() => _displays;
+        public Task StartAsync(int displayIndex, int targetWidth, int targetHeight, CancellationToken ct) => Task.CompletedTask;
+        public ValueTask<RawFrame?> CaptureFrameAsync(CancellationToken ct) => ValueTask.FromResult<RawFrame?>(null);
+        public ValueTask StopAsync() => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public void Dispose() { }
+    }
+
+    private sealed class RecordingInputSender : ILowLevelInputSender
+    {
+        public List<(int AbsX, int AbsY)> MouseMoves { get; } = [];
+        public List<(MouseButton Button, bool IsDown)> MouseButtons { get; } = [];
+        public List<(int DeltaX, int DeltaY)> MouseWheels { get; } = [];
+        public List<(ushort Vk, bool IsExtended, bool IsDown)> Keys { get; } = [];
+
+        public VirtualDesktopBounds GetVirtualDesktopBounds() => new(0, 0, 3200, 1080);
+
+        public void SendMouseMove(int absoluteVirtualX, int absoluteVirtualY) =>
+            MouseMoves.Add((absoluteVirtualX, absoluteVirtualY));
+
+        public void SendMouseButton(MouseButton button, bool isDown) =>
+            MouseButtons.Add((button, isDown));
+
+        public void SendMouseWheel(int deltaX, int deltaY) =>
+            MouseWheels.Add((deltaX, deltaY));
+
+        public void SendKey(ushort virtualKey, bool isExtended, bool isDown) =>
+            Keys.Add((virtualKey, isExtended, isDown));
+    }
+
+    private static async Task<(SessionManager SessionManager, string Token, DateTimeOffset Now)> CreateConnectedSessionAsync(
+        AgentOptions options,
+        int displayIndex = 1)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var pinManager = new PairingPinManager(TimeSpan.FromMinutes(options.PinExpirationMinutes));
+        var rateLimiter = new AuthRateLimiter();
+        var sessionManager = new SessionManager(options, pinManager, rateLimiter);
+
+        string pin = pinManager.GenerateNewPin(now);
+        var auth = await sessionManager.AuthenticateAsync("192.168.1.50", pin, "Chromebook", now);
+        var lease = await sessionManager.BeginNegotiationAsync(auth.SessionToken!, displayIndex, 1280, 720, 30, now);
+        await sessionManager.MarkConnectedAsync(lease.GenerationId);
+
+        return (sessionManager, auth.SessionToken!, now);
+    }
+
+    [Fact]
+    public async Task ProcessCommand_WhenUnauthorizedOrNotConnected_RejectsWithoutInjecting()
+    {
+        var options = new AgentOptions();
+        var (sessionManager, token, now) = await CreateConnectedSessionAsync(options);
+        var capture = new FakeScreenCaptureSource();
+        var sender = new RecordingInputSender();
+        using var channel = new InputCommandChannel(options, sessionManager, capture, sender, new PressedInputStateTracker());
+
+        var badTokenResult = channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = "wrong-token",
+            Action = "mouse_move",
+            NormX = 0.5,
+            NormY = 0.5,
+        }, now);
+
+        Assert.False(badTokenResult.Accepted);
+        Assert.Equal("UNAUTHORIZED", badTokenResult.StatusCode);
+        Assert.Empty(sender.MouseMoves);
+
+        await sessionManager.RevokeSessionAsync("test revoke");
+
+        var disconnectedResult = channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "mouse_move",
+            NormX = 0.5,
+            NormY = 0.5,
+        }, now);
+
+        Assert.False(disconnectedResult.Accepted);
+        Assert.Equal("UNAUTHORIZED", disconnectedResult.StatusCode);
+        Assert.Empty(sender.MouseMoves);
+    }
+
+    [Fact]
+    public async Task ProcessCommand_OnSessionDisconnectOrDisable_AutomaticallyReleasesAllHeldInputs()
+    {
+        var options = new AgentOptions();
+        var (sessionManager, token, now) = await CreateConnectedSessionAsync(options, displayIndex: 1);
+        var capture = new FakeScreenCaptureSource();
+        var sender = new RecordingInputSender();
+        var tracker = new PressedInputStateTracker();
+        using var channel = new InputCommandChannel(options, sessionManager, capture, sender, tracker);
+
+        // Hold ShiftLeft, KeyW, and Left mouse button (Review Focus #2)
+        Assert.True(channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "key_down",
+            Code = "ShiftLeft",
+        }, now).Accepted);
+
+        Assert.True(channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "key_down",
+            Code = "KeyW",
+        }, now).Accepted);
+
+        Assert.True(channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "mouse_down",
+            Button = "left",
+            NormX = 0.25,
+            NormY = 0.25,
+        }, now).Accepted);
+
+        Assert.Equal(2, tracker.PressedKeys.Count);
+        Assert.Single(tracker.PressedMouseButtons);
+
+        // Transition session to Recovering -> must immediately release all 3 inputs
+        await sessionManager.HandleTransportDisconnectedAsync(sessionManager.GenerationId, now.AddSeconds(1));
+
+        Assert.Empty(tracker.PressedKeys);
+        Assert.Empty(tracker.PressedMouseButtons);
+        Assert.Contains((MouseButton.Left, false), sender.MouseButtons);
+        Assert.Contains(((ushort)0xA0, false, false), sender.Keys);
+        Assert.Contains(((ushort)0x57, false, false), sender.Keys);
+    }
+
+    [Fact]
+    public async Task ProcessCommand_RateLimiterUnderFlood_BlocksExcessDownMoveButPreservesMouseUpAndKeyUp()
+    {
+        var options = new AgentOptions { MaxInputCommandsPerSecond = 5 };
+        var (sessionManager, token, now) = await CreateConnectedSessionAsync(options);
+        var capture = new FakeScreenCaptureSource();
+        var sender = new RecordingInputSender();
+        var tracker = new PressedInputStateTracker();
+        using var channel = new InputCommandChannel(options, sessionManager, capture, sender, tracker);
+
+        // 1: key_down KeyA
+        Assert.True(channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "key_down",
+            Code = "KeyA",
+        }, now).Accepted);
+
+        // 2: mouse_down left
+        Assert.True(channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "mouse_down",
+            Button = "left",
+            NormX = 0.5,
+            NormY = 0.5,
+        }, now).Accepted);
+
+        // 3, 4, 5: mouse_move (reaches limit of 5 commands/sec)
+        for (int i = 0; i < 3; i++)
+        {
+            var moveRes = channel.ProcessCommand(new InputCommandDto
+            {
+                SessionToken = token,
+                Action = "mouse_move",
+                NormX = 0.5,
+                NormY = 0.5,
+            }, now.AddMilliseconds(10 * (i + 1)));
+            Assert.True(moveRes.Accepted);
+        }
+
+        // 6th non-release command in same second -> RATE_LIMITED
+        var floodMove = channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "mouse_move",
+            NormX = 0.6,
+            NormY = 0.6,
+        }, now.AddMilliseconds(50));
+
+        Assert.False(floodMove.Accepted);
+        Assert.Equal("RATE_LIMITED", floodMove.StatusCode);
+
+        // Review Focus #3: mouse_up and key_up MUST still pass even while rate-limited!
+        var mouseUpRes = channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "mouse_up",
+            Button = "left",
+        }, now.AddMilliseconds(60));
+        Assert.True(mouseUpRes.Accepted);
+        Assert.Equal("OK", mouseUpRes.StatusCode);
+
+        var keyUpRes = channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "key_up",
+            Code = "KeyA",
+        }, now.AddMilliseconds(70));
+        Assert.True(keyUpRes.Accepted);
+        Assert.Equal("OK", keyUpRes.StatusCode);
+
+        Assert.Empty(tracker.PressedKeys);
+        Assert.Empty(tracker.PressedMouseButtons);
+    }
+
+    [Fact]
+    public async Task ProcessCommand_WhenWinPressedAndKeyLSent_BlocksWinLWithoutLeavingWinStuck()
+    {
+        var options = new AgentOptions();
+        var (sessionManager, token, now) = await CreateConnectedSessionAsync(options);
+        var capture = new FakeScreenCaptureSource();
+        var sender = new RecordingInputSender();
+        var tracker = new PressedInputStateTracker();
+        using var channel = new InputCommandChannel(options, sessionManager, capture, sender, tracker);
+
+        // Press MetaLeft (Win)
+        var winDown = channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "key_down",
+            Code = "MetaLeft",
+        }, now);
+        Assert.True(winDown.Accepted);
+
+        // Attempt KeyL while MetaLeft is held (Review Focus #4)
+        var keyLDown = channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "key_down",
+            Code = "KeyL",
+        }, now.AddMilliseconds(20));
+
+        Assert.False(keyLDown.Accepted);
+        Assert.Equal("BLOCKED_SHORTCUT", keyLDown.StatusCode);
+        Assert.DoesNotContain(sender.Keys, k => k.Vk == 0x4C);
+
+        // Release MetaLeft cleanly
+        var winUp = channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "key_up",
+            Code = "MetaLeft",
+        }, now.AddMilliseconds(40));
+        Assert.True(winUp.Accepted);
+        Assert.Empty(tracker.PressedKeys);
+    }
+
+    [Fact]
+    public async Task ConsoleCommandI_TogglesInputChannelAndReleasesHeldKeysWhenDisabled()
+    {
+        var options = new AgentOptions();
+        var (sessionManager, token, now) = await CreateConnectedSessionAsync(options);
+        var pinManager = new PairingPinManager(TimeSpan.FromMinutes(options.PinExpirationMinutes));
+        var capture = new FakeScreenCaptureSource();
+        var sender = new RecordingInputSender();
+        var tracker = new PressedInputStateTracker();
+        using var channel = new InputCommandChannel(options, sessionManager, capture, sender, tracker);
+        var consoleProcessor = new AgentConsoleCommandProcessor(pinManager, sessionManager, channel);
+
+        // Hold KeyA
+        channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "key_down",
+            Code = "KeyA",
+        }, now);
+        Assert.Single(tracker.PressedKeys);
+
+        // Press [I] in console -> disables input and releases KeyA
+        string msg1 = await consoleProcessor.ExecuteCommandAsync('I');
+        Assert.False(channel.IsEnabled);
+        Assert.Empty(tracker.PressedKeys);
+        Assert.Contains("Somente Visualização", msg1);
+
+        // Input while disabled returns INPUT_DISABLED
+        var disabledRes = channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "mouse_move",
+            NormX = 0.5,
+            NormY = 0.5,
+        }, now.AddMilliseconds(50));
+        Assert.False(disabledRes.Accepted);
+        Assert.Equal("INPUT_DISABLED", disabledRes.StatusCode);
+
+        // Press [I] again -> re-enables input
+        string msg2 = await consoleProcessor.ExecuteCommandAsync('I');
+        Assert.True(channel.IsEnabled);
+        Assert.Contains("Controle Ativo", msg2);
+    }
+}
