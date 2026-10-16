@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using SecondMonitor.Agent.Capture;
@@ -260,9 +261,28 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         return (int)Math.Max(1, Math.Floor(remaining));
     }
 
+    [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+    private static extern uint TimeBeginPeriod(uint uMilliseconds);
+
+    [DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
+    private static extern uint TimeEndPeriod(uint uMilliseconds);
+
     private async Task RunCaptureAndEncodeLoopAsync(int width, int height, int fps, CancellationToken ct)
     {
         _currentTargetFps = Math.Clamp(fps, 1, 60);
+
+        bool timerPeriodSet = false;
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                timerPeriodSet = (TimeBeginPeriod(1) == 0);
+            }
+            catch
+            {
+                // winmm not available or unsupported
+            }
+        }
 
         try
         {
@@ -316,6 +336,20 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         catch
         {
             // Prevent background task crash on abrupt teardown
+        }
+        finally
+        {
+            if (timerPeriodSet && OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    TimeEndPeriod(1);
+                }
+                catch
+                {
+                    // Ignore
+                }
+            }
         }
     }
 
