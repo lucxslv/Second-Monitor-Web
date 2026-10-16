@@ -166,6 +166,23 @@ app.MapGet("/api/setup-status", async (AgentSetupDiagnostics diagnostics) =>
     return Results.Ok(report);
 });
 
+app.MapGet("/api/pin", (PairingPinManager pinManager, HttpContext context) =>
+{
+    var remoteIp = context.Connection.RemoteIpAddress;
+    if (remoteIp is not null && !IPAddress.IsLoopback(remoteIp))
+    {
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    }
+
+    var now = DateTimeOffset.UtcNow;
+    string pin = pinManager.GetActivePin(now) ?? pinManager.GenerateNewPin(now);
+    return Results.Ok(new
+    {
+        pin,
+        expiresAtUtc = pinManager.GetActivePinExpiration(now)
+    });
+});
+
 app.Map("/ws/signaling", async context =>
 {
     var handler = context.RequestServices.GetRequiredService<SignalingWebSocketHandler>();
