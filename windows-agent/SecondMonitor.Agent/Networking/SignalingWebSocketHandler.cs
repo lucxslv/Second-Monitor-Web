@@ -437,21 +437,33 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
 
         AuthResult authResult;
         string? newPairedToken = null;
+        bool authenticatedViaPin = false;
 
-        if (!string.IsNullOrWhiteSpace(pairedToken) && _pairedDeviceStore is not null)
+        if (!string.IsNullOrWhiteSpace(pairedToken))
         {
-            bool isPairedValid = await _pairedDeviceStore.ValidateDeviceTokenAsync(pairedToken).ConfigureAwait(false);
+            bool isPairedValid = _pairedDeviceStore is not null &&
+                                 await _pairedDeviceStore.ValidateDeviceTokenAsync(pairedToken).ConfigureAwait(false);
             if (isPairedValid)
             {
                 authResult = await _sessionManager.AuthenticateWithPrevalidatedTokenAsync(clientIp, clientName, nowUtc).ConfigureAwait(false);
             }
             else
             {
-                authResult = await _sessionManager.AuthenticateAsync(clientIp, pin, clientName, nowUtc).ConfigureAwait(false);
+                // CRIT-02: Retorna erro explícito de UNAUTHORIZED ao invés de INVALID_PIN
+                return new SignalingResponseEnvelope
+                {
+                    Type = "auth_response",
+                    Success = false,
+                    ErrorCode = "UNAUTHORIZED",
+                    Message = "Chave de pareamento do dispositivo é inválida, foi revogada ou expirou.",
+                    RetryAfterSeconds = 0,
+                    ShouldCloseConnection = false
+                };
             }
         }
         else
         {
+            authenticatedViaPin = true;
             authResult = await _sessionManager.AuthenticateAsync(clientIp, pin, clientName, nowUtc).ConfigureAwait(false);
         }
 
@@ -468,7 +480,8 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             };
         }
 
-        if (rememberDevice && _pairedDeviceStore is not null)
+        // IMP-01: Apenas gera e cadastra novo pairedToken ao autenticar via PIN com rememberDevice
+        if (authenticatedViaPin && rememberDevice && _pairedDeviceStore is not null)
         {
             newPairedToken = await _pairedDeviceStore.RegisterDeviceAsync(clientName).ConfigureAwait(false);
         }
@@ -956,6 +969,20 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         if (Interlocked.Exchange(ref _disposed, 1) == 1)
         {
             return;
+        }
+
+        var socket = Interlocked.Exchange(ref _activeSocket, null);
+        if (socket is not null && socket.State == WebSocketState.Open)
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(500);
+                await socket.CloseAsync(WebSocketCloseStatus.EndpointUnavailable, "Agent shutting down", cts.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore socket close errors during shutdown
+            }
         }
 
         await TeardownStreamSessionAsync().ConfigureAwait(false);

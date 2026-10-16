@@ -121,4 +121,26 @@ public sealed class AgentSetupDiagnosticsTests
         Assert.Contains("[AVISO]", output);
         Assert.Contains("Instale o driver", output);
     }
+
+    [Fact]
+    public async Task RunDiagnosticsAsync_WhenAlreadyListening_ReportsPortOk()
+    {
+        var options = new AgentOptions { HttpPort = 5000 };
+        var driver = new MockVirtualDisplayDriverAdapter(available: true);
+
+        // portChecker returns false (meaning port cannot be bound because Kestrel is using it)
+        var diagnostics = new AgentSetupDiagnostics(
+            options,
+            driverAdapter: driver,
+            captureFactory: null,
+            portChecker: _ => false,
+            firewallChecker: _ => true);
+
+        var report = await diagnostics.RunDiagnosticsAsync(isAlreadyListening: true);
+
+        Assert.True(report.AllCriticalChecksPassed);
+        var portCheck = report.Checks.First(c => c.Name.Contains("Porta"));
+        Assert.True(portCheck.IsOk);
+        Assert.Contains("em escuta ativa", portCheck.Details);
+    }
 }

@@ -9,7 +9,8 @@
 [CmdletBinding()]
 param(
     [string]$Configuration = "Release",
-    [string]$OutputDir = ""
+    [string]$OutputDir = "",
+    [switch]$SelfContained = $false
 )
 
 $ErrorActionPreference = "Stop"
@@ -29,10 +30,16 @@ if (Test-Path $targetDist) {
 }
 New-Item -ItemType Directory -Path $targetDist -Force | Out-Null
 
-Write-Host "[2/5] Compilando executável .NET 8 (win-x64)..." -ForegroundColor Yellow
-$dotnetCmd = if (Test-Path "C:\Users\lucas\.dotnet\dotnet.exe") { "C:\Users\lucas\.dotnet\dotnet.exe" } else { "dotnet" }
+$dotnetCmd = if ($env:DOTNET_ROOT -and (Test-Path "$env:DOTNET_ROOT\dotnet.exe")) {
+    "$env:DOTNET_ROOT\dotnet.exe"
+} elseif (Test-Path "$env:USERPROFILE\.dotnet\dotnet.exe") {
+    "$env:USERPROFILE\.dotnet\dotnet.exe"
+} else {
+    "dotnet"
+}
 
-& $dotnetCmd publish $projectPath -c $Configuration -r win-x64 --self-contained false -o $targetDist
+$selfContainedArg = if ($SelfContained) { "true" } else { "false" }
+& $dotnetCmd publish $projectPath -c $Configuration -r win-x64 --self-contained $selfContainedArg -o $targetDist
 if ($LASTEXITCODE -ne 0) {
     throw "Falha na compilação do SecondMonitor.Agent com código de saída $LASTEXITCODE."
 }

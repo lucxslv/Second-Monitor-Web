@@ -313,6 +313,73 @@ public class SignalingProtocolValidationTests
         Assert.Equal(2, sessionManager.ActiveSession?.DisplayIndex);
     }
 
+    [Fact]
+    public async Task ProcessMessageAsync_WhenInvalidPairedTokenSent_ReturnsExplicitUnauthorizedError()
+    {
+        var options = new AgentOptions();
+        var pinManager = new PairingPinManager(TimeSpan.FromMinutes(10));
+        var rateLimiter = new AuthRateLimiter();
+        var sessionManager = new SessionManager(options, pinManager, rateLimiter);
+        var iceConfig = new IceServerConfigurationService(options);
+        var captureFactory = new CompositeScreenCaptureFactory();
+        var metrics = new PerformanceMetricsCollector(options);
+        var streamFactory = new CapturingVideoStreamSessionFactory();
+        var pairedStore = new PairedDeviceStore(Path.Combine(Path.GetTempPath(), "test_pair_" + Guid.NewGuid().ToString("N") + ".json"));
+
+        var handler = new SignalingWebSocketHandler(
+            options,
+            sessionManager,
+            iceConfig,
+            captureFactory,
+            metrics,
+            streamFactory,
+            pairedDeviceStore: pairedStore);
+
+        var authRes = await handler.ProcessMessageAsync(
+            "192.168.1.50",
+            """{"type":"auth_request","pairedToken":"invalid_or_revoked_token","clientName":"Chromebook"}""",
+            CancellationToken.None);
+
+        Assert.Equal("auth_response", authRes.Type);
+        Assert.False(authRes.Success);
+        Assert.Equal("UNAUTHORIZED", authRes.ErrorCode);
+    }
+
+    [Fact]
+    public async Task ProcessMessageAsync_WhenValidPairedTokenSent_DoesNotReRegisterNewToken()
+    {
+        var options = new AgentOptions();
+        var pinManager = new PairingPinManager(TimeSpan.FromMinutes(10));
+        var rateLimiter = new AuthRateLimiter();
+        var sessionManager = new SessionManager(options, pinManager, rateLimiter);
+        var iceConfig = new IceServerConfigurationService(options);
+        var captureFactory = new CompositeScreenCaptureFactory();
+        var metrics = new PerformanceMetricsCollector(options);
+        var streamFactory = new CapturingVideoStreamSessionFactory();
+        var pairedStore = new PairedDeviceStore(Path.Combine(Path.GetTempPath(), "test_pair_" + Guid.NewGuid().ToString("N") + ".json"));
+        string validToken = await pairedStore.RegisterDeviceAsync("Chromebook Original");
+
+        var handler = new SignalingWebSocketHandler(
+            options,
+            sessionManager,
+            iceConfig,
+            captureFactory,
+            metrics,
+            streamFactory,
+            pairedDeviceStore: pairedStore);
+
+        var authRes = await handler.ProcessMessageAsync(
+            "192.168.1.50",
+            $$"""{"type":"auth_request","pairedToken":"{{validToken}}","rememberDevice":true,"clientName":"Chromebook Original"}""",
+            CancellationToken.None);
+
+        Assert.Equal("auth_response", authRes.Type);
+        Assert.True(authRes.Success);
+        Assert.Null(authRes.PairedToken);
+        var devices = await pairedStore.ListDevicesAsync();
+        Assert.Single(devices);
+    }
+
     private sealed class CapturingVideoStreamSessionFactory : IVideoStreamSessionFactory
     {
         public int? LastInitializedDisplayIndex { get; private set; }

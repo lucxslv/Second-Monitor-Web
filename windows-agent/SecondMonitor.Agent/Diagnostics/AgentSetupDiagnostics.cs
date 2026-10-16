@@ -66,18 +66,20 @@ public sealed class AgentSetupDiagnostics
         _firewallChecker = firewallChecker ?? DefaultCheckFirewallRule;
     }
 
-    public async Task<SetupDiagnosticsReport> RunDiagnosticsAsync(CancellationToken ct = default)
+    public async Task<SetupDiagnosticsReport> RunDiagnosticsAsync(bool isAlreadyListening = false, CancellationToken ct = default)
     {
         var checks = new List<SetupCheckResult>();
 
         // 1. Checagem de Porta HTTP / WebSocket
-        bool portOk = _portChecker(_options.HttpPort);
+        bool portOk = isAlreadyListening || _portChecker(_options.HttpPort);
         checks.Add(new SetupCheckResult(
             Name: $"Porta HTTP/WS ({_options.HttpPort})",
             IsOk: portOk,
-            Details: portOk
-                ? $"Porta {_options.HttpPort} está livre para escuta local."
-                : $"Porta {_options.HttpPort} já está em uso ou inacessível.",
+            Details: isAlreadyListening
+                ? $"Porta {_options.HttpPort} está em escuta ativa pelo Agente."
+                : (portOk
+                    ? $"Porta {_options.HttpPort} está livre para escuta local."
+                    : $"Porta {_options.HttpPort} já está em uso ou inacessível."),
             Recommendation: portOk
                 ? null
                 : $"Feche a aplicação que está ocupando a porta {_options.HttpPort} ou inicie o agente com uma porta alternativa (ex: --port 5001).",

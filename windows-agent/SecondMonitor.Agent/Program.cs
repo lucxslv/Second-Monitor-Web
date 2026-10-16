@@ -111,10 +111,16 @@ app.UseWebSockets(new WebSocketOptions
     KeepAliveInterval = TimeSpan.FromSeconds(5)
 });
 
-// Serve web-client static files when present
-string repoRoot = Path.GetFullPath(Path.Combine(app.Environment.ContentRootPath, "..", ".."));
-string webClientPublic = Path.Combine(repoRoot, "web-client", "public");
-string webClientSrc = Path.Combine(repoRoot, "web-client", "src");
+// Serve web-client static files when present (first check executable-relative layout for dist, then repoRoot fallback)
+string webClientPublic = Path.Combine(app.Environment.ContentRootPath, "web-client", "public");
+string webClientSrc = Path.Combine(app.Environment.ContentRootPath, "web-client", "src");
+
+if (!Directory.Exists(webClientPublic))
+{
+    string repoRoot = Path.GetFullPath(Path.Combine(app.Environment.ContentRootPath, "..", ".."));
+    webClientPublic = Path.Combine(repoRoot, "web-client", "public");
+    webClientSrc = Path.Combine(repoRoot, "web-client", "src");
+}
 
 if (Directory.Exists(webClientPublic))
 {
@@ -150,7 +156,7 @@ app.MapGet("/api/health", (SessionManager sessionManager, IInputCommandChannel i
 
 app.MapGet("/api/setup-status", async (AgentSetupDiagnostics diagnostics) =>
 {
-    var report = await diagnostics.RunDiagnosticsAsync();
+    var report = await diagnostics.RunDiagnosticsAsync(isAlreadyListening: true);
     return Results.Ok(report);
 });
 

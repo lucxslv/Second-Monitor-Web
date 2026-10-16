@@ -64,13 +64,30 @@ public sealed class PairedDeviceStore : IPairedDeviceStore, IDisposable
             return false;
         }
 
-        string tokenHash = ComputeSha256Hash(token.Trim());
+        byte[] tokenHashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(token.Trim()));
 
         await _lock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var devices = await LoadDevicesInternalAsync(ct).ConfigureAwait(false);
-            int matchIndex = devices.FindIndex(d => string.Equals(d.TokenHash, tokenHash, StringComparison.OrdinalIgnoreCase));
+            int matchIndex = -1;
+            for (int i = 0; i < devices.Count; i++)
+            {
+                try
+                {
+                    byte[] storedHashBytes = Convert.FromHexString(devices[i].TokenHash);
+                    if (CryptographicOperations.FixedTimeEquals(storedHashBytes, tokenHashBytes))
+                    {
+                        matchIndex = i;
+                        break;
+                    }
+                }
+                catch
+                {
+                    // Ignore malformed hex in corrupted records
+                }
+            }
+
             if (matchIndex < 0)
             {
                 return false;
@@ -94,7 +111,7 @@ public sealed class PairedDeviceStore : IPairedDeviceStore, IDisposable
         try
         {
             var devices = await LoadDevicesInternalAsync(ct).ConfigureAwait(false);
-            return devices.AsReadOnly();
+            return devices.ToArray();
         }
         finally
         {
@@ -177,8 +194,14 @@ public sealed class PairedDeviceStore : IPairedDeviceStore, IDisposable
             Directory.CreateDirectory(directory);
         }
 
-        await using var stream = File.Create(_filePath);
-        await JsonSerializer.SerializeAsync(stream, devices, JsonOptions, ct).ConfigureAwait(false);
+        string tempPath = $"{_filePath}.{Guid.NewGuid():N}.tmp";
+        await using (var stream = File.Create(tempPath))
+        {
+            await JsonSerializer.SerializeAsync(stream, devices, JsonOptions, ct).ConfigureAwait(false);
+            await stream.FlushAsync(ct).ConfigureAwait(false);
+        }
+
+        File.Move(tempPath, _filePath, overwrite: true);
     }
 
     public static string ComputeSha256Hash(string raw)

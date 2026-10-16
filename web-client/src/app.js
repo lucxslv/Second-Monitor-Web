@@ -130,7 +130,7 @@ function showError(msg) {
 
 signaling.on('auth_response', (msg) => {
   if (!msg.success) {
-    if (msg.errorCode === 'UNAUTHORIZED') {
+    if (msg.errorCode === 'UNAUTHORIZED' || msg.errorCode === 'INVALID_PIN') {
       clearPairedToken();
       if (els.pinInput) {
         els.pinInput.value = '';
