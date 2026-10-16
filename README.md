@@ -4,7 +4,7 @@ Solução modular para transformar um Chromebook (ou qualquer dispositivo com na
 
 ---
 
-## Status Atual: Marcos 1, 2, 3 e 4 (M1 + M2 + M3 + M4) Concluídos
+## Status Atual: Marcos 1, 2, 3, 4 e 5 (M1 + M2 + M3 + M4 + M5) Concluídos
 
 ### Entregáveis Implementados no M1 (Transmissão Multiplataforma e Investigação IDD)
 1. **Estrutura Modular do Repositório:**
@@ -13,10 +13,12 @@ Solução modular para transformar um Chromebook (ou qualquer dispositivo com na
      - [2026-10-16-m1-video-streaming-design.md](docs/superpowers/specs/2026-10-16-m1-video-streaming-design.md)
      - [2026-10-16-m2-remote-interaction-design.md](docs/superpowers/specs/2026-10-16-m2-remote-interaction-design.md)
      - [2026-10-16-m3-m4-virtual-display-design.md](docs/superpowers/specs/2026-10-16-m3-m4-virtual-display-design.md)
+     - [2026-10-16-m5-network-optimization-design.md](docs/superpowers/specs/2026-10-16-m5-network-optimization-design.md)
    - Planos de implementação:
      - [2026-10-16-m1-video-streaming.md](docs/superpowers/plans/2026-10-16-m1-video-streaming.md)
      - [2026-10-16-m2-remote-interaction.md](docs/superpowers/plans/2026-10-16-m2-remote-interaction.md)
      - [2026-10-16-m3-m4-virtual-display.md](docs/superpowers/plans/2026-10-16-m3-m4-virtual-display.md)
+     - [2026-10-16-m5-network-optimization.md](docs/superpowers/plans/2026-10-16-m5-network-optimization.md)
 2. **Agente Windows (`windows-agent/SecondMonitor.Agent`):**
    - Captura de tela modular (`IScreenCaptureSource`, `DxgiScreenCapture` / `GdiScreenCapture`) com `ArrayPool<byte>`, enumeração real de monitores e renderização do cursor.
    - Disciplina estrita de ociosidade: nenhuma rotina de captura ou codificação é executada fora dos estados `Negotiating`, `Connected` ou `Recovering`.
@@ -62,6 +64,21 @@ Solução modular para transformar um Chromebook (ou qualquer dispositivo com na
    - Comando de console interativo `[V]` para diagnóstico e liberação manual do monitor virtual.
    - Driver C++ de referência UMDF2 `IddCx` em `virtual-display/driver/` e script de diagnóstico/instalação em `virtual-display/scripts/install-virtual-display.ps1`.
 
+### Entregáveis Implementados no M5 (Conectividade Entre Redes, Otimização e Robustez)
+1. **Controle Adaptativo de Qualidade (`AdaptiveQualityController` — AIMD Discreto):**
+   - 5 perfis discretos de qualidade (Ultra 10 Mbps/60 FPS, Alto 6 Mbps/30 FPS, Equilibrado 3.5 Mbps/30 FPS, Instável 2 Mbps/25 FPS, Restrito 1 Mbps/20 FPS).
+   - Degradação imediata (*Multiplicative Step Down*) em perdas de pacotes > 3%, RTT > 180 ms ou Jitter > 50 ms.
+   - Promoção progressiva (*Additive Step Up*) com histerese (mínimo de 3 janelas limpas consecutivas / 6 segundos) prevenindo oscilação rápida (*ping-pong*).
+2. **Reconexão Resiliente e ICE Restart em Duas Fases (`IceRestartCoordinator`):**
+   - Recuperação automática em quedas transitórias no *grace period* de 8s de `Recovering`.
+   - **Fase 1 (0 a 4s):** Renegociação *in-place* com `iceRestart: true` mantendo o canal direto/STUN.
+   - **Fase 2 (4 a 8s):** Escalada automática para TURN relay (`forceRelay: true`) para contornar bloqueios de NAT/firewalls simétricos.
+   - Preservação estrita do slot do monitor virtual IDD e do canal de controle durante todo o processo.
+3. **Provedor de Credenciais STUN/TURN (`TurnCredentialsProvider`):**
+   - Suporte a servidores STUN públicos e credenciais TURN estáticas ou efêmeras geradas via HMAC-SHA1 (RFC 5766 REST API), sanitizadas e protegidas contra vazamento de segredos mestres.
+4. **Suíte de Estresse Prolongado de 30 Minutos (`LongevityStressTests`):**
+   - Validação de estabilidade contínua de 30 minutos virtuais com 100% de taxa de recuperação em quedas transitórias injetadas a cada 5 minutos, zero teclas presas e garantia de ausência de vazamento de memória ($\Delta \text{RAM} < 50 \text{ MB}$).
+
 ---
 
 ## Como Executar o Agente Windows e Conectar pelo Chromebook
@@ -88,14 +105,14 @@ Comandos interativos no console do Agente:
 
 ---
 
-## Como Executar os Testes Automatizados (M1 + M2 + M3 + M4)
+## Como Executar os Testes Automatizados (M1 + M2 + M3 + M4 + M5)
 
 ```powershell
-# Suíte .NET (xUnit — Unidade + Integração Ponta a Ponta — 70 testes)
+# Suíte .NET (xUnit — Unidade + Integração + Longevidade — 91 testes)
 $env:DOTNET_ROOT="$env:USERPROFILE\.dotnet"
 $env:PATH="$env:USERPROFILE\.dotnet;$env:PATH"
 dotnet test SecondMonitor.sln
 
-# Suíte Cliente Web (Node.js Test Runner — 6 testes)
+# Suíte Cliente Web (Node.js Test Runner — 7 testes)
 node --test web-client/tests/client-unit.test.mjs
 ```

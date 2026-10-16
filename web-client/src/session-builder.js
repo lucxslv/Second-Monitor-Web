@@ -37,3 +37,40 @@ export function buildStartSessionPayload({
     fps: parsedFps
   };
 }
+
+/**
+ * Constrói envelope de telemetria 'client_metrics' para o Agente Windows.
+ */
+export function buildClientMetricsPayload(sessionToken, stats = {}) {
+  return {
+    type: 'client_metrics',
+    sessionToken,
+    rttMs: stats.rttMs ?? 0,
+    jitterMs: stats.jitterMs ?? 0,
+    packetsLost: stats.packetsLost ?? 0,
+    packetsReceived: stats.packetsReceived ?? 0,
+    framesDecoded: stats.framesDecoded ?? 0,
+    framesDropped: stats.framesDropped ?? 0,
+    renderedFps: stats.renderedFps ?? 0,
+    avgDecodeTimeMs: stats.avgDecodeTimeMs ?? 0,
+    bitrateKbps: stats.bitrateKbps ?? 0
+  };
+}
+
+/**
+ * Avalia se a oferta recebida instrui reinício de candidatos ICE.
+ */
+export function shouldPerformIceRestart(offerMsg = {}) {
+  return offerMsg.iceRestart === true;
+}
+
+/**
+ * Determina a política de transporte ICE a partir do envelope do agente.
+ */
+export function determineIceTransportPolicy(offerMsg = {}, basePolicy = 'all') {
+  if (offerMsg.forceRelay === true) {
+    return 'relay';
+  }
+  return basePolicy || 'all';
+}
+

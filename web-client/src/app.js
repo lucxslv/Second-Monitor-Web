@@ -3,7 +3,7 @@ import { SignalingClient } from './signaling-client.js';
 import { WebRtcReceiver } from './webrtc-receiver.js';
 import { parseWebRtcStatsReport } from './metrics-collector.js';
 import { RemoteInputController } from './input-controller.js';
-import { buildStartSessionPayload } from './session-builder.js';
+import { buildStartSessionPayload, buildClientMetricsPayload, determineIceTransportPolicy, shouldPerformIceRestart } from './session-builder.js';
 
 const stateMachine = new ClientStateMachine();
 const signaling = new SignalingClient();
@@ -172,7 +172,8 @@ signaling.on('webrtc_offer', async (msg) => {
     } else if (msg.virtualDisplayStatusMessage) {
       showError(`Info: ${msg.virtualDisplayStatusMessage}`);
     }
-    const answerSdp = await receiver.handleOfferAndCreateAnswer(msg.sdp, iceServers, iceTransportPolicy);
+    const activeTransportPolicy = determineIceTransportPolicy(msg, iceTransportPolicy);
+    const answerSdp = await receiver.handleOfferAndCreateAnswer(msg.sdp, iceServers, activeTransportPolicy);
     signaling.send({
       type: 'webrtc_answer',
       sessionToken,
@@ -181,6 +182,12 @@ signaling.on('webrtc_offer', async (msg) => {
     startMetricsReporting();
   } catch (err) {
     stateMachine.transitionTo(SessionStates.Failed, err.message);
+  }
+});
+
+signaling.on('quality_changed', (msg) => {
+  if (els.mTransport && msg.profileName) {
+    els.mTransport.title = `Qualidade Adaptativa: ${msg.profileName} (${msg.targetBitrateKbps} kbps, ${msg.targetFps} FPS) — ${msg.reason || ''}`;
   }
 });
 

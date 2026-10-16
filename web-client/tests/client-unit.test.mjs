@@ -222,3 +222,36 @@ test('buildStartSessionPayload formats virtual display requests with placement, 
   assert.equal(physPayload.fps, 30);
 });
 
+test('buildClientMetricsPayload and ICE restart helpers format M5 messages cleanly', async () => {
+  const { buildClientMetricsPayload, shouldPerformIceRestart, determineIceTransportPolicy } = await import('../src/session-builder.js');
+
+  const stats = {
+    rttMs: 25.5,
+    jitterMs: 3.2,
+    packetsLost: 2,
+    packetsReceived: 1500,
+    framesDecoded: 1450,
+    framesDropped: 1,
+    renderedFps: 30,
+    avgDecodeTimeMs: 3.5
+  };
+
+  const payload = buildClientMetricsPayload('tok-xyz', stats);
+  assert.equal(payload.type, 'client_metrics');
+  assert.equal(payload.sessionToken, 'tok-xyz');
+  assert.equal(payload.rttMs, 25.5);
+  assert.equal(payload.jitterMs, 3.2);
+  assert.equal(payload.packetsLost, 2);
+  assert.equal(payload.packetsReceived, 1500);
+
+  // ICE restart helper checks
+  assert.equal(shouldPerformIceRestart({ iceRestart: true }), true);
+  assert.equal(shouldPerformIceRestart({ iceRestart: false }), false);
+  assert.equal(shouldPerformIceRestart({}), false);
+
+  // Policy escalation
+  assert.equal(determineIceTransportPolicy({ forceRelay: true }, 'all'), 'relay');
+  assert.equal(determineIceTransportPolicy({ forceRelay: false }, 'all'), 'all');
+  assert.equal(determineIceTransportPolicy({}, 'relay'), 'relay');
+});
+
