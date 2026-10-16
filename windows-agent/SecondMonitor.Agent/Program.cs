@@ -75,6 +75,7 @@ builder.Services.AddSingleton<IIceRestartCoordinator, IceRestartCoordinator>();
 builder.Services.AddSingleton<IVideoStreamSessionFactory, SipsorceryVideoStreamSessionFactory>();
 builder.Services.AddSingleton<SignalingWebSocketHandler>();
 builder.Services.AddSingleton<AgentConsoleCommandProcessor>();
+builder.Services.AddSingleton<GracefulShutdownCoordinator>();
 
 builder.WebHost.ConfigureKestrel(serverOptions =>
 {
@@ -166,6 +167,12 @@ var sessionManager = app.Services.GetRequiredService<SessionManager>();
 var pinManager = app.Services.GetRequiredService<PairingPinManager>();
 var inputChannel = app.Services.GetRequiredService<IInputCommandChannel>();
 var virtualDisplayController = app.Services.GetRequiredService<IVirtualDisplayController>();
+var shutdownCoordinator = app.Services.GetRequiredService<GracefulShutdownCoordinator>();
+
+lifetime.ApplicationStopping.Register(() =>
+{
+    shutdownCoordinator.InitiateShutdownAsync("ApplicationStopping").GetAwaiter().GetResult();
+});
 
 _ = Task.Run(async () =>
 {
