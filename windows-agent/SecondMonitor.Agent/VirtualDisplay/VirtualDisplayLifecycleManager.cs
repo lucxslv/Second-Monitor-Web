@@ -1,0 +1,239 @@
+using SecondMonitor.Agent.Capture;
+using SecondMonitor.Agent.Configuration;
+using SecondMonitor.Agent.Session;
+
+namespace SecondMonitor.Agent.VirtualDisplay;
+
+/// <summary>
+/// Orquestra o ciclo de vida efêmero do monitor virtual IDD.
+/// Garante que o monitor virtual exista exclusivamente enquanto a sessão estiver ativa
+/// (Negotiating, Connected ou durante a janela de recuperação Recovering de 8s),
+/// removendo-o imediatamente em Disconnected, Revoked, Expired, Failed ou DisposeAsync.
+/// </summary>
+public sealed class VirtualDisplayLifecycleManager : IVirtualDisplayController
+{
+    private readonly AgentOptions _options;
+    private readonly SessionManager _sessionManager;
+    private readonly IScreenCaptureSource _captureSource;
+    private readonly IVirtualDisplayDriverAdapter _driverAdapter;
+    private readonly IDisplayTopologyConfigurator _topologyConfigurator;
+    private readonly SemaphoreSlim _mutex = new(1, 1);
+
+    private int? _activeSlotIndex;
+    private int? _activeDisplayIndex;
+    private bool _disposed;
+
+    public VirtualDisplayLifecycleManager(
+        AgentOptions options,
+        SessionManager sessionManager,
+        IScreenCaptureSource captureSource,
+        IVirtualDisplayDriverAdapter driverAdapter,
+        IDisplayTopologyConfigurator topologyConfigurator)
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
+        _captureSource = captureSource ?? throw new ArgumentNullException(nameof(captureSource));
+        _driverAdapter = driverAdapter ?? throw new ArgumentNullException(nameof(driverAdapter));
+        _topologyConfigurator = topologyConfigurator ?? throw new ArgumentNullException(nameof(topologyConfigurator));
+
+        _sessionManager.OnStateChanged += HandleSessionStateChanged;
+    }
+
+    public bool IsVirtualDisplayActive => _activeSlotIndex.HasValue && _activeDisplayIndex.HasValue;
+
+    public int? ActiveVirtualDisplayIndex => _activeDisplayIndex;
+
+    public VirtualDisplayDriverStatus GetDriverStatus()
+    {
+        if (!_options.EnableVirtualDisplay)
+        {
+            return new VirtualDisplayDriverStatus(
+                false,
+                _driverAdapter.DriverName,
+                "Monitor virtual desativado na configuração (EnableVirtualDisplay=false).");
+        }
+
+        return _driverAdapter.Probe();
+    }
+
+    public async Task<VirtualDisplayActivationResult> AcquireForSessionAsync(
+        VirtualDisplaySessionRequest request,
+        CancellationToken ct)
+    {
+        await _mutex.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            // Review Focus #5: Se já existir um slot virtual ativo de negociação anterior,
+            // libera-o antes de adquirir ou reconfigurar para evitar vazamento de monitores virtuais.
+            if (_activeSlotIndex.HasValue)
+            {
+                await ReleaseSlotInternalAsync(ct).ConfigureAwait(false);
+            }
+
+            int fallbackIndex = Math.Max(0, request.FallbackDisplayIndex);
+            if (!request.UseVirtualDisplay || !_options.EnableVirtualDisplay)
+            {
+                return new VirtualDisplayActivationResult(
+                    IsVirtualDisplayActive: false,
+                    TargetDisplayIndex: fallbackIndex,
+                    DriverName: _driverAdapter.DriverName,
+                    StatusMessage: "Usando monitor físico selecionado.",
+                    VirtualDisplayInfo: null);
+            }
+
+            VirtualDisplayDriverStatus probe = _driverAdapter.Probe();
+            if (!probe.IsAvailable)
+            {
+                // Review Focus #3: Fallback transparente quando nenhum driver IDD está instalado
+                return new VirtualDisplayActivationResult(
+                    IsVirtualDisplayActive: false,
+                    TargetDisplayIndex: fallbackIndex,
+                    DriverName: probe.DriverName,
+                    StatusMessage: $"Fallback para monitor físico #{fallbackIndex}: {probe.Details}",
+                    VirtualDisplayInfo: null);
+            }
+
+            IReadOnlyList<DisplayInfo> previousDisplays = _captureSource.GetAvailableDisplays();
+            int? slotIndex = await _driverAdapter.PlugMonitorAsync(ct).ConfigureAwait(false);
+            if (!slotIndex.HasValue)
+            {
+                return new VirtualDisplayActivationResult(
+                    IsVirtualDisplayActive: false,
+                    TargetDisplayIndex: fallbackIndex,
+                    DriverName: probe.DriverName,
+                    StatusMessage: $"Falha ao conectar monitor virtual via {probe.DriverName}; usando monitor físico #{fallbackIndex}.",
+                    VirtualDisplayInfo: null);
+            }
+
+            int width = request.Width > 0 ? request.Width : _options.DefaultWidth;
+            int height = request.Height > 0 ? request.Height : _options.DefaultHeight;
+            int refreshRateHz = request.RefreshRateHz is > 0 and <= 120 ? request.RefreshRateHz : _options.DefaultFps;
+
+            DisplayInfo? configuredDisplay = await _topologyConfigurator.ConfigureAndLocateVirtualDisplayAsync(
+                previousDisplays,
+                width,
+                height,
+                refreshRateHz,
+                request.Placement,
+                ct).ConfigureAwait(false);
+
+            if (configuredDisplay is null)
+            {
+                // Garante que o slot recém-plugado não fique órfão caso a topologia falhe
+                _ = await _driverAdapter.UnplugMonitorAsync(slotIndex.Value, ct).ConfigureAwait(false);
+                return new VirtualDisplayActivationResult(
+                    IsVirtualDisplayActive: false,
+                    TargetDisplayIndex: fallbackIndex,
+                    DriverName: probe.DriverName,
+                    StatusMessage: $"Monitor virtual conectado, mas não foi possível configurar topologia estendida; revertido para monitor #{fallbackIndex}.",
+                    VirtualDisplayInfo: null);
+            }
+
+            _activeSlotIndex = slotIndex.Value;
+            _activeDisplayIndex = configuredDisplay.Index;
+
+            return new VirtualDisplayActivationResult(
+                IsVirtualDisplayActive: true,
+                TargetDisplayIndex: configuredDisplay.Index,
+                DriverName: probe.DriverName,
+                StatusMessage: $"Monitor virtual ativo ({configuredDisplay.Name} {configuredDisplay.Width}x{configuredDisplay.Height} em X={configuredDisplay.BoundsX}, Y={configuredDisplay.BoundsY}).",
+                VirtualDisplayInfo: configuredDisplay);
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
+    public async Task ReleaseActiveVirtualDisplayAsync(CancellationToken ct = default)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        await _mutex.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await ReleaseSlotInternalAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
+    public async Task TickWatchdogAsync(CancellationToken ct = default)
+    {
+        if (_disposed || !_activeSlotIndex.HasValue)
+        {
+            return;
+        }
+
+        await _mutex.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_activeSlotIndex.HasValue)
+            {
+                _ = await _driverAdapter.PingWatchdogAsync(_activeSlotIndex.Value, ct).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // Ignorar falha transitória de ping
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
+    private async Task ReleaseSlotInternalAsync(CancellationToken ct)
+    {
+        if (!_activeSlotIndex.HasValue)
+        {
+            _activeDisplayIndex = null;
+            return;
+        }
+
+        int slotToRelease = _activeSlotIndex.Value;
+        _activeSlotIndex = null;
+        _activeDisplayIndex = null;
+
+        try
+        {
+            _ = await _driverAdapter.UnplugMonitorAsync(slotToRelease, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Garantir limpeza sem propagar exceções de IOCTL/Named Pipe no encerramento
+        }
+    }
+
+    private void HandleSessionStateChanged(SessionState state, string reason)
+    {
+        // Review Focus #1 & #2:
+        // Preserva o monitor virtual durante Negotiating, Connected e Recovering (grace period de 8s).
+        // Despluga imediatamente em Disconnected, Revoked, Expired ou Failed.
+        if (state is SessionState.Disconnected or SessionState.Revoked or SessionState.Expired or SessionState.Failed)
+        {
+            if (_activeSlotIndex.HasValue)
+            {
+                ReleaseActiveVirtualDisplayAsync(CancellationToken.None).GetAwaiter().GetResult();
+            }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _sessionManager.OnStateChanged -= HandleSessionStateChanged;
+        await ReleaseActiveVirtualDisplayAsync(CancellationToken.None).ConfigureAwait(false);
+        _disposed = true;
+        _mutex.Dispose();
+    }
+}

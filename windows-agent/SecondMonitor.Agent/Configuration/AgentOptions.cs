@@ -36,4 +36,7 @@ public sealed class AgentOptions
     public string MetricsLogDirectory { get; set; } = "logs";
     public int MaxInputCommandsPerSecond { get; set; } = 250;
     public int InputIdleReleaseSeconds { get; set; } = 10;
+    public bool EnableVirtualDisplay { get; set; } = true;
+    public string DefaultVirtualDisplayPlacement { get; set; } = "Right";
+    public int VirtualDisplayWatchdogIntervalMs { get; set; } = 500;
 }
