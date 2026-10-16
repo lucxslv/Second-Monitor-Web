@@ -153,6 +153,19 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         return offer.sdp;
     }
 
+    public async Task<string> CreateIceRestartOfferAsync(bool forceRelay, CancellationToken ct)
+    {
+        if (_peerConnection is null)
+        {
+            throw new InvalidOperationException("Peer connection is not initialized.");
+        }
+
+        _peerConnection.restartIce();
+        var offer = _peerConnection.createOffer(null);
+        await _peerConnection.setLocalDescription(offer).ConfigureAwait(false);
+        return offer.sdp;
+    }
+
     private void HandleControlDataChannelMessage(RTCDataChannel dc, DataChannelPayloadProtocols protocol, byte[] data)
     {
         if (_inputCommandChannel is null || data is null || data.Length == 0 || data.Length > 16384)

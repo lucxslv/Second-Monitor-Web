@@ -115,6 +115,34 @@ public sealed class SignalingResponseEnvelope
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? RetryAfterSeconds { get; init; }
 
+    [JsonPropertyName("iceRestart")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IceRestart { get; init; }
+
+    [JsonPropertyName("forceRelay")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ForceRelay { get; init; }
+
+    [JsonPropertyName("profile")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Profile { get; init; }
+
+    [JsonPropertyName("profileName")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProfileName { get; init; }
+
+    [JsonPropertyName("targetBitrateKbps")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TargetBitrateKbps { get; init; }
+
+    [JsonPropertyName("targetFps")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TargetFps { get; init; }
+
+    [JsonPropertyName("reason")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Reason { get; init; }
+
     [JsonIgnore]
     public bool ShouldCloseConnection { get; init; }
 }
@@ -136,6 +164,9 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     private readonly IVideoStreamSessionFactory _streamSessionFactory;
     private readonly IInputCommandChannel? _inputCommandChannel;
     private readonly IVirtualDisplayController? _virtualDisplayController;
+    private readonly ITurnCredentialsProvider? _turnCredentialsProvider;
+    private readonly SecondMonitor.Agent.Streaming.IAdaptiveQualityController? _adaptiveQualityController;
+    private readonly IIceRestartCoordinator? _iceRestartCoordinator;
     private readonly PendingIceCandidateQueue _iceQueue = new(maxCapacity: 64);
     private readonly SemaphoreSlim _sessionSwitchLock = new(1, 1);
     private readonly SemaphoreSlim _socketSendLock = new(1, 1);
@@ -151,7 +182,10 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         PerformanceMetricsCollector metricsCollector,
         IVideoStreamSessionFactory streamSessionFactory,
         IInputCommandChannel? inputCommandChannel = null,
-        IVirtualDisplayController? virtualDisplayController = null)
+        IVirtualDisplayController? virtualDisplayController = null,
+        ITurnCredentialsProvider? turnCredentialsProvider = null,
+        SecondMonitor.Agent.Streaming.IAdaptiveQualityController? adaptiveQualityController = null,
+        IIceRestartCoordinator? iceRestartCoordinator = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
@@ -161,8 +195,49 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         _streamSessionFactory = streamSessionFactory ?? throw new ArgumentNullException(nameof(streamSessionFactory));
         _inputCommandChannel = inputCommandChannel;
         _virtualDisplayController = virtualDisplayController;
+        _turnCredentialsProvider = turnCredentialsProvider;
+        _adaptiveQualityController = adaptiveQualityController;
+        _iceRestartCoordinator = iceRestartCoordinator;
+
+        if (_iceRestartCoordinator is not null)
+        {
+            _iceRestartCoordinator.OnIceRestartOfferRequired += HandleIceRestartOfferRequiredAsync;
+        }
 
         _sessionManager.RegisterTeardownCallback(TeardownStreamSessionAsync);
+    }
+
+    private async Task HandleIceRestartOfferRequiredAsync(bool forceRelay, CancellationToken ct)
+    {
+        await _sessionSwitchLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_activeStreamSession is null || _sessionManager.ActiveSession is null)
+            {
+                return;
+            }
+
+            _iceQueue.Reset();
+            string sdp = await _activeStreamSession.CreateIceRestartOfferAsync(forceRelay, ct).ConfigureAwait(false);
+
+            var offerEnvelope = new SignalingResponseEnvelope
+            {
+                Type = "webrtc_offer",
+                SessionToken = _sessionManager.ActiveSession.SessionToken,
+                Sdp = sdp,
+                IceRestart = true,
+                ForceRelay = forceRelay,
+                ActiveDisplayIndex = _sessionManager.ActiveSession.DisplayIndex,
+                VirtualDisplayActive = _virtualDisplayController?.IsVirtualDisplayActive ?? false,
+                InputEnabled = _inputCommandChannel?.IsEnabled ?? true
+            };
+
+            await SendAsyncJsonToActiveSocket(offerEnvelope).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sessionSwitchLock.Release();
+        }
     }
 
     public bool IsActiveSessionSocket(WebSocket socket) =>
@@ -371,7 +446,11 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             .Select(d => new DisplayDto(d.Index, d.Name, d.Width, d.Height, d.IsPrimary))
             .ToArray();
 
-        var iceServers = _iceConfigService.BuildClientIceServers(authResult.SessionId, nowUtc);
+        var iceServers = _turnCredentialsProvider is not null
+            ? _turnCredentialsProvider.GetIceServersForSession(authResult.SessionToken)
+                .Select(s => new IceServerDto(s.Urls, s.Username, s.Credential))
+                .ToArray()
+            : _iceConfigService.BuildClientIceServers(authResult.SessionId, nowUtc);
         var vddStatus = _virtualDisplayController?.GetDriverStatus();
 
         return new SignalingResponseEnvelope
@@ -599,6 +678,39 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             FramesDropped: root.TryGetProperty("framesDropped", out var fdrop) && fdrop.TryGetInt64(out long fdropVal) ? fdropVal : null);
 
         _metricsCollector.UpdateClientStats(payload);
+
+        if (_adaptiveQualityController is not null && _activeStreamSession is not null)
+        {
+            var sample = new SecondMonitor.Agent.Streaming.ClientMetricsSample(
+                RttMs: payload.RttMs ?? 0,
+                JitterMs: payload.JitterMs ?? 0,
+                PacketsLost: payload.PacketsLost ?? 0,
+                PacketsReceived: root.TryGetProperty("packetsReceived", out var pr) && pr.TryGetInt64(out long prVal) ? prVal : 0,
+                FramesDecoded: payload.FramesDecoded ?? 0,
+                FramesDropped: payload.FramesDropped ?? 0,
+                RenderedFps: payload.RenderedFps ?? 0,
+                AvgDecodeTimeMs: payload.AvgDecodeTimeMs ?? 0);
+
+            var eval = _adaptiveQualityController.ProcessMetricsSample(sample);
+            if (eval.ProfileChanged)
+            {
+                await _activeStreamSession.SetTargetQualityAsync(
+                    eval.CurrentProfile.TargetBitrateKbps,
+                    eval.CurrentProfile.TargetFps,
+                    ct).ConfigureAwait(false);
+
+                _ = SendAsyncJsonToActiveSocket(new
+                {
+                    type = "quality_changed",
+                    profile = (int)eval.CurrentProfile.Level,
+                    profileName = eval.CurrentProfile.Name,
+                    targetBitrateKbps = eval.CurrentProfile.TargetBitrateKbps,
+                    targetFps = eval.CurrentProfile.TargetFps,
+                    reason = eval.Reason
+                });
+            }
+        }
+
         string sessionId = _sessionManager.ActiveSessionId ?? "default";
         var snapshot = await _metricsCollector.EmitSnapshotAsync(sessionId, ct).ConfigureAwait(false);
 
@@ -625,27 +737,34 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     private async Task HandlePeerConnectionStateTransitionAsync(long generationId, string state)
     {
         DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
-        switch (state)
+        if (_iceRestartCoordinator is not null)
         {
-            case "connected":
-                if (_sessionManager.CurrentState == SessionState.Recovering)
-                {
-                    await _sessionManager.HandleTransportRestoredAsync(generationId, nowUtc).ConfigureAwait(false);
-                }
-                else
-                {
-                    await _sessionManager.MarkConnectedAsync(generationId).ConfigureAwait(false);
-                }
-                break;
+            await _iceRestartCoordinator.NotifyConnectionStateChangedAsync(state, CancellationToken.None).ConfigureAwait(false);
+        }
+        else
+        {
+            switch (state)
+            {
+                case "connected":
+                    if (_sessionManager.CurrentState == SessionState.Recovering)
+                    {
+                        await _sessionManager.HandleTransportRestoredAsync(generationId, nowUtc).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await _sessionManager.MarkConnectedAsync(generationId).ConfigureAwait(false);
+                    }
+                    break;
 
-            case "disconnected":
-                await _sessionManager.HandleTransportDisconnectedAsync(generationId, nowUtc).ConfigureAwait(false);
-                break;
+                case "disconnected":
+                    await _sessionManager.HandleTransportDisconnectedAsync(generationId, nowUtc).ConfigureAwait(false);
+                    break;
 
-            case "failed":
-            case "closed":
-                await _sessionManager.HandleTransportFailedAsync(generationId, $"WebRTC state changed to {state}").ConfigureAwait(false);
-                break;
+                case "failed":
+                case "closed":
+                    await _sessionManager.HandleTransportFailedAsync(generationId, $"WebRTC state changed to {state}").ConfigureAwait(false);
+                    break;
+            }
         }
 
         await SendAsyncJsonToActiveSocket(new

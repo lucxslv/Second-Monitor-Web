@@ -19,6 +19,8 @@ public interface IVideoStreamSession : IAsyncDisposable
     Task AddRemoteIceCandidateAsync(IceCandidateDto candidate, CancellationToken ct);
 
     Task SetTargetQualityAsync(int bitrateKbps, int fps, CancellationToken ct);
+
+    Task<string> CreateIceRestartOfferAsync(bool forceRelay, CancellationToken ct);
 }
 
 public interface IVideoStreamSessionFactory
