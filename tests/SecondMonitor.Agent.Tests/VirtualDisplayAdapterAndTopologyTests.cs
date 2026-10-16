@@ -1,0 +1,162 @@
+using System.IO.Pipes;
+using System.Text;
+using SecondMonitor.Agent.Capture;
+using SecondMonitor.Agent.VirtualDisplay;
+using Xunit;
+
+namespace SecondMonitor.Agent.Tests;
+
+public sealed class VirtualDisplayAdapterAndTopologyTests
+{
+    private sealed class StubAdapter : IVirtualDisplayDriverAdapter
+    {
+        private readonly bool _available;
+        public string DriverName { get; }
+        public int PlugCalls { get; private set; }
+        public int UnplugCalls { get; private set; }
+        public int PingCalls { get; private set; }
+
+        public StubAdapter(string name, bool available)
+        {
+            DriverName = name;
+            _available = available;
+        }
+
+        public VirtualDisplayDriverStatus Probe() =>
+            new(_available, DriverName, _available ? "Ready" : "Not installed");
+
+        public Task<int?> PlugMonitorAsync(CancellationToken ct)
+        {
+            if (!_available) return Task.FromResult<int?>(null);
+            PlugCalls++;
+            return Task.FromResult<int?>(0);
+        }
+
+        public Task<bool> UnplugMonitorAsync(int slotIndex, CancellationToken ct)
+        {
+            UnplugCalls++;
+            return Task.FromResult(_available);
+        }
+
+        public Task<bool> PingWatchdogAsync(int slotIndex, CancellationToken ct)
+        {
+            PingCalls++;
+            return Task.FromResult(_available);
+        }
+    }
+
+    [Fact]
+    public async Task CompositeVirtualDisplayAdapter_SelectsFirstAvailableBackend_OrReportsUnavailable()
+    {
+        var unavailable = new StubAdapter("Parsec Virtual Display Adapter", available: false);
+        var available = new StubAdapter("SecondMonitor Custom IDD", available: true);
+
+        var composite = new CompositeVirtualDisplayAdapter([unavailable, available]);
+        var status = composite.Probe();
+
+        Assert.True(status.IsAvailable);
+        Assert.Equal("SecondMonitor Custom IDD", status.DriverName);
+
+        int? slot = await composite.PlugMonitorAsync(CancellationToken.None);
+        Assert.Equal(0, slot);
+        Assert.Equal(0, unavailable.PlugCalls);
+        Assert.Equal(1, available.PlugCalls);
+
+        Assert.True(await composite.PingWatchdogAsync(0, CancellationToken.None));
+        Assert.Equal(1, available.PingCalls);
+
+        Assert.True(await composite.UnplugMonitorAsync(0, CancellationToken.None));
+        Assert.Equal(1, available.UnplugCalls);
+    }
+
+    [Fact]
+    public void CalculateExtendedBounds_RightAndLeftPlacement_PositionsAdjacentToPrimaryMonitor()
+    {
+        var primary = new DisplayInfo(0, @"\\.\DISPLAY1", 1920, 1080, 0, 0, true);
+
+        // Review Focus #4: Right placement -> BoundsX = 1920, BoundsY = 0
+        var (rightX, rightY) = Win32DisplayTopologyConfigurator.CalculateExtendedBounds(
+            primary, 1280, 720, VirtualDisplayPlacement.Right);
+        Assert.Equal(1920, rightX);
+        Assert.Equal(0, rightY);
+
+        // Review Focus #4: Left placement -> BoundsX = -1280, BoundsY = 0
+        var (leftX, leftY) = Win32DisplayTopologyConfigurator.CalculateExtendedBounds(
+            primary, 1280, 720, VirtualDisplayPlacement.Left);
+        Assert.Equal(-1280, leftX);
+        Assert.Equal(0, leftY);
+    }
+
+    [Fact]
+    public void DetectNewlyAttachedDisplay_FindsDisplayAddedAfterPlug()
+    {
+        var before = new List<DisplayInfo>
+        {
+            new(0, @"\\.\DISPLAY1", 1920, 1080, 0, 0, true),
+        };
+
+        var after = new List<DisplayInfo>
+        {
+            new(0, @"\\.\DISPLAY1", 1920, 1080, 0, 0, true),
+            new(1, @"\\.\DISPLAY2", 1280, 720, 1920, 0, false),
+        };
+
+        DisplayInfo? detected = Win32DisplayTopologyConfigurator.DetectNewlyAttachedDisplay(before, after);
+
+        Assert.NotNull(detected);
+        Assert.Equal(1, detected!.Index);
+        Assert.Equal(@"\\.\DISPLAY2", detected.Name);
+    }
+
+    [Fact]
+    public async Task CustomIddPipeDriverAdapter_CommunicatesPlugPingAndUnplugOverNamedPipe()
+    {
+        string pipeName = $"SecondMonitorIddTestPipe_{Guid.NewGuid():N}";
+        var adapter = new CustomIddPipeDriverAdapter(pipeName, connectTimeoutMs: 500);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var receivedCommands = new List<string>();
+
+        var serverTask = Task.Run(async () =>
+        {
+            byte[] okResponse = Encoding.UTF8.GetBytes("OK:0\n");
+            for (int i = 0; i < 3; i++)
+            {
+                await using var server = new NamedPipeServerStream(
+                    pipeName,
+                    PipeDirection.InOut,
+                    NamedPipeServerStream.MaxAllowedServerInstances,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous);
+                await server.WaitForConnectionAsync(cts.Token);
+                using var reader = new StreamReader(server, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 256, leaveOpen: true);
+
+                string? line = await reader.ReadLineAsync(cts.Token);
+                if (line is not null)
+                {
+                    receivedCommands.Add(line);
+                    try
+                    {
+                        await server.WriteAsync(okResponse, cts.Token);
+                        await server.FlushAsync(cts.Token);
+                    }
+                    catch (IOException)
+                    {
+                        // Cliente pode fechar o pipe imediatamente após receber a linha OK:0
+                    }
+                }
+            }
+        }, cts.Token);
+
+        int? slot = await adapter.PlugMonitorAsync(cts.Token);
+        bool pingOk = await adapter.PingWatchdogAsync(slot ?? 0, cts.Token);
+        bool unplugOk = await adapter.UnplugMonitorAsync(slot ?? 0, cts.Token);
+
+        await serverTask;
+
+        Assert.Equal(0, slot);
+        Assert.True(pingOk);
+        Assert.True(unplugOk);
+        Assert.Equal(["PLUG", "PING:0", "UNPLUG:0"], receivedCommands);
+    }
+}
