@@ -6,6 +6,7 @@ using SecondMonitor.Agent.Configuration;
 using SecondMonitor.Agent.Input;
 using SecondMonitor.Agent.Networking;
 using SecondMonitor.Agent.Session;
+using SecondMonitor.Agent.VirtualDisplay;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -17,6 +18,9 @@ builder.Services.AddSingleton<SessionManager>();
 builder.Services.AddSingleton<IceServerConfigurationService>();
 builder.Services.AddSingleton<CompositeScreenCaptureFactory>();
 builder.Services.AddSingleton<IScreenCaptureSource>(sp => sp.GetRequiredService<CompositeScreenCaptureFactory>().CreateCaptureSource());
+builder.Services.AddSingleton<IVirtualDisplayDriverAdapter, CompositeVirtualDisplayAdapter>();
+builder.Services.AddSingleton<IDisplayTopologyConfigurator, Win32DisplayTopologyConfigurator>();
+builder.Services.AddSingleton<IVirtualDisplayController, VirtualDisplayLifecycleManager>();
 builder.Services.AddSingleton<PressedInputStateTracker>();
 builder.Services.AddSingleton<ILowLevelInputSender, Win32LowLevelInputSender>();
 builder.Services.AddSingleton<IInputCommandChannel, InputCommandChannel>();
@@ -69,14 +73,21 @@ if (Directory.Exists(webClientSrc))
     });
 }
 
-app.MapGet("/api/health", (SessionManager sessionManager, IInputCommandChannel inputChannel) =>
-    Results.Ok(new
+app.MapGet("/api/health", (SessionManager sessionManager, IInputCommandChannel inputChannel, IVirtualDisplayController virtualDisplay) =>
+{
+    var driverStatus = virtualDisplay.GetDriverStatus();
+    return Results.Ok(new
     {
         status = "ok",
         sessionState = sessionManager.CurrentState.ToString(),
         captureActive = sessionManager.IsCaptureAllowed,
-        inputEnabled = inputChannel.IsEnabled
-    }));
+        inputEnabled = inputChannel.IsEnabled,
+        virtualDisplaySupported = driverStatus.IsAvailable,
+        virtualDisplayDriverName = driverStatus.DriverName,
+        virtualDisplayActive = virtualDisplay.IsVirtualDisplayActive,
+        activeVirtualDisplayIndex = virtualDisplay.ActiveVirtualDisplayIndex
+    });
+});
 
 app.Map("/ws/signaling", async context =>
 {
@@ -102,20 +113,23 @@ app.Map("/ws/signaling", async context =>
     await handler.HandleWebSocketConnectionAsync(context, webSocket, context.RequestAborted);
 });
 
-// Background timer to evaluate disconnect grace period, token expiration and anti-stuck keys idle watchdog
+// Background timer to evaluate disconnect grace period, token expiration, anti-stuck keys idle watchdog, and IDD watchdog ping
 var lifetime = app.Services.GetRequiredService<IHostApplicationLifetime>();
 var sessionManager = app.Services.GetRequiredService<SessionManager>();
 var pinManager = app.Services.GetRequiredService<PairingPinManager>();
 var inputChannel = app.Services.GetRequiredService<IInputCommandChannel>();
+var virtualDisplayController = app.Services.GetRequiredService<IVirtualDisplayController>();
 
 _ = Task.Run(async () =>
 {
-    using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+    int watchdogMs = Math.Clamp(agentOptions.VirtualDisplayWatchdogIntervalMs, 200, 1000);
+    using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(watchdogMs));
     while (await timer.WaitForNextTickAsync(lifetime.ApplicationStopping))
     {
         DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
         await sessionManager.EvaluateRecoveryDeadlineAsync(nowUtc);
         inputChannel.EvaluateIdleWatchdog(nowUtc);
+        await virtualDisplayController.TickWatchdogAsync(lifetime.ApplicationStopping);
     }
 });
 
@@ -125,12 +139,14 @@ string scheme = !string.IsNullOrWhiteSpace(agentOptions.TlsCertificatePath) ? "h
 string localIps = string.Join(", ", Dns.GetHostEntry(Dns.GetHostName()).AddressList
     .Where(ip => ip.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ip))
     .Select(ip => $"{scheme}://{ip}:{agentOptions.HttpPort}"));
+var vddStartupStatus = virtualDisplayController.GetDriverStatus();
 
 app.Logger.LogInformation("==========================================================");
-app.Logger.LogInformation(" SecondMonitor.Agent (M1 + M2) Ready");
+app.Logger.LogInformation(" SecondMonitor.Agent (M1 + M2 + M3 + M4) Ready");
 app.Logger.LogInformation(" URLs LAN : {Urls}", string.IsNullOrWhiteSpace(localIps) ? $"{scheme}://localhost:{agentOptions.HttpPort}" : localIps);
 app.Logger.LogInformation(" PIN One-Time (expira em {Min} min): {Pin}", agentOptions.PinExpirationMinutes, initialPin);
-app.Logger.LogInformation(" Comandos Console: [P] Novo PIN | [R] Revogar Sessão | [I] Controle Remoto | [S] Status");
+app.Logger.LogInformation(" Monitor Virtual IDD: {Driver} (Disponível={Available})", vddStartupStatus.DriverName, vddStartupStatus.IsAvailable);
+app.Logger.LogInformation(" Comandos Console: [P] Novo PIN | [R] Revogar Sessão | [I] Controle Remoto | [V] Monitor Virtual | [S] Status");
 app.Logger.LogInformation("==========================================================");
 
 if (!Console.IsInputRedirected)

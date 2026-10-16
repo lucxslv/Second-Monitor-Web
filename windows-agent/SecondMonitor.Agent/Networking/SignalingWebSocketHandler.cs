@@ -6,6 +6,7 @@ using SecondMonitor.Agent.Capture;
 using SecondMonitor.Agent.Configuration;
 using SecondMonitor.Agent.Input;
 using SecondMonitor.Agent.Session;
+using SecondMonitor.Agent.VirtualDisplay;
 
 namespace SecondMonitor.Agent.Networking;
 
@@ -82,6 +83,26 @@ public sealed class SignalingResponseEnvelope
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? InputEnabled { get; init; }
 
+    [JsonPropertyName("virtualDisplaySupported")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? VirtualDisplaySupported { get; init; }
+
+    [JsonPropertyName("virtualDisplayDriverName")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? VirtualDisplayDriverName { get; init; }
+
+    [JsonPropertyName("virtualDisplayActive")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? VirtualDisplayActive { get; init; }
+
+    [JsonPropertyName("activeDisplayIndex")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ActiveDisplayIndex { get; init; }
+
+    [JsonPropertyName("virtualDisplayStatusMessage")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? VirtualDisplayStatusMessage { get; init; }
+
     [JsonPropertyName("errorCode")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ErrorCode { get; init; }
@@ -114,6 +135,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     private readonly PerformanceMetricsCollector _metricsCollector;
     private readonly IVideoStreamSessionFactory _streamSessionFactory;
     private readonly IInputCommandChannel? _inputCommandChannel;
+    private readonly IVirtualDisplayController? _virtualDisplayController;
     private readonly PendingIceCandidateQueue _iceQueue = new(maxCapacity: 64);
     private readonly SemaphoreSlim _sessionSwitchLock = new(1, 1);
     private readonly SemaphoreSlim _socketSendLock = new(1, 1);
@@ -128,7 +150,8 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         CompositeScreenCaptureFactory captureFactory,
         PerformanceMetricsCollector metricsCollector,
         IVideoStreamSessionFactory streamSessionFactory,
-        IInputCommandChannel? inputCommandChannel = null)
+        IInputCommandChannel? inputCommandChannel = null,
+        IVirtualDisplayController? virtualDisplayController = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
@@ -137,6 +160,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         _metricsCollector = metricsCollector ?? throw new ArgumentNullException(nameof(metricsCollector));
         _streamSessionFactory = streamSessionFactory ?? throw new ArgumentNullException(nameof(streamSessionFactory));
         _inputCommandChannel = inputCommandChannel;
+        _virtualDisplayController = virtualDisplayController;
 
         _sessionManager.RegisterTeardownCallback(TeardownStreamSessionAsync);
     }
@@ -348,6 +372,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             .ToArray();
 
         var iceServers = _iceConfigService.BuildClientIceServers(authResult.SessionId, nowUtc);
+        var vddStatus = _virtualDisplayController?.GetDriverStatus();
 
         return new SignalingResponseEnvelope
         {
@@ -359,7 +384,9 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             Displays = displays,
             IceServers = iceServers,
             IceTransportPolicy = _options.IceTransportPolicy,
-            InputEnabled = _inputCommandChannel?.IsEnabled ?? true
+            InputEnabled = _inputCommandChannel?.IsEnabled ?? true,
+            VirtualDisplaySupported = vddStatus?.IsAvailable ?? false,
+            VirtualDisplayDriverName = vddStatus?.DriverName
         };
     }
 
@@ -369,60 +396,111 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         DateTimeOffset nowUtc,
         CancellationToken ct)
     {
-        int displayIndex = root.TryGetProperty("displayIndex", out var dProp) && dProp.TryGetInt32(out int dVal) ? dVal : 0;
+        int fallbackDisplayIndex = root.TryGetProperty("displayIndex", out var dProp) && dProp.TryGetInt32(out int dVal) ? dVal : 0;
         int width = root.TryGetProperty("width", out var wProp) && wProp.TryGetInt32(out int wVal) ? wVal : _options.DefaultWidth;
         int height = root.TryGetProperty("height", out var hProp) && hProp.TryGetInt32(out int hVal) ? hVal : _options.DefaultHeight;
         int fps = root.TryGetProperty("fps", out var fProp) && fProp.TryGetInt32(out int fVal) ? fVal : _options.DefaultFps;
+        bool useVirtualDisplay = root.TryGetProperty("useVirtualDisplay", out var vddProp) &&
+                                 (vddProp.ValueKind == JsonValueKind.True || vddProp.ValueKind == JsonValueKind.False)
+            ? vddProp.GetBoolean()
+            : false;
 
-        var lease = await _sessionManager.BeginNegotiationAsync(sessionToken, displayIndex, width, height, fps, nowUtc).ConfigureAwait(false);
+        string placementRaw = root.TryGetProperty("virtualDisplayPlacement", out var placeProp) && placeProp.ValueKind == JsonValueKind.String
+            ? placeProp.GetString() ?? _options.DefaultVirtualDisplayPlacement
+            : _options.DefaultVirtualDisplayPlacement;
+
+        VirtualDisplayPlacement placement = string.Equals(placementRaw, "Left", StringComparison.OrdinalIgnoreCase)
+            ? VirtualDisplayPlacement.Left
+            : VirtualDisplayPlacement.Right;
 
         await _sessionSwitchLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await TeardownStreamSessionInternalAsync().ConfigureAwait(false);
-            _iceQueue.Reset();
-            _sessionManager.RegisterTeardownCallback(TeardownStreamSessionAsync);
+            int targetDisplayIndex = fallbackDisplayIndex;
+            bool virtualDisplayActive = false;
+            string? virtualDisplayStatusMessage = null;
+            string? virtualDisplayDriverName = null;
 
-            var streamSession = _streamSessionFactory.CreateSession();
-            long generationId = lease.GenerationId;
-
-            streamSession.OnLocalIceCandidate += candidate =>
+            if (_virtualDisplayController is not null)
             {
-                _ = SendAsyncJsonToActiveSocket(new
+                var vddResult = await _virtualDisplayController.AcquireForSessionAsync(
+                    new VirtualDisplaySessionRequest(
+                        UseVirtualDisplay: useVirtualDisplay,
+                        FallbackDisplayIndex: fallbackDisplayIndex,
+                        Width: width,
+                        Height: height,
+                        RefreshRateHz: fps,
+                        Placement: placement),
+                    ct).ConfigureAwait(false);
+
+                targetDisplayIndex = vddResult.TargetDisplayIndex;
+                virtualDisplayActive = vddResult.IsVirtualDisplayActive;
+                virtualDisplayStatusMessage = vddResult.StatusMessage;
+                virtualDisplayDriverName = vddResult.DriverName;
+            }
+
+            try
+            {
+                var lease = await _sessionManager.BeginNegotiationAsync(sessionToken, targetDisplayIndex, width, height, fps, nowUtc).ConfigureAwait(false);
+
+                await TeardownStreamSessionInternalAsync().ConfigureAwait(false);
+                _iceQueue.Reset();
+                _sessionManager.RegisterTeardownCallback(TeardownStreamSessionAsync);
+
+                var streamSession = _streamSessionFactory.CreateSession();
+                long generationId = lease.GenerationId;
+
+                streamSession.OnLocalIceCandidate += candidate =>
                 {
-                    type = "ice_candidate",
-                    sessionId = lease.SessionId,
-                    candidate = candidate.Candidate,
-                    sdpMid = candidate.SdpMid,
-                    sdpMLineIndex = candidate.SdpMLineIndex
-                });
-            };
+                    _ = SendAsyncJsonToActiveSocket(new
+                    {
+                        type = "ice_candidate",
+                        sessionId = lease.SessionId,
+                        candidate = candidate.Candidate,
+                        sdpMid = candidate.SdpMid,
+                        sdpMLineIndex = candidate.SdpMLineIndex
+                    });
+                };
 
-            streamSession.OnConnectionStateChanged += state =>
+                streamSession.OnConnectionStateChanged += state =>
+                {
+                    _ = HandlePeerConnectionStateTransitionAsync(generationId, state);
+                };
+
+                var iceServers = _iceConfigService.BuildClientIceServers(lease.SessionId, nowUtc);
+                string offerSdp = await streamSession.InitializeAndCreateOfferAsync(
+                    lease.DisplayIndex,
+                    lease.Width,
+                    lease.Height,
+                    lease.Fps,
+                    iceServers,
+                    _options.IceTransportPolicy,
+                    ct).ConfigureAwait(false);
+
+                _activeStreamSession = streamSession;
+
+                return new SignalingResponseEnvelope
+                {
+                    Type = "webrtc_offer",
+                    SessionId = lease.SessionId,
+                    Sdp = offerSdp,
+                    State = _sessionManager.CurrentState.ToString(),
+                    InputEnabled = _inputCommandChannel?.IsEnabled ?? true,
+                    VirtualDisplayActive = virtualDisplayActive,
+                    ActiveDisplayIndex = lease.DisplayIndex,
+                    VirtualDisplayDriverName = virtualDisplayDriverName,
+                    VirtualDisplayStatusMessage = virtualDisplayStatusMessage
+                };
+            }
+            catch
             {
-                _ = HandlePeerConnectionStateTransitionAsync(generationId, state);
-            };
+                if (virtualDisplayActive && _virtualDisplayController is not null)
+                {
+                    await _virtualDisplayController.ReleaseActiveVirtualDisplayAsync(CancellationToken.None).ConfigureAwait(false);
+                }
 
-            var iceServers = _iceConfigService.BuildClientIceServers(lease.SessionId, nowUtc);
-            string offerSdp = await streamSession.InitializeAndCreateOfferAsync(
-                lease.DisplayIndex,
-                lease.Width,
-                lease.Height,
-                lease.Fps,
-                iceServers,
-                _options.IceTransportPolicy,
-                ct).ConfigureAwait(false);
-
-            _activeStreamSession = streamSession;
-
-            return new SignalingResponseEnvelope
-            {
-                Type = "webrtc_offer",
-                SessionId = lease.SessionId,
-                Sdp = offerSdp,
-                State = _sessionManager.CurrentState.ToString(),
-                InputEnabled = _inputCommandChannel?.IsEnabled ?? true
-            };
+                throw;
+            }
         }
         finally
         {

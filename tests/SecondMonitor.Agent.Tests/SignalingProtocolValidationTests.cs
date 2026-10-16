@@ -260,6 +260,118 @@ public class SignalingProtocolValidationTests
         Assert.False(fakeSender.Keys[1].IsDown);
     }
 
+    [Fact]
+    public async Task StartSession_WithUseVirtualDisplayTrue_ShouldAcquireVirtualDisplayAndTargetItForCapture()
+    {
+        var options = new AgentOptions();
+        var pinManager = new PairingPinManager(TimeSpan.FromMinutes(5));
+        var rateLimiter = new AuthRateLimiter();
+        var sessionManager = new SessionManager(options, pinManager, rateLimiter);
+        var iceConfig = new IceServerConfigurationService(options);
+        var captureFactory = new CompositeScreenCaptureFactory();
+        var metrics = new PerformanceMetricsCollector(options);
+        var streamFactory = new CapturingVideoStreamSessionFactory();
+        var fakeVddController = new FakeSignalingVirtualDisplayController();
+
+        var handler = new SignalingWebSocketHandler(
+            options,
+            sessionManager,
+            iceConfig,
+            captureFactory,
+            metrics,
+            streamFactory,
+            inputCommandChannel: null,
+            virtualDisplayController: fakeVddController);
+
+        string pin = pinManager.GenerateNewPin(DateTimeOffset.UtcNow);
+        var authRes = await handler.ProcessMessageAsync(
+            "192.168.1.20",
+            $$"""{"type":"auth_request","pin":"{{pin}}","clientName":"Chromebook"}""",
+            CancellationToken.None);
+
+        Assert.True(authRes.VirtualDisplaySupported);
+        Assert.Equal("Test IDD Driver", authRes.VirtualDisplayDriverName);
+
+        var startRes = await handler.ProcessMessageAsync(
+            "192.168.1.20",
+            $$"""{"type":"start_session","sessionToken":"{{authRes.SessionToken}}","displayIndex":0,"useVirtualDisplay":true,"virtualDisplayPlacement":"Left","width":1600,"height":900,"fps":60}""",
+            CancellationToken.None);
+
+        Assert.Equal("webrtc_offer", startRes.Type);
+        Assert.True(startRes.VirtualDisplayActive);
+        Assert.Equal(2, startRes.ActiveDisplayIndex);
+        Assert.NotNull(fakeVddController.LastRequest);
+        Assert.True(fakeVddController.LastRequest!.UseVirtualDisplay);
+        Assert.Equal(SecondMonitor.Agent.VirtualDisplay.VirtualDisplayPlacement.Left, fakeVddController.LastRequest.Placement);
+        Assert.Equal(2, streamFactory.LastInitializedDisplayIndex);
+        Assert.Equal(2, sessionManager.ActiveSession?.DisplayIndex);
+    }
+
+    private sealed class CapturingVideoStreamSessionFactory : IVideoStreamSessionFactory
+    {
+        public int? LastInitializedDisplayIndex { get; private set; }
+
+        public IVideoStreamSession CreateSession() => new CapturingVideoStreamSession(this);
+
+        private sealed class CapturingVideoStreamSession(CapturingVideoStreamSessionFactory parent) : IVideoStreamSession
+        {
+            public event Action<IceCandidateDto>? OnLocalIceCandidate { add { } remove { } }
+            public event Action<string>? OnConnectionStateChanged { add { } remove { } }
+
+            public Task<string> InitializeAndCreateOfferAsync(
+                int displayIndex,
+                int width,
+                int height,
+                int fps,
+                IReadOnlyList<IceServerDto> iceServers,
+                string iceTransportPolicy,
+                CancellationToken ct)
+            {
+                parent.LastInitializedDisplayIndex = displayIndex;
+                return Task.FromResult("v=0\r\n");
+            }
+
+            public Task ApplyRemoteAnswerAsync(string sdpAnswer, CancellationToken ct) => Task.CompletedTask;
+            public Task AddRemoteIceCandidateAsync(IceCandidateDto candidate, CancellationToken ct) => Task.CompletedTask;
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class FakeSignalingVirtualDisplayController : SecondMonitor.Agent.VirtualDisplay.IVirtualDisplayController
+    {
+        public bool IsVirtualDisplayActive { get; private set; }
+        public int? ActiveVirtualDisplayIndex { get; private set; }
+        public SecondMonitor.Agent.VirtualDisplay.VirtualDisplaySessionRequest? LastRequest { get; private set; }
+
+        public SecondMonitor.Agent.VirtualDisplay.VirtualDisplayDriverStatus GetDriverStatus() =>
+            new(true, "Test IDD Driver", "Ready");
+
+        public Task<SecondMonitor.Agent.VirtualDisplay.VirtualDisplayActivationResult> AcquireForSessionAsync(
+            SecondMonitor.Agent.VirtualDisplay.VirtualDisplaySessionRequest request,
+            CancellationToken ct)
+        {
+            LastRequest = request;
+            IsVirtualDisplayActive = request.UseVirtualDisplay;
+            ActiveVirtualDisplayIndex = request.UseVirtualDisplay ? 2 : null;
+            return Task.FromResult(new SecondMonitor.Agent.VirtualDisplay.VirtualDisplayActivationResult(
+                IsVirtualDisplayActive: request.UseVirtualDisplay,
+                TargetDisplayIndex: request.UseVirtualDisplay ? 2 : request.FallbackDisplayIndex,
+                DriverName: "Test IDD Driver",
+                StatusMessage: "Virtual display #2 active",
+                VirtualDisplayInfo: new DisplayInfo(2, @"\\.\DISPLAY3", request.Width, request.Height, -request.Width, 0, false)));
+        }
+
+        public Task ReleaseActiveVirtualDisplayAsync(CancellationToken ct = default)
+        {
+            IsVirtualDisplayActive = false;
+            ActiveVirtualDisplayIndex = null;
+            return Task.CompletedTask;
+        }
+
+        public Task TickWatchdogAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
     private sealed class FakeSignalingInputSender : SecondMonitor.Agent.Input.ILowLevelInputSender
     {
         public List<(ushort Vk, bool IsExtended, bool IsDown)> Keys { get; } = [];
