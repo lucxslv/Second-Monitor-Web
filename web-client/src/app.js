@@ -220,8 +220,8 @@ signaling.on('auth_response', (msg) => {
       els.resolutionSelect.value = '1920x1080';
     } else if (screenWidth >= 1600) {
       els.resolutionSelect.value = '1600x900';
-    } else if (screenWidth >= 1366) {
-      els.resolutionSelect.value = '1366x768';
+    } else if (screenWidth >= 1360) {
+      els.resolutionSelect.value = '1360x768';
     } else {
       els.resolutionSelect.value = '1280x720';
     }
