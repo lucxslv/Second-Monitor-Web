@@ -190,4 +190,19 @@ public sealed class VirtualDisplayAdapterAndTopologyTests
         Assert.True(unplugOk);
         Assert.Equal(["PLUG", "PING:0", "UNPLUG:0"], receivedCommands);
     }
+
+    [Fact]
+    public void FindUnattachedVirtualDisplayDevice_WhenAllDisplaysAreInPrevious_DoesNotThrow()
+    {
+        var previous = new List<DisplayInfo>
+        {
+            new(0, @"\\.\DISPLAY1", 1920, 1080, 0, 0, true),
+            new(1, @"\\.\DISPLAY2", 1920, 1080, 1920, 0, false),
+            new(2, @"\\.\DISPLAY3", 1920, 1080, 1920, 0, false),
+            new(3, @"\\.\DISPLAY4", 1920, 1080, 1920, 0, false),
+        };
+
+        string? unattached = Win32DisplayTopologyConfigurator.FindUnattachedVirtualDisplayDevice(previous);
+        _ = unattached;
+    }
 }

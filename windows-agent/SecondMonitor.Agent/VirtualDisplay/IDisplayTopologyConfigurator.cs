@@ -11,4 +11,6 @@ public interface IDisplayTopologyConfigurator
         int refreshRateHz,
         VirtualDisplayPlacement placement,
         CancellationToken ct);
+
+    Task DetachDisplayAsync(string deviceName, CancellationToken ct = default) => Task.CompletedTask;
 }

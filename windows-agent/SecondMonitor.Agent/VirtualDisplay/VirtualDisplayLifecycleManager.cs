@@ -21,6 +21,7 @@ public sealed class VirtualDisplayLifecycleManager : IVirtualDisplayController
 
     private int? _activeSlotIndex;
     private int? _activeDisplayIndex;
+    private string? _activeDeviceName;
     private CancellationTokenSource? _watchdogCts;
     private Task? _watchdogTask;
     private bool _disposed;
@@ -162,6 +163,7 @@ public sealed class VirtualDisplayLifecycleManager : IVirtualDisplayController
 
             _activeSlotIndex = slotIndex.Value;
             _activeDisplayIndex = configuredDisplay.Index;
+            _activeDeviceName = configuredDisplay.Name;
 
             return new VirtualDisplayActivationResult(
                 IsVirtualDisplayActive: true,
@@ -276,8 +278,22 @@ public sealed class VirtualDisplayLifecycleManager : IVirtualDisplayController
         }
 
         int slotToRelease = _activeSlotIndex.Value;
+        string? deviceToDetach = _activeDeviceName;
         _activeSlotIndex = null;
         _activeDisplayIndex = null;
+        _activeDeviceName = null;
+
+        if (!string.IsNullOrEmpty(deviceToDetach))
+        {
+            try
+            {
+                await _topologyConfigurator.DetachDisplayAsync(deviceToDetach, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignorar falha de detach
+            }
+        }
 
         try
         {

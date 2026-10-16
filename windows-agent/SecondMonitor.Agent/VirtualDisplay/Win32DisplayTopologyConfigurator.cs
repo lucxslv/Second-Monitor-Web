@@ -6,7 +6,9 @@ namespace SecondMonitor.Agent.VirtualDisplay;
 public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigurator
 {
     private const int EnumCurrentSettings = -1;
+    private const int EnumRegistrySettings = -2;
     private const uint DmPosition = 0x00000020;
+    private const uint DmBitsPerPel = 0x00040000;
     private const uint DmPelsWidth = 0x00080000;
     private const uint DmPelsHeight = 0x00100000;
     private const uint DmDisplayFrequency = 0x00400000;
@@ -73,6 +75,53 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
             : @"\\.\" + trimmed;
     }
 
+    public static string? FindUnattachedVirtualDisplayDevice(IReadOnlyList<DisplayInfo> previousDisplays)
+    {
+        ArgumentNullException.ThrowIfNull(previousDisplays);
+
+        var previousNames = new HashSet<string>(
+            previousDisplays.Select(d => NormalizeDeviceName(d.Name)),
+            StringComparer.OrdinalIgnoreCase);
+
+        string? fallbackUnattached = null;
+        uint devNum = 0;
+
+        while (true)
+        {
+            var dev = new DISPLAY_DEVICEW { cb = Marshal.SizeOf<DISPLAY_DEVICEW>() };
+            if (!EnumDisplayDevicesW(null, devNum, ref dev, 0))
+            {
+                break;
+            }
+
+            string normName = NormalizeDeviceName(dev.DeviceName);
+            bool isAttached = (dev.StateFlags & 0x00000001) != 0; // DISPLAY_DEVICE_ATTACHED_TO_DESKTOP
+
+            if (!previousNames.Contains(normName))
+            {
+                bool isVirtualMarker =
+                    dev.DeviceString.Contains("Parsec", StringComparison.OrdinalIgnoreCase) ||
+                    dev.DeviceString.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
+                    dev.DeviceString.Contains("IDD", StringComparison.OrdinalIgnoreCase) ||
+                    dev.DeviceString.Contains("SecondMonitor", StringComparison.OrdinalIgnoreCase);
+
+                if (isVirtualMarker)
+                {
+                    return normName;
+                }
+
+                if (fallbackUnattached is null && !isAttached)
+                {
+                    fallbackUnattached = normName;
+                }
+            }
+
+            devNum++;
+        }
+
+        return fallbackUnattached;
+    }
+
     public async Task<DisplayInfo?> ConfigureAndLocateVirtualDisplayAsync(
         IReadOnlyList<DisplayInfo> previousDisplays,
         int width,
@@ -82,10 +131,10 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
         CancellationToken ct)
     {
         DisplayInfo? attached = null;
-        IReadOnlyList<DisplayInfo> currentDisplays = [];
+        IReadOnlyList<DisplayInfo> currentDisplays = _captureSource.GetAvailableDisplays();
 
-        // Poll up to 3.5s for PnP / DWM to surface the newly plugged virtual monitor
-        for (int attempt = 0; attempt < 35 && !ct.IsCancellationRequested; attempt++)
+        // 1. Verificação inicial se o Windows já anexou automaticamente
+        for (int attempt = 0; attempt < 5 && !ct.IsCancellationRequested; attempt++)
         {
             currentDisplays = _captureSource.GetAvailableDisplays();
             attached = DetectNewlyAttachedDisplay(previousDisplays, currentDisplays);
@@ -97,28 +146,140 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
             await Task.Delay(100, ct).ConfigureAwait(false);
         }
 
+        string? targetDeviceName = attached?.Name;
+
+        // 2. Se não detectado como anexado, localizar o dispositivo IDD virtual desanexado via EnumDisplayDevices
         if (attached is null)
+        {
+            for (int attempt = 0; attempt < 35 && !ct.IsCancellationRequested; attempt++)
+            {
+                string? unattachedName = FindUnattachedVirtualDisplayDevice(previousDisplays);
+                if (!string.IsNullOrEmpty(unattachedName))
+                {
+                    targetDeviceName = unattachedName;
+                    break;
+                }
+
+                currentDisplays = _captureSource.GetAvailableDisplays();
+                attached = DetectNewlyAttachedDisplay(previousDisplays, currentDisplays);
+                if (attached is not null)
+                {
+                    targetDeviceName = attached.Name;
+                    break;
+                }
+
+                await Task.Delay(100, ct).ConfigureAwait(false);
+            }
+        }
+
+        if (string.IsNullOrEmpty(targetDeviceName))
         {
             return null;
         }
 
-        DisplayInfo primary = currentDisplays.FirstOrDefault(d => d.IsPrimary) ?? currentDisplays[0];
+        DisplayInfo primary = currentDisplays.FirstOrDefault(d => d.IsPrimary)
+                              ?? currentDisplays.FirstOrDefault()
+                              ?? (previousDisplays.Count > 0 ? previousDisplays[0] : new DisplayInfo(0, @"\\.\DISPLAY1", 1920, 1080, 0, 0, true));
         var (targetX, targetY) = CalculateExtendedBounds(primary, width, height, placement);
 
-        TryApplyWin32DisplayMode(attached.Name, width, height, refreshRateHz, targetX, targetY);
+        // 3. Aplica modo de exibição Win32 e anexa ao desktop interativo
+        TryApplyWin32DisplayMode(targetDeviceName, width, height, refreshRateHz, targetX, targetY);
 
-        // Re-query displays after applying mode/position so BoundsX/BoundsY/Width/Height are fresh
-        IReadOnlyList<DisplayInfo> updatedDisplays = _captureSource.GetAvailableDisplays();
-        DisplayInfo? refreshed = updatedDisplays.FirstOrDefault(d =>
-            string.Equals(d.Name, attached.Name, StringComparison.OrdinalIgnoreCase));
-
-        return refreshed ?? attached with
+        // 4. Aguarda e consulta _captureSource para retornar a DisplayInfo oficial anexada
+        for (int attempt = 0; attempt < 25 && !ct.IsCancellationRequested; attempt++)
         {
-            Width = width,
-            Height = height,
-            BoundsX = targetX,
-            BoundsY = targetY
-        };
+            await Task.Delay(100, ct).ConfigureAwait(false);
+            IReadOnlyList<DisplayInfo> updatedDisplays = _captureSource.GetAvailableDisplays();
+
+            DisplayInfo? refreshed = updatedDisplays.FirstOrDefault(d =>
+                string.Equals(NormalizeDeviceName(d.Name), NormalizeDeviceName(targetDeviceName), StringComparison.OrdinalIgnoreCase));
+
+            if (refreshed is not null)
+            {
+                return refreshed;
+            }
+
+            refreshed = DetectNewlyAttachedDisplay(previousDisplays, updatedDisplays);
+            if (refreshed is not null)
+            {
+                return refreshed;
+            }
+        }
+
+        return new DisplayInfo(
+            Index: currentDisplays.Count > 0 ? currentDisplays.Max(d => d.Index) + 1 : 1,
+            Name: targetDeviceName,
+            Width: width,
+            Height: height,
+            BoundsX: targetX,
+            BoundsY: targetY,
+            IsPrimary: false);
+    }
+
+    public Task DetachDisplayAsync(string deviceName, CancellationToken ct = default)
+    {
+        DetachDisplay(deviceName);
+        return Task.CompletedTask;
+    }
+
+    public static void DetachDisplay(string deviceName)
+    {
+        try
+        {
+            var thread = new Thread(() =>
+            {
+                IntPtr hDesktop = IntPtr.Zero;
+                try
+                {
+                    hDesktop = OpenDesktopW("Default", 0, false, 0x01FF);
+                    if (hDesktop != IntPtr.Zero)
+                    {
+                        SetThreadDesktop(hDesktop);
+                    }
+
+                    string win32DeviceName = NormalizeDeviceName(deviceName);
+                    var devMode = new DEVMODEW
+                    {
+                        DmSize = (ushort)Marshal.SizeOf<DEVMODEW>()
+                    };
+
+                    devMode.DmFields = DmPosition | DmPelsWidth | DmPelsHeight;
+                    devMode.DmPelsWidth = 0;
+                    devMode.DmPelsHeight = 0;
+
+                    int staged = ChangeDisplaySettingsExW(
+                        win32DeviceName,
+                        ref devMode,
+                        nint.Zero,
+                        CdsUpdateRegistry | CdsNoReset,
+                        nint.Zero);
+
+                    if (staged == DispChangeSuccessful)
+                    {
+                        _ = ChangeDisplaySettingsExW((string?)null, nint.Zero, nint.Zero, 0, nint.Zero);
+                    }
+                }
+                finally
+                {
+                    if (hDesktop != IntPtr.Zero)
+                    {
+                        CloseDesktop(hDesktop);
+                    }
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "SecondMonitor-TopologyDetach"
+            };
+
+            thread.SetApartmentState(ApartmentState.MTA);
+            thread.Start();
+            thread.Join(TimeSpan.FromSeconds(3));
+        }
+        catch
+        {
+            // Falha não-fatal de detach
+        }
     }
 
     private static void TryApplyWin32DisplayMode(
@@ -131,40 +292,93 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
     {
         try
         {
-            string win32DeviceName = NormalizeDeviceName(deviceName);
-            var devMode = new DEVMODEW
+            var thread = new Thread(() =>
             {
-                DmSize = (ushort)Marshal.SizeOf<DEVMODEW>()
+                IntPtr hDesktop = IntPtr.Zero;
+                try
+                {
+                    hDesktop = OpenDesktopW("Default", 0, false, 0x01FF);
+                    if (hDesktop != IntPtr.Zero)
+                    {
+                        SetThreadDesktop(hDesktop);
+                    }
+
+                    string win32DeviceName = NormalizeDeviceName(deviceName);
+                    var devMode = new DEVMODEW
+                    {
+                        DmSize = (ushort)Marshal.SizeOf<DEVMODEW>()
+                    };
+
+                    bool modeFound = EnumDisplaySettingsExW(win32DeviceName, EnumCurrentSettings, ref devMode, 0)
+                                  || EnumDisplaySettingsExW(win32DeviceName, EnumRegistrySettings, ref devMode, 0)
+                                  || EnumDisplaySettingsExW(win32DeviceName, 0, ref devMode, 0);
+
+                    if (!modeFound)
+                    {
+                        devMode.DmSize = (ushort)Marshal.SizeOf<DEVMODEW>();
+                        devMode.DmBitsPerPel = 32;
+                    }
+
+                    devMode.DmPositionX = positionX;
+                    devMode.DmPositionY = positionY;
+                    devMode.DmPelsWidth = (uint)Math.Max(640, width);
+                    devMode.DmPelsHeight = (uint)Math.Max(480, height);
+                    devMode.DmDisplayFrequency = (uint)Math.Clamp(refreshRateHz, 25, 240);
+                    if (devMode.DmBitsPerPel == 0)
+                    {
+                        devMode.DmBitsPerPel = 32;
+                    }
+
+                    devMode.DmFields = DmPosition | DmPelsWidth | DmPelsHeight | DmDisplayFrequency | DmBitsPerPel;
+
+                    int staged = ChangeDisplaySettingsExW(
+                        win32DeviceName,
+                        ref devMode,
+                        nint.Zero,
+                        CdsUpdateRegistry | CdsNoReset,
+                        nint.Zero);
+
+                    if (staged == DispChangeSuccessful)
+                    {
+                        _ = ChangeDisplaySettingsExW((string?)null, nint.Zero, nint.Zero, 0, nint.Zero);
+                    }
+                }
+                finally
+                {
+                    if (hDesktop != IntPtr.Zero)
+                    {
+                        CloseDesktop(hDesktop);
+                    }
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "SecondMonitor-TopologyConfig"
             };
 
-            if (!EnumDisplaySettingsExW(win32DeviceName, EnumCurrentSettings, ref devMode, 0))
-            {
-                return;
-            }
-
-            devMode.DmPositionX = positionX;
-            devMode.DmPositionY = positionY;
-            devMode.DmPelsWidth = (uint)Math.Max(640, width);
-            devMode.DmPelsHeight = (uint)Math.Max(480, height);
-            devMode.DmDisplayFrequency = (uint)Math.Clamp(refreshRateHz, 25, 240);
-            devMode.DmFields = DmPosition | DmPelsWidth | DmPelsHeight | DmDisplayFrequency;
-
-            int staged = ChangeDisplaySettingsExW(
-                win32DeviceName,
-                ref devMode,
-                nint.Zero,
-                CdsUpdateRegistry,
-                nint.Zero);
-
-            if (staged == DispChangeSuccessful)
-            {
-                _ = ChangeDisplaySettingsExW((string?)null, ref devMode, nint.Zero, 0, nint.Zero);
-            }
+            thread.SetApartmentState(ApartmentState.MTA);
+            thread.Start();
+            thread.Join(TimeSpan.FromSeconds(5));
         }
         catch
         {
             // Falha não-fatal de topologia
         }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DISPLAY_DEVICEW
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceKey;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -203,6 +417,22 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
         public uint DmPanningWidth;
         public uint DmPanningHeight;
     }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool EnumDisplayDevicesW(
+        string? lpDevice,
+        uint iDevNum,
+        ref DISPLAY_DEVICEW lpDisplayDevice,
+        uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenDesktopW(string lpszDesktop, int dwFlags, bool fInherit, uint dwDesiredAccess);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetThreadDesktop(IntPtr hDesktop);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseDesktop(IntPtr hDesktop);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool EnumDisplaySettingsExW(
