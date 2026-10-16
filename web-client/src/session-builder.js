@@ -81,7 +81,7 @@ export const PAIRED_TOKEN_STORAGE_KEY = 'second_monitor_paired_token';
  */
 export function buildAuthPayload({ pin, pairedToken, rememberDevice = false, clientName = 'Chromebook' } = {}) {
   const payload = {
-    type: 'auth',
+    type: 'auth_request',
     rememberDevice: Boolean(rememberDevice),
     clientName: clientName || 'Chromebook'
   };

@@ -268,7 +268,7 @@ test('buildAuthPayload and pairedToken storage helpers handle persistent pairing
 
   // 1. PIN payload with rememberDevice
   const pinPayload = buildAuthPayload({ pin: ' 123456 ', rememberDevice: true, clientName: 'Acer Chromebook' });
-  assert.equal(pinPayload.type, 'auth');
+  assert.equal(pinPayload.type, 'auth_request');
   assert.equal(pinPayload.pin, '123456');
   assert.equal(pinPayload.rememberDevice, true);
   assert.equal(pinPayload.clientName, 'Acer Chromebook');
@@ -276,7 +276,7 @@ test('buildAuthPayload and pairedToken storage helpers handle persistent pairing
 
   // 2. PairedToken payload without PIN
   const tokenPayload = buildAuthPayload({ pairedToken: 'token-secret-xyz' });
-  assert.equal(tokenPayload.type, 'auth');
+  assert.equal(tokenPayload.type, 'auth_request');
   assert.equal(tokenPayload.pairedToken, 'token-secret-xyz');
   assert.equal(tokenPayload.rememberDevice, false);
   assert.equal(tokenPayload.clientName, 'Chromebook');

@@ -333,7 +333,8 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             string messageType = typeProp.GetString() ?? string.Empty;
             DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
 
-            if (string.Equals(messageType, "auth_request", StringComparison.Ordinal))
+            if (string.Equals(messageType, "auth_request", StringComparison.Ordinal) ||
+                string.Equals(messageType, "auth", StringComparison.Ordinal))
             {
                 return await HandleAuthRequestAsync(senderSocket, clientIp, root, nowUtc).ConfigureAwait(false);
             }
