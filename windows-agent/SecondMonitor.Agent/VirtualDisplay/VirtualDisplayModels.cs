@@ -6,6 +6,8 @@ public enum VirtualDisplayPlacement
 {
     Right = 0,
     Left = 1,
+    Above = 2,
+    Below = 3,
 }
 
 public sealed record VirtualDisplayDriverStatus(

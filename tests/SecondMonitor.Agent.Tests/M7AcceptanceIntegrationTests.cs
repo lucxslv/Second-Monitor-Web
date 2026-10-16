@@ -48,7 +48,7 @@ public sealed class M7AcceptanceIntegrationTests
         Assert.Equal(1920, controller.CurrentProfile.TargetWidth);
         Assert.Equal(1080, controller.CurrentProfile.TargetHeight);
         Assert.Equal(60, controller.CurrentProfile.TargetFps);
-        Assert.Equal(12000, controller.CurrentProfile.TargetBitrateKbps);
+        Assert.Equal(14000, controller.CurrentProfile.TargetBitrateKbps);
     }
 
     [Fact]

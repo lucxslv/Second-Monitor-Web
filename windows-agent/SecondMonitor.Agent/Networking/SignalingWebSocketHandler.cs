@@ -542,9 +542,13 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             ? placeProp.GetString() ?? _options.DefaultVirtualDisplayPlacement
             : _options.DefaultVirtualDisplayPlacement;
 
-        VirtualDisplayPlacement placement = string.Equals(placementRaw, "Left", StringComparison.OrdinalIgnoreCase)
-            ? VirtualDisplayPlacement.Left
-            : VirtualDisplayPlacement.Right;
+        VirtualDisplayPlacement placement = (placementRaw?.Trim().ToLowerInvariant()) switch
+        {
+            "left" => VirtualDisplayPlacement.Left,
+            "above" or "top" => VirtualDisplayPlacement.Above,
+            "below" or "bottom" => VirtualDisplayPlacement.Below,
+            _ => VirtualDisplayPlacement.Right,
+        };
 
         await _sessionSwitchLock.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -576,9 +580,34 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             {
                 var lease = await _sessionManager.BeginNegotiationAsync(sessionToken, targetDisplayIndex, width, height, fps, nowUtc).ConfigureAwait(false);
 
-                QualityProfileLevel initialProfile = (width >= 1920 && fps >= 60)
-                    ? QualityProfileLevel.Ultra
-                    : (width >= 1920 ? QualityProfileLevel.High : QualityProfileLevel.Balanced);
+                QualityProfileLevel initialProfile;
+                if (fps >= 60)
+                {
+                    initialProfile = QualityProfileLevel.Ultra;
+                    if (_adaptiveQualityController is not null)
+                    {
+                        _adaptiveQualityController.MinAllowedProfile = QualityProfileLevel.High;
+                        _adaptiveQualityController.MaxAllowedProfile = QualityProfileLevel.Ultra;
+                    }
+                }
+                else if (width >= 1920)
+                {
+                    initialProfile = QualityProfileLevel.High;
+                    if (_adaptiveQualityController is not null)
+                    {
+                        _adaptiveQualityController.MinAllowedProfile = QualityProfileLevel.Balanced;
+                        _adaptiveQualityController.MaxAllowedProfile = QualityProfileLevel.High;
+                    }
+                }
+                else
+                {
+                    initialProfile = QualityProfileLevel.Balanced;
+                    if (_adaptiveQualityController is not null)
+                    {
+                        _adaptiveQualityController.MinAllowedProfile = QualityProfileLevel.Low;
+                        _adaptiveQualityController.MaxAllowedProfile = QualityProfileLevel.Ultra;
+                    }
+                }
 
                 _adaptiveQualityController?.Reset(initialProfile);
                 _iceRestartCoordinator?.CancelActiveRecovery();

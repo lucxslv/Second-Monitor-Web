@@ -164,6 +164,10 @@ button.danger { background: #da3633; border-color: #da3633; }
   image-rendering: crisp-edges;
 }
 
+#remote-video.streaming {
+  cursor: none;
+}
+
 .metrics-hud {
   position: absolute;
   bottom: 12px;

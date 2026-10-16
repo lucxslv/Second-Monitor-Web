@@ -55,6 +55,9 @@ let statsTimer = null;
 let prevStatsSample = null;
 
 function setStreamingUi(isStreaming) {
+  if (els.video) {
+    els.video.classList.toggle('streaming', Boolean(isStreaming));
+  }
   if (els.sessionControls) {
     els.sessionControls.dataset.streaming = isStreaming ? 'true' : 'false';
     if (!isStreaming) {
@@ -87,7 +90,7 @@ function updateInputUi(enabled, stats = null) {
 
 const inputController = new RemoteInputController({
   getSessionToken: () => sessionToken,
-  isSessionConnected: () => stateMachine.state === SessionStates.Connected,
+  isSessionConnected: () => stateMachine.state === SessionStates.Connected || stateMachine.state === SessionStates.Recovering,
   signaling,
   onAckStats: (stats) => updateInputUi(inputController.isEnabled, stats),
   onModeChange: (enabled) => updateInputUi(enabled)

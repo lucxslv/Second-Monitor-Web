@@ -66,7 +66,7 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
         ArgumentNullException.ThrowIfNull(command);
         long startStamp = Stopwatch.GetTimestamp();
 
-        if (_sessionManager.CurrentState != SessionState.Connected ||
+        if ((_sessionManager.CurrentState != SessionState.Connected && _sessionManager.CurrentState != SessionState.Recovering) ||
             !_sessionManager.ValidateToken(command.SessionToken, nowUtc))
         {
             return Complete(false, "UNAUTHORIZED", startStamp, command.ClientTimestampMs);

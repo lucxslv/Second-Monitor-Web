@@ -115,6 +115,79 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool CloseDesktop(IntPtr hDesktop);
 
+    private const int SRCCOPY = 0x00CC0020;
+    private const int COLORONCOLOR = 3;
+    private const int HALFTONE = 4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ICONINFO
+    {
+        public bool fIcon;
+        public int xHotspot;
+        public int yHotspot;
+        public IntPtr hbmMask;
+        public IntPtr hbmColor;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool SetBrushOrgEx(IntPtr hdc, int x, int y, IntPtr lppt);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFOHEADER
+    {
+        public int biSize;
+        public int biWidth;
+        public int biHeight;
+        public short biPlanes;
+        public short biBitCount;
+        public int biCompression;
+        public int biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public int biClrUsed;
+        public int biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFO
+    {
+        public BITMAPINFOHEADER bmiHeader;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr hObject);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool BitBlt(IntPtr hdcDest, int nXDest, int nYDest, int nWidth, int nHeight, IntPtr hdcSrc, int nXSrc, int nYSrc, int dwRop);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool StretchBlt(IntPtr hdcDest, int nXOriginDest, int nYOriginDest, int nWidthDest, int nHeightDest,
+        IntPtr hdcSrc, int nXOriginSrc, int nYOriginSrc, int nWidthSrc, int nHeightSrc, int dwRop);
+
+    [DllImport("gdi32.dll")]
+    private static extern int SetStretchBltMode(IntPtr hdc, int iStretchMode);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateDIBSection(IntPtr hdc, [In] ref BITMAPINFO pbmi, uint iUsage, out IntPtr ppvBits, IntPtr hSection, uint dwOffset);
+
     private readonly struct CaptureRequest
     {
         public readonly TaskCompletionSource<RawFrame?> Completion;
@@ -273,11 +346,12 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
         ManualResetEventSlim readyEvent,
         ref Exception? startupEx)
     {
-        Bitmap? sourceBitmap = null;
-        Bitmap? scaledBitmap = null;
-        Graphics? gSource = null;
-        Graphics? gScaled = null;
         IntPtr hInputDesk = IntPtr.Zero;
+        IntPtr hdcScreen = IntPtr.Zero;
+        IntPtr hdcMem = IntPtr.Zero;
+        IntPtr hBitmap = IntPtr.Zero;
+        IntPtr hOldBitmap = IntPtr.Zero;
+        IntPtr pBits = IntPtr.Zero;
 
         try
         {
@@ -299,18 +373,36 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
                 // Fallback silencioso para o desktop padrão da sessão
             }
 
-            sourceBitmap = new Bitmap(display.Width, display.Height, PixelFormat.Format24bppRgb);
-            gSource = Graphics.FromImage(sourceBitmap);
-            gSource.CompositingQuality = CompositingQuality.HighSpeed;
-            gSource.InterpolationMode = InterpolationMode.Low;
+            hdcScreen = GetDC(IntPtr.Zero);
+            if (hdcScreen == IntPtr.Zero)
+            {
+                throw new InvalidOperationException("Não foi possível obter o HDC do desktop do Windows.");
+            }
 
+            hdcMem = CreateCompatibleDC(hdcScreen);
+            if (hdcMem == IntPtr.Zero)
+            {
+                throw new InvalidOperationException("Não foi possível criar Device Context compatível na memória.");
+            }
+
+            var bmi = new BITMAPINFO();
+            bmi.bmiHeader.biSize = Marshal.SizeOf<BITMAPINFOHEADER>();
+            bmi.bmiHeader.biWidth = targetWidth;
+            bmi.bmiHeader.biHeight = -targetHeight; // Top-down DIB (BGR24)
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 24;
+
+            hBitmap = CreateDIBSection(hdcMem, ref bmi, 0, out pBits, IntPtr.Zero, 0);
+            if (hBitmap == IntPtr.Zero || pBits == IntPtr.Zero)
+            {
+                throw new InvalidOperationException("Falha ao criar DIBSection acelerada na memória GDI.");
+            }
+
+            hOldBitmap = SelectObject(hdcMem, hBitmap);
             if (targetWidth != display.Width || targetHeight != display.Height)
             {
-                scaledBitmap = new Bitmap(targetWidth, targetHeight, PixelFormat.Format24bppRgb);
-                gScaled = Graphics.FromImage(scaledBitmap);
-                gScaled.CompositingMode = CompositingMode.SourceCopy;
-                gScaled.InterpolationMode = InterpolationMode.Bilinear;
-                gScaled.PixelOffsetMode = PixelOffsetMode.HighSpeed;
+                SetStretchBltMode(hdcMem, HALFTONE);
+                SetBrushOrgEx(hdcMem, 0, 0, IntPtr.Zero);
             }
 
             readyEvent.Set();
@@ -326,6 +418,9 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
         {
             bool hasSeenWindowOrContent = false;
             int emptyFrameCheckCount = 0;
+            int dibStride = ((targetWidth * 24 + 31) / 32) * 4;
+            int packedStride = targetWidth * 3;
+            int totalBytes = packedStride * targetHeight;
 
             while (!workerCt.IsCancellationRequested)
             {
@@ -357,86 +452,77 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
 
                 try
                 {
-                    // Captura tela inteira compositada pelo DWM para o monitor selecionado
-                    gSource.CopyFromScreen(
-                        display.BoundsX,
-                        display.BoundsY,
-                        0,
-                        0,
-                        new Size(display.Width, display.Height),
-                        CopyPixelOperation.SourceCopy);
+                    long t0 = Stopwatch.GetTimestamp();
+                    // 1. BitBlt ultra-rápido direto da memória do desktop para a DIBSection (sub-milissegundo)
+                    if (targetWidth == display.Width && targetHeight == display.Height)
+                    {
+                        BitBlt(hdcMem, 0, 0, targetWidth, targetHeight, hdcScreen, display.BoundsX, display.BoundsY, SRCCOPY);
+                    }
+                    else
+                    {
+                        StretchBlt(hdcMem, 0, 0, targetWidth, targetHeight, hdcScreen, display.BoundsX, display.BoundsY, display.Width, display.Height, SRCCOPY);
+                    }
+                    long t1 = Stopwatch.GetTimestamp();
 
-                    // Se for monitor virtual estendido e nenhuma janela estiver aberta nele (tela preta do Windows),
-                    // desenha o fundo instrucional informativo apenas nos primeiros frames de inicialização.
+                    // 2. Se for monitor virtual estendido e nenhuma janela aberta (tela preta do Windows),
+                    // desenha o fundo instrucional informativo nos primeiros frames
                     if (!display.IsPrimary && !hasSeenWindowOrContent && emptyFrameCheckCount < 10)
                     {
                         emptyFrameCheckCount++;
-                        if (IsDisplayFrameEmpty(sourceBitmap, display.Width, display.Height))
+                        if (IsDibFrameEmpty(pBits, targetWidth, targetHeight, dibStride))
                         {
-                            DrawVirtualDisplayPlaceholder(gSource, display.Width, display.Height);
+                            DrawVirtualDisplayPlaceholderOnHdc(hdcMem, targetWidth, targetHeight);
                         }
                         else
                         {
                             hasSeenWindowOrContent = true;
                         }
                     }
+                    long t2 = Stopwatch.GetTimestamp();
 
-                    DrawCursorOnGraphics(gSource, display);
+                    // 3. Desenha o cursor do mouse diretamente no HDC da DIBSection
+                    DrawCursorOnHdc(hdcMem, display, targetWidth, targetHeight);
+                    long t3 = Stopwatch.GetTimestamp();
 
-                    Bitmap targetBmp;
-                    if (scaledBitmap is not null && gScaled is not null)
+                    // 4. Copia os bytes da DIBSection (já em formato BGR24) para o buffer de saída.
+                    // Alinhamento DWORD de DIBSection requer cópia linha por linha quando a largura não é múltipla de 4 bytes (ex: 1366x768).
+                    byte[] buffer = ArrayPool<byte>.Shared.Rent(totalBytes);
+                    if (dibStride == packedStride)
                     {
-                        gScaled.DrawImage(sourceBitmap, 0, 0, targetWidth, targetHeight);
-                        targetBmp = scaledBitmap;
+                        Marshal.Copy(pBits, buffer, 0, totalBytes);
                     }
                     else
                     {
-                        targetBmp = sourceBitmap;
-                    }
-
-                    var rect = new Rectangle(0, 0, targetWidth, targetHeight);
-                    BitmapData bmpData = targetBmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
-                    try
-                    {
-                        int rowBytes = targetWidth * 3;
-                        int totalBytes = rowBytes * targetHeight;
-                        byte[] buffer = ArrayPool<byte>.Shared.Rent(totalBytes);
-
-                        if (bmpData.Stride == rowBytes)
+                        unsafe
                         {
-                            Marshal.Copy(bmpData.Scan0, buffer, 0, totalBytes);
-                        }
-                        else
-                        {
-                            for (int y = 0; y < targetHeight; y++)
+                            byte* pSrc = (byte*)pBits;
+                            fixed (byte* pDst = buffer)
                             {
-                                IntPtr srcRow = IntPtr.Add(bmpData.Scan0, y * bmpData.Stride);
-                                Marshal.Copy(srcRow, buffer, y * rowBytes, rowBytes);
+                                for (int y = 0; y < targetHeight; y++)
+                                {
+                                    Buffer.MemoryCopy(pSrc + (y * dibStride), pDst + (y * packedStride), packedStride, packedStride);
+                                }
                             }
                         }
-
-                        double durationMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
-                        var frame = new RawFrame(
-                            buffer,
-                            totalBytes,
-                            targetWidth,
-                            targetHeight,
-                            rowBytes,
-                            durationMs,
-                            Stopwatch.GetTimestamp());
-
-                        request.Completion.TrySetResult(frame);
                     }
-                    finally
-                    {
-                        targetBmp.UnlockBits(bmpData);
-                    }
+                    long t4 = Stopwatch.GetTimestamp();
+
+                    double durationMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+
+                    var frame = new RawFrame(
+                        buffer,
+                        totalBytes,
+                        targetWidth,
+                        targetHeight,
+                        packedStride,
+                        durationMs,
+                        Stopwatch.GetTimestamp());
+
+                    request.Completion.TrySetResult(frame);
                 }
                 catch (Exception ex)
                 {
                     Console.Error.WriteLine($"[GdiScreenCapture-ERROR] Frame capture exception: {ex}");
-                    int rowBytes = targetWidth * 3;
-                    int totalBytes = rowBytes * targetHeight;
                     byte[] fallbackBuffer = ArrayPool<byte>.Shared.Rent(totalBytes);
                     Array.Clear(fallbackBuffer, 0, totalBytes);
                     double durationMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
@@ -446,7 +532,7 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
                         totalBytes,
                         targetWidth,
                         targetHeight,
-                        rowBytes,
+                        packedStride,
                         durationMs,
                         Stopwatch.GetTimestamp());
 
@@ -456,10 +542,24 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
         }
         finally
         {
-            gScaled?.Dispose();
-            scaledBitmap?.Dispose();
-            gSource?.Dispose();
-            sourceBitmap?.Dispose();
+            if (hdcMem != IntPtr.Zero)
+            {
+                if (hOldBitmap != IntPtr.Zero)
+                {
+                    SelectObject(hdcMem, hOldBitmap);
+                }
+                DeleteDC(hdcMem);
+            }
+
+            if (hBitmap != IntPtr.Zero)
+            {
+                DeleteObject(hBitmap);
+            }
+
+            if (hdcScreen != IntPtr.Zero)
+            {
+                ReleaseDC(IntPtr.Zero, hdcScreen);
+            }
 
             if (hInputDesk != IntPtr.Zero)
             {
@@ -474,41 +574,35 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
         }
     }
 
-    private static bool IsDisplayFrameEmpty(Bitmap bitmap, int width, int height)
+    private static unsafe bool IsDibFrameEmpty(IntPtr pBits, int width, int height, int stride)
     {
-        var rect = new Rectangle(0, 0, width, height);
-        BitmapData data = bitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
-        try
-        {
-            unsafe
-            {
-                byte* scan0 = (byte*)data.Scan0;
-                int stride = data.Stride;
-                int stepX = Math.Max(1, width / 7);
-                int stepY = Math.Max(1, height / 7);
+        if (pBits == IntPtr.Zero || width <= 0 || height <= 0) return true;
+        byte* scan0 = (byte*)pBits;
+        int stepX = Math.Max(1, width / 7);
+        int stepY = Math.Max(1, height / 7);
 
-                for (int y = stepY; y < height; y += stepY)
+        for (int y = stepY; y < height; y += stepY)
+        {
+            byte* row = scan0 + (y * stride);
+            for (int x = stepX; x < width; x += stepX)
+            {
+                int offset = x * 3;
+                byte b = row[offset];
+                byte g = row[offset + 1];
+                byte r = row[offset + 2];
+                if (r > 2 || g > 2 || b > 2)
                 {
-                    byte* row = scan0 + (y * stride);
-                    for (int x = stepX; x < width; x += stepX)
-                    {
-                        int offset = x * 3;
-                        byte b = row[offset];
-                        byte g = row[offset + 1];
-                        byte r = row[offset + 2];
-                        if (r > 2 || g > 2 || b > 2)
-                        {
-                            return false;
-                        }
-                    }
+                    return false;
                 }
             }
-            return true;
         }
-        finally
-        {
-            bitmap.UnlockBits(data);
-        }
+        return true;
+    }
+
+    private static void DrawVirtualDisplayPlaceholderOnHdc(IntPtr hdcMem, int width, int height)
+    {
+        using var g = Graphics.FromHdc(hdcMem);
+        DrawVirtualDisplayPlaceholder(g, width, height);
     }
 
     private static void DrawVirtualDisplayPlaceholder(Graphics g, int width, int height)
@@ -572,7 +666,7 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
         g.DrawString($"Resolução Nativa: {width} × {height}  |  60 FPS  |  Transmissão WebRTC Ativa", detailFont, detailBrush, new RectangleF(cardX, cardY + 235, cardW, 30), centerFormat);
     }
 
-    private static void DrawCursorOnGraphics(Graphics g, DisplayInfo display)
+    private static void DrawCursorOnHdc(IntPtr hdc, DisplayInfo display, int targetWidth, int targetHeight)
     {
         var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
         if (!GetCursorInfo(ref ci) || (ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero)
@@ -587,15 +681,30 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
             return;
         }
 
-        IntPtr hdc = g.GetHdc();
-        try
+        if (targetWidth != display.Width || targetHeight != display.Height)
         {
-            DrawIconEx(hdc, relX, relY, ci.hCursor, 0, 0, 0, IntPtr.Zero, DI_NORMAL);
+            relX = (int)((double)relX * targetWidth / display.Width);
+            relY = (int)((double)relY * targetHeight / display.Height);
         }
-        finally
+
+        if (GetIconInfo(ci.hCursor, out var ii))
         {
-            g.ReleaseHdc(hdc);
+            int hotX = ii.xHotspot;
+            int hotY = ii.yHotspot;
+            if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
+            if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+
+            if (targetWidth != display.Width || targetHeight != display.Height)
+            {
+                hotX = (int)((double)hotX * targetWidth / display.Width);
+                hotY = (int)((double)hotY * targetHeight / display.Height);
+            }
+
+            relX -= hotX;
+            relY -= hotY;
         }
+
+        DrawIconEx(hdc, relX, relY, ci.hCursor, 0, 0, 0, IntPtr.Zero, DI_NORMAL);
     }
 
     public ValueTask StopAsync()

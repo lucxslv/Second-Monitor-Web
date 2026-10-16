@@ -311,6 +311,20 @@ public class SignalingProtocolValidationTests
         Assert.Equal(SecondMonitor.Agent.VirtualDisplay.VirtualDisplayPlacement.Left, fakeVddController.LastRequest.Placement);
         Assert.Equal(2, streamFactory.LastInitializedDisplayIndex);
         Assert.Equal(2, sessionManager.ActiveSession?.DisplayIndex);
+
+        // Test Above placement
+        await handler.ProcessMessageAsync(
+            "192.168.1.20",
+            $$"""{"type":"start_session","sessionToken":"{{authRes.SessionToken}}","displayIndex":0,"useVirtualDisplay":true,"virtualDisplayPlacement":"Above","width":1920,"height":1080,"fps":60}""",
+            CancellationToken.None);
+        Assert.Equal(SecondMonitor.Agent.VirtualDisplay.VirtualDisplayPlacement.Above, fakeVddController.LastRequest.Placement);
+
+        // Test Below placement
+        await handler.ProcessMessageAsync(
+            "192.168.1.20",
+            $$"""{"type":"start_session","sessionToken":"{{authRes.SessionToken}}","displayIndex":0,"useVirtualDisplay":true,"virtualDisplayPlacement":"Below","width":1920,"height":1080,"fps":60}""",
+            CancellationToken.None);
+        Assert.Equal(SecondMonitor.Agent.VirtualDisplay.VirtualDisplayPlacement.Below, fakeVddController.LastRequest.Placement);
     }
 
     [Fact]

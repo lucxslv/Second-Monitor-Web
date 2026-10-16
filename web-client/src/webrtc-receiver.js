@@ -15,15 +15,26 @@ export function normalizeIceCandidate(candidateDto) {
 }
 
 export function applyZeroPlayoutDelay(receiver) {
-  if (receiver && 'playoutDelayHint' in receiver) {
-    try {
-      receiver.playoutDelayHint = 0;
-      return true;
-    } catch {
-      return false;
+  let applied = false;
+  if (receiver) {
+    if ('playoutDelayHint' in receiver) {
+      try {
+        receiver.playoutDelayHint = 0;
+        applied = true;
+      } catch {
+        // Ignore
+      }
+    }
+    if ('jitterBufferTarget' in receiver) {
+      try {
+        receiver.jitterBufferTarget = 0;
+        applied = true;
+      } catch {
+        // Ignore
+      }
     }
   }
-  return false;
+  return applied;
 }
 
 export class WebRtcReceiver {

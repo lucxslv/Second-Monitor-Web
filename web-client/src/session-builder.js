@@ -14,12 +14,15 @@ export function buildStartSessionPayload({
   const parsedFps = Number(fps) || 30;
   const isVirtual = String(selectedDisplay).toLowerCase() === 'virtual';
 
+  const validPlacements = ['Left', 'Right', 'Above', 'Below'];
+  const resolvedPlacement = validPlacements.includes(placement) ? placement : 'Right';
+
   if (isVirtual) {
     return {
       type: 'start_session',
       sessionToken,
       useVirtualDisplay: true,
-      virtualDisplayPlacement: placement === 'Left' ? 'Left' : 'Right',
+      virtualDisplayPlacement: resolvedPlacement,
       displayIndex: Number(fallbackDisplayIndex) || 0,
       width: width || 1280,
       height: height || 720,

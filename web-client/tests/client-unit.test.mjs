@@ -211,6 +211,20 @@ test('buildStartSessionPayload formats virtual display requests with placement, 
   assert.equal(vddPayload.fps, 60);
   assert.equal(vddPayload.displayIndex, 0);
 
+  const abovePayload = buildStartSessionPayload({
+    sessionToken: 'token-abc',
+    selectedDisplay: 'virtual',
+    placement: 'Above'
+  });
+  assert.equal(abovePayload.virtualDisplayPlacement, 'Above');
+
+  const belowPayload = buildStartSessionPayload({
+    sessionToken: 'token-abc',
+    selectedDisplay: 'virtual',
+    placement: 'Below'
+  });
+  assert.equal(belowPayload.virtualDisplayPlacement, 'Below');
+
   // Physical monitor request
   const physPayload = buildStartSessionPayload({
     sessionToken: 'token-abc',

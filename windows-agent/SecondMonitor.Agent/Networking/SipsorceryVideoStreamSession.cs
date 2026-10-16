@@ -102,6 +102,10 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         _videoEncoderEndPoint = new VideoEncoderEndPoint();
         _videoEncoderEndPoint.RestrictFormats(fmt => fmt.Codec == VideoCodecsEnum.VP8);
 
+        _currentTargetFps = Math.Clamp(fps, 10, 60);
+        _currentTargetBitrateKbps = fps >= 60 ? 14000 : (width >= 1920 ? 10000 : 7500);
+        UpdateEncoderBitrate(_currentTargetBitrateKbps);
+
         var videoTrack = new MediaStreamTrack(
             _videoEncoderEndPoint.GetVideoSourceFormats(),
             MediaStreamStatusEnum.SendOnly);
@@ -188,6 +192,11 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                 return;
             }
 
+            if (string.IsNullOrEmpty(command.SessionToken) && _sessionManager.ActiveSession is not null)
+            {
+                command = command with { SessionToken = _sessionManager.ActiveSession.SessionToken };
+            }
+
             var result = _inputCommandChannel.ProcessCommand(command, DateTimeOffset.UtcNow);
             if (command.ClientTimestampMs.HasValue || !result.Accepted)
             {
@@ -252,7 +261,104 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
     {
         _currentTargetBitrateKbps = Math.Clamp(bitrateKbps, 500, 25000);
         _currentTargetFps = Math.Clamp(fps, 10, 60);
+        UpdateEncoderBitrate(_currentTargetBitrateKbps);
         return Task.CompletedTask;
+    }
+
+    private void UpdateEncoderBitrate(int bitrateKbps)
+    {
+        if (_videoEncoderEndPoint is null) return;
+        try
+        {
+            var vpxField = typeof(VideoEncoderEndPoint).GetField("_videoEncoder", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            if (vpxField?.GetValue(_videoEncoderEndPoint) is VpxVideoEncoder vpx)
+            {
+                uint kbps = (uint)Math.Clamp(bitrateKbps > 0 ? bitrateKbps : 14000, 1000, 30000);
+                vpx.TargetKbps = kbps;
+
+                var vp8Field = vpx.GetType().GetField("_vp8Encoder", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                if (vp8Field?.GetValue(vpx) is { } vp8)
+                {
+                    var ctxField = vp8.GetType().GetField("_vpxEncodeCtx", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                    if (ctxField?.GetValue(vp8) is vpxmd.VpxCodecCtx ctx && ctx.__Instance != IntPtr.Zero)
+                    {
+                        var cfg = ctx.config.Enc;
+                        cfg.RcTargetBitrate = kbps;
+                        cfg.GThreads = (uint)Math.Clamp(Environment.ProcessorCount, 2, 8);
+                        cfg.RcMinQuantizer = 2;
+                        cfg.RcMaxQuantizer = 36;
+                        _ = vpxmd.vpx_encoder.VpxCodecEncConfigSet(ctx, cfg);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Silently ignore if reflection is unavailable
+        }
+    }
+
+    public static unsafe void FastBgrToI420(
+        byte[] bgr,
+        byte[] i420,
+        int srcWidth,
+        int srcHeight,
+        int targetWidth,
+        int targetHeight)
+    {
+        int ySize = targetWidth * targetHeight;
+        int uvStride = targetWidth >> 1;
+        int uOffset = ySize;
+        int vOffset = ySize + (ySize >> 2);
+
+        fixed (byte* pBgrBase = bgr)
+        fixed (byte* pI420Base = i420)
+        {
+            byte* pY = pI420Base;
+            byte* pU = pI420Base + uOffset;
+            byte* pV = pI420Base + vOffset;
+
+            int bgrStride = srcWidth * 3;
+            int copyWidth = Math.Min(srcWidth, targetWidth);
+            int copyHeight = Math.Min(srcHeight, targetHeight);
+
+            for (int y = 0; y < copyHeight; y += 2)
+            {
+                byte* row0 = pBgrBase + (y * bgrStride);
+                byte* row1 = row0 + bgrStride;
+
+                byte* yRow0 = pY + (y * targetWidth);
+                byte* yRow1 = yRow0 + targetWidth;
+
+                byte* uRow = pU + ((y >> 1) * uvStride);
+                byte* vRow = pV + ((y >> 1) * uvStride);
+
+                for (int x = 0; x < copyWidth; x += 2)
+                {
+                    int b00 = row0[0]; int g00 = row0[1]; int r00 = row0[2];
+                    int b01 = row0[3]; int g01 = row0[4]; int r01 = row0[5];
+                    int b10 = row1[0]; int g10 = row1[1]; int r10 = row1[2];
+                    int b11 = row1[3]; int g11 = row1[4]; int r11 = row1[5];
+
+                    // Fixed-point BT.601 conversion:
+                    yRow0[x]     = (byte)(((66 * r00 + 129 * g00 +  25 * b00 + 128) >> 8) + 16);
+                    yRow0[x + 1] = (byte)(((66 * r01 + 129 * g01 +  25 * b01 + 128) >> 8) + 16);
+                    yRow1[x]     = (byte)(((66 * r10 + 129 * g10 +  25 * b10 + 128) >> 8) + 16);
+                    yRow1[x + 1] = (byte)(((66 * r11 + 129 * g11 +  25 * b11 + 128) >> 8) + 16);
+
+                    int rAvg = (r00 + r01 + r10 + r11) >> 2;
+                    int gAvg = (g00 + g01 + g10 + g11) >> 2;
+                    int bAvg = (b00 + b01 + b10 + b11) >> 2;
+
+                    int uvX = x >> 1;
+                    uRow[uvX] = (byte)(((-38 * rAvg - 74 * gAvg + 112 * bAvg + 128) >> 8) + 128);
+                    vRow[uvX] = (byte)(((112 * rAvg -  94 * gAvg -  18 * bAvg + 128) >> 8) + 128);
+
+                    row0 += 6;
+                    row1 += 6;
+                }
+            }
+        }
     }
 
     public static int CalculatePacedDelay(double targetFrameDurationMs, double elapsedWorkMs)
@@ -284,6 +390,13 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
             }
         }
 
+        // Align dimensions to multiple of 16 for libvpx macroblocks and even chroma
+        int encodeWidth = Math.Max(320, (width / 16) * 16);
+        int encodeHeight = Math.Max(240, (height / 2) * 2);
+        int i420Size = encodeWidth * encodeHeight * 3 / 2;
+        byte[] i420Buffer = new byte[i420Size];
+        bool encoderTuned = false;
+
         try
         {
             while (!ct.IsCancellationRequested)
@@ -309,20 +422,28 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                     continue;
                 }
 
+                FastBgrToI420(frame.Buffer, i420Buffer, frame.Width, frame.Height, encodeWidth, encodeHeight);
+
                 long encodeStart = Stopwatch.GetTimestamp();
                 _videoEncoderEndPoint.ExternalVideoSourceRawSample(
                     frameDurationMs,
-                    frame.Width,
-                    frame.Height,
-                    frame.Buffer,
-                    VideoPixelFormatsEnum.Bgr);
+                    encodeWidth,
+                    encodeHeight,
+                    i420Buffer,
+                    VideoPixelFormatsEnum.I420);
                 double encodeDurationMs = Stopwatch.GetElapsedTime(encodeStart).TotalMilliseconds;
+
+                if (!encoderTuned)
+                {
+                    UpdateEncoderBitrate(_currentTargetBitrateKbps);
+                    encoderTuned = true;
+                }
 
                 _metricsCollector.RecordServerFrame(
                     frame.CaptureDurationMs,
                     encodeDurationMs,
-                    width,
-                    height);
+                    encodeWidth,
+                    encodeHeight);
 
                 double totalWorkElapsedMs = Stopwatch.GetElapsedTime(loopStartTimestamp).TotalMilliseconds;
                 int delayMs = CalculatePacedDelay(targetFrameDurationMs, totalWorkElapsedMs);

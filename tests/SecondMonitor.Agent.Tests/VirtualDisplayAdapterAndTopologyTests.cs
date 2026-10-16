@@ -85,6 +85,18 @@ public sealed class VirtualDisplayAdapterAndTopologyTests
             primary, 1280, 720, VirtualDisplayPlacement.Left);
         Assert.Equal(-1280, leftX);
         Assert.Equal(0, leftY);
+
+        // Above placement -> BoundsX = 0, BoundsY = -720
+        var (aboveX, aboveY) = Win32DisplayTopologyConfigurator.CalculateExtendedBounds(
+            primary, 1280, 720, VirtualDisplayPlacement.Above);
+        Assert.Equal(0, aboveX);
+        Assert.Equal(-720, aboveY);
+
+        // Below placement -> BoundsX = 0, BoundsY = 1080
+        var (belowX, belowY) = Win32DisplayTopologyConfigurator.CalculateExtendedBounds(
+            primary, 1280, 720, VirtualDisplayPlacement.Below);
+        Assert.Equal(0, belowX);
+        Assert.Equal(1080, belowY);
     }
 
     [Fact]

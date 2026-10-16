@@ -5,11 +5,11 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
     private static readonly IReadOnlyDictionary<QualityProfileLevel, QualityProfile> Profiles =
         new Dictionary<QualityProfileLevel, QualityProfile>
         {
-            [QualityProfileLevel.Constrained] = new(QualityProfileLevel.Constrained, "Constrained", 1000, 20, 960, 540),
-            [QualityProfileLevel.Low] = new(QualityProfileLevel.Low, "Low", 2000, 25, 1280, 720),
-            [QualityProfileLevel.Balanced] = new(QualityProfileLevel.Balanced, "Balanced", 3500, 30, 1280, 720),
-            [QualityProfileLevel.High] = new(QualityProfileLevel.High, "High", 6000, 30, 1920, 1080),
-            [QualityProfileLevel.Ultra] = new(QualityProfileLevel.Ultra, "Ultra", 12000, 60, 1920, 1080),
+            [QualityProfileLevel.Constrained] = new(QualityProfileLevel.Constrained, "Constrained", 3500, 25, 960, 540),
+            [QualityProfileLevel.Low] = new(QualityProfileLevel.Low, "Low", 5000, 30, 1280, 720),
+            [QualityProfileLevel.Balanced] = new(QualityProfileLevel.Balanced, "Balanced", 7500, 30, 1280, 720),
+            [QualityProfileLevel.High] = new(QualityProfileLevel.High, "High", 10000, 60, 1920, 1080),
+            [QualityProfileLevel.Ultra] = new(QualityProfileLevel.Ultra, "Ultra", 14000, 60, 1920, 1080),
         };
 
     private readonly object _syncLock = new();
@@ -66,11 +66,11 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
 
             // Degradação Imediata (Multiplicative Step Down)
             // Jitter em Wi-Fi doméstico varia entre 30-100ms naturalmente devido a rajadas de quadros VP8;
-            // só degradar por jitter se for severo (> 140ms com RTT elevado) ou perda de pacotes real.
-            bool isDegraded = lossRatio > 0.03 ||
-                              sample.RttMs > 180.0 ||
-                              (sample.JitterMs > 140.0 && sample.RttMs > 60.0) ||
-                              sample.JitterMs > 220.0;
+            // só degradar por jitter se for severo (> 150ms com RTT elevado) ou perda de pacotes real (> 4%).
+            bool isDegraded = lossRatio > 0.04 ||
+                              sample.RttMs > 200.0 ||
+                              (sample.JitterMs > 150.0 && sample.RttMs > 80.0) ||
+                              sample.JitterMs > 250.0;
 
             if (isDegraded)
             {
@@ -100,7 +100,7 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
             }
 
             // Promoção Progressiva (Additive Step Up com Histerese de 3 janelas limpas)
-            if (lossRatio == 0.0 && sample.RttMs < 60.0 && sample.JitterMs < 30.0)
+            if (lossRatio == 0.0 && sample.RttMs < 80.0 && sample.JitterMs < 80.0)
             {
                 _consecutiveCleanWindows++;
 

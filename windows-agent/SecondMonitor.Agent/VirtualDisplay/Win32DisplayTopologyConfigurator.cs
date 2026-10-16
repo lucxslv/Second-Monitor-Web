@@ -31,11 +31,13 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
     {
         ArgumentNullException.ThrowIfNull(primaryDisplay);
         int safeWidth = Math.Max(640, virtualWidth);
-        _ = Math.Max(480, virtualHeight);
+        int safeHeight = Math.Max(480, virtualHeight);
 
         return placement switch
         {
             VirtualDisplayPlacement.Left => (primaryDisplay.BoundsX - safeWidth, primaryDisplay.BoundsY),
+            VirtualDisplayPlacement.Above => (primaryDisplay.BoundsX, primaryDisplay.BoundsY - safeHeight),
+            VirtualDisplayPlacement.Below => (primaryDisplay.BoundsX, primaryDisplay.BoundsY + primaryDisplay.Height),
             _ => (primaryDisplay.BoundsX + primaryDisplay.Width, primaryDisplay.BoundsY),
         };
     }
@@ -337,6 +339,51 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
                         nint.Zero,
                         CdsUpdateRegistry | CdsNoReset,
                         nint.Zero);
+
+                    // Se falhar (ex: driver só aceita 60 Hz e foi solicitado 30 FPS):
+                    if (staged != DispChangeSuccessful)
+                    {
+                        // 1ª tentativa: remove DmDisplayFrequency para que o driver use seu default nativo
+                        devMode.DmFields = DmPosition | DmPelsWidth | DmPelsHeight | DmBitsPerPel;
+                        staged = ChangeDisplaySettingsExW(
+                            win32DeviceName,
+                            ref devMode,
+                            nint.Zero,
+                            CdsUpdateRegistry | CdsNoReset,
+                            nint.Zero);
+                    }
+
+                    if (staged != DispChangeSuccessful)
+                    {
+                        // 2ª tentativa: se a resolução personalizada não for aceita pelo EDID do driver,
+                        // obtém a resolução nativa do driver (ex: 1920x1080) e aplica a posição desejada
+                        if (EnumDisplaySettingsExW(win32DeviceName, 0, ref devMode, 0))
+                        {
+                            devMode.DmPositionX = positionX;
+                            devMode.DmPositionY = positionY;
+                            devMode.DmFields = DmPosition | DmPelsWidth | DmPelsHeight | DmBitsPerPel;
+                            staged = ChangeDisplaySettingsExW(
+                                win32DeviceName,
+                                ref devMode,
+                                nint.Zero,
+                                CdsUpdateRegistry | CdsNoReset,
+                                nint.Zero);
+                        }
+                    }
+
+                    if (staged != DispChangeSuccessful)
+                    {
+                        // 3ª tentativa: aplica somente DmPosition
+                        devMode.DmPositionX = positionX;
+                        devMode.DmPositionY = positionY;
+                        devMode.DmFields = DmPosition;
+                        staged = ChangeDisplaySettingsExW(
+                            win32DeviceName,
+                            ref devMode,
+                            nint.Zero,
+                            CdsUpdateRegistry | CdsNoReset,
+                            nint.Zero);
+                    }
 
                     if (staged == DispChangeSuccessful)
                     {

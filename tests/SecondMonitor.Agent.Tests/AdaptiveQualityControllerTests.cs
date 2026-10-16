@@ -11,7 +11,7 @@ public sealed class AdaptiveQualityControllerTests
         var controller = new AdaptiveQualityController();
 
         Assert.Equal(QualityProfileLevel.Balanced, controller.CurrentProfile.Level);
-        Assert.Equal(3500, controller.CurrentProfile.TargetBitrateKbps);
+        Assert.Equal(7500, controller.CurrentProfile.TargetBitrateKbps);
         Assert.Equal(30, controller.CurrentProfile.TargetFps);
     }
 
@@ -34,7 +34,7 @@ public sealed class AdaptiveQualityControllerTests
 
         Assert.True(result.ProfileChanged);
         Assert.Equal(QualityProfileLevel.Low, result.CurrentProfile.Level);
-        Assert.Equal(2000, result.CurrentProfile.TargetBitrateKbps);
+        Assert.Equal(5000, result.CurrentProfile.TargetBitrateKbps);
         Assert.Equal(QualityProfileLevel.Low, controller.CurrentProfile.Level);
         Assert.NotNull(lastResult);
     }
@@ -108,7 +108,7 @@ public sealed class AdaptiveQualityControllerTests
             FramesDecoded: 400, FramesDropped: 0, RenderedFps: 30, AvgDecodeTimeMs: 2));
         Assert.True(r3.ProfileChanged);
         Assert.Equal(QualityProfileLevel.High, r3.CurrentProfile.Level);
-        Assert.Equal(6000, r3.CurrentProfile.TargetBitrateKbps);
+        Assert.Equal(10000, r3.CurrentProfile.TargetBitrateKbps);
         Assert.Equal(QualityProfileLevel.High, controller.CurrentProfile.Level);
     }
 
@@ -127,9 +127,9 @@ public sealed class AdaptiveQualityControllerTests
             RttMs: 30, JitterMs: 5, PacketsLost: 0, PacketsReceived: 200,
             FramesDecoded: 200, FramesDropped: 0, RenderedFps: 30, AvgDecodeTimeMs: 2));
 
-        // Janela 2 com RTT moderado (75 ms > 60 ms de tolerância de subida) -> zera acumulador sem rebaixar
+        // Janela 2 com RTT moderado (110 ms > 80 ms de tolerância de subida) -> zera acumulador sem rebaixar
         var r2 = controller.ProcessMetricsSample(new ClientMetricsSample(
-            RttMs: 75, JitterMs: 10, PacketsLost: 0, PacketsReceived: 300,
+            RttMs: 110, JitterMs: 10, PacketsLost: 0, PacketsReceived: 300,
             FramesDecoded: 300, FramesDropped: 0, RenderedFps: 30, AvgDecodeTimeMs: 2));
         Assert.False(r2.ProfileChanged);
 
