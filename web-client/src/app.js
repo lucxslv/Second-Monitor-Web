@@ -119,13 +119,18 @@ stateMachine.onChange((newState, _prev, reason) => {
     showError(`${newState}: ${reason}`);
   }
   if (els.offlineBanner) {
-    els.offlineBanner.hidden = newState !== SessionStates.Recovering;
+    const isOffline = newState === SessionStates.Recovering;
+    els.offlineBanner.hidden = !isOffline;
+    els.offlineBanner.style.display = isOffline ? 'block' : 'none';
   }
 });
 
 function showError(msg) {
-  els.errorBanner.textContent = msg;
-  els.errorBanner.hidden = !msg;
+  if (els.errorBanner) {
+    els.errorBanner.textContent = msg;
+    els.errorBanner.hidden = !msg;
+    els.errorBanner.style.display = msg ? 'block' : 'none';
+  }
 }
 
 signaling.on('auth_response', (msg) => {
@@ -136,7 +141,10 @@ signaling.on('auth_response', (msg) => {
         els.pinInput.value = '';
         els.pinInput.placeholder = 'PIN (6 dígitos)';
       }
-      if (els.pairingBar) els.pairingBar.hidden = false;
+      if (els.pairingBar) {
+        els.pairingBar.hidden = false;
+        els.pairingBar.style.display = 'flex';
+      }
     }
     stateMachine.transitionTo(SessionStates.Disconnected, msg.message);
     showError(`${msg.errorCode || 'AUTH_ERROR'}: ${msg.message} (aguarde ${msg.retryAfterSeconds || 0}s)`);
@@ -152,8 +160,14 @@ signaling.on('auth_response', (msg) => {
     savePairedToken(msg.pairedToken);
   }
 
-  if (els.pairingBar) els.pairingBar.hidden = true;
-  if (els.offlineBanner) els.offlineBanner.hidden = true;
+  if (els.pairingBar) {
+    els.pairingBar.hidden = true;
+    els.pairingBar.style.display = 'none';
+  }
+  if (els.offlineBanner) {
+    els.offlineBanner.hidden = true;
+    els.offlineBanner.style.display = 'none';
+  }
 
   if (typeof msg.inputEnabled === 'boolean') {
     inputController.setEnabled(msg.inputEnabled, false);
@@ -179,7 +193,10 @@ signaling.on('auth_response', (msg) => {
   }
 
   updatePlacementVisibility();
-  els.sessionControls.hidden = false;
+  if (els.sessionControls) {
+    els.sessionControls.hidden = false;
+    els.sessionControls.style.display = 'flex';
+  }
   stateMachine.transitionTo(SessionStates.Authorized, 'Session authorized');
 });
 
@@ -270,7 +287,10 @@ signaling.on('error', (msg) => {
       els.pinInput.value = '';
       els.pinInput.placeholder = 'PIN (6 dígitos)';
     }
-    if (els.pairingBar) els.pairingBar.hidden = false;
+    if (els.pairingBar) {
+      els.pairingBar.hidden = false;
+      els.pairingBar.style.display = 'flex';
+    }
     teardownClient(SessionStates.Revoked, msg.message);
   }
 });
@@ -312,8 +332,14 @@ function teardownClient(targetState, reason) {
   receiver.close();
   signaling.close();
   sessionToken = null;
-  els.sessionControls.hidden = true;
-  if (els.pairingBar) els.pairingBar.hidden = false;
+  if (els.sessionControls) {
+    els.sessionControls.hidden = true;
+    els.sessionControls.style.display = 'none';
+  }
+  if (els.pairingBar) {
+    els.pairingBar.hidden = false;
+    els.pairingBar.style.display = 'flex';
+  }
   stateMachine.transitionTo(targetState, reason);
 }
 
@@ -386,32 +412,49 @@ function toggleFullscreen() {
 
 els.fullscreenBtn.addEventListener('click', toggleFullscreen);
 
-window.addEventListener('keydown', (e) => {
-  if (e.key === 'F4') {
-    e.preventDefault();
-    toggleFullscreen();
-  }
-});
-
-if (els.shortcutsBtn && els.shortcutsModal) {
-  els.shortcutsBtn.addEventListener('click', () => {
+function openShortcutsModal() {
+  if (els.shortcutsModal) {
     els.shortcutsModal.hidden = false;
-  });
+    els.shortcutsModal.classList.remove('hidden');
+    els.shortcutsModal.style.display = 'flex';
+  }
 }
 
-if (els.closeShortcutsBtn && els.shortcutsModal) {
-  els.closeShortcutsBtn.addEventListener('click', () => {
+function closeShortcutsModal() {
+  if (els.shortcutsModal) {
     els.shortcutsModal.hidden = true;
-  });
+    els.shortcutsModal.classList.add('hidden');
+    els.shortcutsModal.style.display = 'none';
+  }
+}
+
+// Guarantee modal starts closed
+closeShortcutsModal();
+
+if (els.shortcutsBtn) {
+  els.shortcutsBtn.addEventListener('click', openShortcutsModal);
+}
+
+if (els.closeShortcutsBtn) {
+  els.closeShortcutsBtn.addEventListener('click', closeShortcutsModal);
 }
 
 if (els.shortcutsModal) {
   els.shortcutsModal.addEventListener('click', (e) => {
     if (e.target === els.shortcutsModal) {
-      els.shortcutsModal.hidden = true;
+      closeShortcutsModal();
     }
   });
 }
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'F4') {
+    e.preventDefault();
+    toggleFullscreen();
+  } else if (e.key === 'Escape' && els.shortcutsModal && (!els.shortcutsModal.hidden || els.shortcutsModal.style.display !== 'none')) {
+    closeShortcutsModal();
+  }
+});
 
 // Auto-reconnect with persistent pairedToken if present in browser storage
 const savedToken = loadPairedToken();

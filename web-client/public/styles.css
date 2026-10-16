@@ -4,6 +4,10 @@
   padding: 0;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   background: #0d1117;
   color: #e6edf3;
@@ -168,6 +172,14 @@ button.danger { background: #da3633; border-color: #da3633; }
   align-items: center;
   justify-content: center;
   z-index: 1000;
+}
+
+.modal-overlay[hidden],
+.modal-overlay.hidden,
+.session-controls[hidden],
+.offline-banner[hidden],
+.error-banner[hidden] {
+  display: none !important;
 }
 
 .modal-content {
