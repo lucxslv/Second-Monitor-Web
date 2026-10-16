@@ -290,4 +290,72 @@ public sealed class VirtualDisplayLifecycleTests
         Assert.False(lifecycle.IsVirtualDisplayActive);
         Assert.Equal(1, adapter.UnplugCalls);
     }
+
+    [Fact]
+    public async Task AcquireForSessionAsync_WhenTopologyThrowsOrCancelled_UnplugsSlotToPreventOrphanMonitor()
+    {
+        // CRITICAL-3: Se a configuração da topologia falhar ou for cancelada, o slot recém-plugado DEVE ser desplugado!
+        var options = new AgentOptions();
+        var (sessionManager, _, _, _) = await CreateSessionAsync(options);
+        var capture = new FakeCaptureSource();
+        var adapter = new FakeDriverAdapter(available: true);
+        var throwingTopology = new ThrowingTopologyConfigurator();
+
+        await using var lifecycle = new VirtualDisplayLifecycleManager(
+            options,
+            sessionManager,
+            capture,
+            adapter,
+            throwingTopology);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            lifecycle.AcquireForSessionAsync(
+                new VirtualDisplaySessionRequest(true, 0, 1280, 720, 30, VirtualDisplayPlacement.Right),
+                CancellationToken.None));
+
+        Assert.False(lifecycle.IsVirtualDisplayActive);
+        Assert.Equal(1, adapter.PlugCalls);
+        Assert.Equal(1, adapter.UnplugCalls);
+    }
+
+    [Fact]
+    public async Task AcquireForSessionAsync_WhenSessionNotActive_RejectsWithoutPluggingSlot()
+    {
+        // IMPORTANT-3: Se a sessão já estiver desconectada ou revogada, rejeita sem plugar monitor IDD
+        var options = new AgentOptions();
+        var (sessionManager, _, _, _) = await CreateSessionAsync(options);
+        await sessionManager.RevokeSessionAsync("Revogado");
+
+        var capture = new FakeCaptureSource();
+        var adapter = new FakeDriverAdapter(available: true);
+        var topology = new FakeTopologyConfigurator(capture);
+
+        await using var lifecycle = new VirtualDisplayLifecycleManager(
+            options,
+            sessionManager,
+            capture,
+            adapter,
+            topology);
+
+        var result = await lifecycle.AcquireForSessionAsync(
+            new VirtualDisplaySessionRequest(true, 0, 1280, 720, 30, VirtualDisplayPlacement.Right),
+            CancellationToken.None);
+
+        Assert.False(result.IsVirtualDisplayActive);
+        Assert.Equal(0, adapter.PlugCalls);
+    }
+
+    private sealed class ThrowingTopologyConfigurator : IDisplayTopologyConfigurator
+    {
+        public Task<DisplayInfo?> ConfigureAndLocateVirtualDisplayAsync(
+            IReadOnlyList<DisplayInfo> previousDisplays,
+            int width,
+            int height,
+            int refreshRateHz,
+            VirtualDisplayPlacement placement,
+            CancellationToken ct)
+        {
+            throw new InvalidOperationException("Falha simulada na configuração de topologia.");
+        }
+    }
 }

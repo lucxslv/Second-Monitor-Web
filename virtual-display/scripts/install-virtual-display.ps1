@@ -41,7 +41,7 @@ Write-Host "[AVISO] Nenhum driver IDD (Parsec VDD ou SecondMonitor Custom IDD) f
 Write-Host "Enquanto nenhum driver IDD estiver instalado, o SecondMonitor.Agent operará automaticamente em modo de fallback seguro (capturando o monitor físico selecionado)." -ForegroundColor Gray
 
 if ($CheckOnly) {
-    exit 0
+    exit 1
 }
 
 Write-Host ""

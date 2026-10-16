@@ -29,6 +29,8 @@ public sealed class ParsecVddDriverAdapter : IVirtualDisplayDriverAdapter
 
     public string DriverName => "Parsec Virtual Display Adapter";
 
+    private string? _cachedDevicePath;
+
     public VirtualDisplayDriverStatus Probe()
     {
         using SafeFileHandle? handle = TryOpenAdapterHandle(out string? devicePath);
@@ -133,8 +135,29 @@ public sealed class ParsecVddDriverAdapter : IVirtualDisplayDriverAdapter
             nint.Zero);
     }
 
-    private static SafeFileHandle? TryOpenAdapterHandle(out string? devicePath)
+    private SafeFileHandle? TryOpenAdapterHandle(out string? devicePath)
     {
+        devicePath = _cachedDevicePath;
+        if (!string.IsNullOrWhiteSpace(devicePath))
+        {
+            SafeFileHandle cachedHandle = CreateFileW(
+                devicePath,
+                GenericRead | GenericWrite,
+                FileShareRead | FileShareWrite,
+                nint.Zero,
+                OpenExisting,
+                0,
+                nint.Zero);
+
+            if (!cachedHandle.IsInvalid)
+            {
+                return cachedHandle;
+            }
+
+            cachedHandle.Dispose();
+            _cachedDevicePath = null;
+        }
+
         devicePath = null;
         Guid interfaceGuid = VddAdapterInterfaceGuid;
         nint devInfoSet = SetupDiGetClassDevsW(

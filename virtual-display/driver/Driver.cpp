@@ -1,6 +1,7 @@
 #include "Driver.h"
 #include <string>
 #include <cstring>
+#include <sddl.h>
 
 namespace SecondMonitor::Idd
 {
@@ -63,6 +64,19 @@ namespace SecondMonitor::Idd
         auto device = static_cast<WDFDEVICE>(lpParam);
         auto* ctx = GetAdapterContext(device);
 
+        SECURITY_ATTRIBUTES sa = {};
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = FALSE;
+        PSECURITY_DESCRIPTOR pSd = nullptr;
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                L"D:(A;;GRGW;;;AU)",
+                SDDL_REVISION_1,
+                &pSd,
+                nullptr))
+        {
+            sa.lpSecurityDescriptor = pSd;
+        }
+
         while (InterlockedCompareExchange(&ctx->StopRequested, 0, 0) == 0)
         {
             HANDLE hPipe = CreateNamedPipeW(
@@ -73,7 +87,7 @@ namespace SecondMonitor::Idd
                 256,
                 256,
                 150,
-                nullptr);
+                &sa);
 
             if (hPipe == INVALID_HANDLE_VALUE)
             {
@@ -92,16 +106,26 @@ namespace SecondMonitor::Idd
                 if (ReadFile(hPipe, buffer, sizeof(buffer) - 1, &bytesRead, nullptr) && bytesRead > 0)
                 {
                     std::string cmd(buffer, bytesRead);
+                    const char* reply = "OK:0\n";
                     if (cmd.rfind("PLUG", 0) == 0)
                     {
-                        AttachVirtualMonitor(device);
+                        NTSTATUS status = AttachVirtualMonitor(device);
+                        reply = NT_SUCCESS(status) ? "OK:0\n" : "ERR:1\n";
                     }
                     else if (cmd.rfind("UNPLUG", 0) == 0)
                     {
-                        DetachVirtualMonitor(device);
+                        NTSTATUS status = DetachVirtualMonitor(device);
+                        reply = NT_SUCCESS(status) ? "OK:0\n" : "ERR:1\n";
+                    }
+                    else if (cmd.rfind("PING", 0) == 0)
+                    {
+                        reply = "PONG\n";
+                    }
+                    else
+                    {
+                        reply = "ERR:2\n";
                     }
 
-                    const char* reply = "OK:0\n";
                     DWORD bytesWritten = 0;
                     WriteFile(hPipe, reply, static_cast<DWORD>(std::strlen(reply)), &bytesWritten, nullptr);
                     FlushFileBuffers(hPipe);
@@ -110,6 +134,11 @@ namespace SecondMonitor::Idd
 
             DisconnectNamedPipe(hPipe);
             CloseHandle(hPipe);
+        }
+
+        if (pSd != nullptr)
+        {
+            LocalFree(pSd);
         }
 
         return 0;

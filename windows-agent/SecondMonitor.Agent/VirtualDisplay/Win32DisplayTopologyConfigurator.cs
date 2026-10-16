@@ -12,6 +12,7 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
     private const uint DmDisplayFrequency = 0x00400000;
     private const uint CdsUpdateRegistry = 0x00000001;
     private const uint CdsNoReset = 0x10000000;
+    private const int DispChangeSuccessful = 0;
 
     private readonly IScreenCaptureSource _captureSource;
 
@@ -56,7 +57,20 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
             }
         }
 
-        return currentDisplays.LastOrDefault(d => !d.IsPrimary);
+        return null;
+    }
+
+    public static string NormalizeDeviceName(string? deviceName)
+    {
+        if (string.IsNullOrWhiteSpace(deviceName))
+        {
+            return string.Empty;
+        }
+
+        string trimmed = deviceName.Trim();
+        return trimmed.StartsWith(@"\\.\", StringComparison.OrdinalIgnoreCase)
+            ? trimmed
+            : @"\\.\" + trimmed;
     }
 
     public async Task<DisplayInfo?> ConfigureAndLocateVirtualDisplayAsync(
@@ -117,12 +131,13 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
     {
         try
         {
+            string win32DeviceName = NormalizeDeviceName(deviceName);
             var devMode = new DEVMODEW
             {
                 DmSize = (ushort)Marshal.SizeOf<DEVMODEW>()
             };
 
-            if (!EnumDisplaySettingsExW(deviceName, EnumCurrentSettings, ref devMode, 0))
+            if (!EnumDisplaySettingsExW(win32DeviceName, EnumCurrentSettings, ref devMode, 0))
             {
                 return;
             }
@@ -135,20 +150,20 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
             devMode.DmFields = DmPosition | DmPelsWidth | DmPelsHeight | DmDisplayFrequency;
 
             int staged = ChangeDisplaySettingsExW(
-                deviceName,
+                win32DeviceName,
                 ref devMode,
                 nint.Zero,
-                CdsUpdateRegistry | CdsNoReset,
+                CdsUpdateRegistry,
                 nint.Zero);
 
-            if (staged == 0)
+            if (staged == DispChangeSuccessful)
             {
-                _ = ChangeDisplaySettingsExW(null, nint.Zero, nint.Zero, 0, nint.Zero);
+                _ = ChangeDisplaySettingsExW((string?)null, ref devMode, nint.Zero, 0, nint.Zero);
             }
         }
         catch
         {
-            // Ignore mode change failure if OS locks topology
+            // Falha não-fatal de topologia
         }
     }
 

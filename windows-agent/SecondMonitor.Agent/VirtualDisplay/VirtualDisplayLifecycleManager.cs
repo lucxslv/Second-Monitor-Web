@@ -67,10 +67,22 @@ public sealed class VirtualDisplayLifecycleManager : IVirtualDisplayController
             // libera-o antes de adquirir ou reconfigurar para evitar vazamento de monitores virtuais.
             if (_activeSlotIndex.HasValue)
             {
-                await ReleaseSlotInternalAsync(ct).ConfigureAwait(false);
+                await ReleaseSlotInternalAsync(CancellationToken.None).ConfigureAwait(false);
             }
 
             int fallbackIndex = Math.Max(0, request.FallbackDisplayIndex);
+
+            // IMPORTANT-3: Rejeita e não aloca slot se a sessão não estiver ativa
+            if (_sessionManager.CurrentState is not (SessionState.Authenticating or SessionState.Authorized or SessionState.Negotiating or SessionState.Connected or SessionState.Recovering))
+            {
+                return new VirtualDisplayActivationResult(
+                    IsVirtualDisplayActive: false,
+                    TargetDisplayIndex: fallbackIndex,
+                    DriverName: _driverAdapter.DriverName,
+                    StatusMessage: "Sessão não está em estado ativo.",
+                    VirtualDisplayInfo: null);
+            }
+
             if (!request.UseVirtualDisplay || !_options.EnableVirtualDisplay)
             {
                 return new VirtualDisplayActivationResult(
@@ -109,18 +121,29 @@ public sealed class VirtualDisplayLifecycleManager : IVirtualDisplayController
             int height = request.Height > 0 ? request.Height : _options.DefaultHeight;
             int refreshRateHz = request.RefreshRateHz is > 0 and <= 120 ? request.RefreshRateHz : _options.DefaultFps;
 
-            DisplayInfo? configuredDisplay = await _topologyConfigurator.ConfigureAndLocateVirtualDisplayAsync(
-                previousDisplays,
-                width,
-                height,
-                refreshRateHz,
-                request.Placement,
-                ct).ConfigureAwait(false);
+            // CRITICAL-3: Proteger contra cancelamento ou exceção durante a detecção/configuração da topologia
+            DisplayInfo? configuredDisplay;
+            try
+            {
+                configuredDisplay = await _topologyConfigurator.ConfigureAndLocateVirtualDisplayAsync(
+                    previousDisplays,
+                    width,
+                    height,
+                    refreshRateHz,
+                    request.Placement,
+                    ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // IMPORTANT-2: Garantir que o slot recém-plugado seja sempre removido mesmo em cancelamento de ct
+                await _driverAdapter.UnplugMonitorAsync(slotIndex.Value, CancellationToken.None).ConfigureAwait(false);
+                throw;
+            }
 
             if (configuredDisplay is null)
             {
                 // Garante que o slot recém-plugado não fique órfão caso a topologia falhe
-                _ = await _driverAdapter.UnplugMonitorAsync(slotIndex.Value, ct).ConfigureAwait(false);
+                _ = await _driverAdapter.UnplugMonitorAsync(slotIndex.Value, CancellationToken.None).ConfigureAwait(false);
                 return new VirtualDisplayActivationResult(
                     IsVirtualDisplayActive: false,
                     TargetDisplayIndex: fallbackIndex,
@@ -202,7 +225,7 @@ public sealed class VirtualDisplayLifecycleManager : IVirtualDisplayController
 
         try
         {
-            _ = await _driverAdapter.UnplugMonitorAsync(slotToRelease, ct).ConfigureAwait(false);
+            _ = await _driverAdapter.UnplugMonitorAsync(slotToRelease, CancellationToken.None).ConfigureAwait(false);
         }
         catch
         {
@@ -217,10 +240,7 @@ public sealed class VirtualDisplayLifecycleManager : IVirtualDisplayController
         // Despluga imediatamente em Disconnected, Revoked, Expired ou Failed.
         if (state is SessionState.Disconnected or SessionState.Revoked or SessionState.Expired or SessionState.Failed)
         {
-            if (_activeSlotIndex.HasValue)
-            {
-                ReleaseActiveVirtualDisplayAsync(CancellationToken.None).GetAwaiter().GetResult();
-            }
+            ReleaseActiveVirtualDisplayAsync(CancellationToken.None).GetAwaiter().GetResult();
         }
     }
 

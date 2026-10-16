@@ -169,6 +169,8 @@ signaling.on('webrtc_offer', async (msg) => {
       if (els.mInput) {
         els.mInput.title = `Monitor Virtual Estendido Ativo: Display #${msg.activeDisplayIndex}`;
       }
+    } else if (msg.virtualDisplayStatusMessage) {
+      showError(`Info: ${msg.virtualDisplayStatusMessage}`);
     }
     const answerSdp = await receiver.handleOfferAndCreateAnswer(msg.sdp, iceServers, iceTransportPolicy);
     signaling.send({

@@ -109,6 +109,37 @@ public sealed class VirtualDisplayAdapterAndTopologyTests
     }
 
     [Fact]
+    public void DetectNewlyAttachedDisplay_WhenNoNewDisplayAttached_ReturnsNullEvenIfNonPrimaryDisplaysExist()
+    {
+        // CRITICAL-2: Máquina com 2 monitores físicos antes da conexão não pode retornar o monitor secundário já existente!
+        var before = new List<DisplayInfo>
+        {
+            new(0, @"\\.\DISPLAY1", 1920, 1080, 0, 0, true),
+            new(1, @"\\.\DISPLAY2", 1920, 1080, 1920, 0, false),
+        };
+
+        var after = new List<DisplayInfo>
+        {
+            new(0, @"\\.\DISPLAY1", 1920, 1080, 0, 0, true),
+            new(1, @"\\.\DISPLAY2", 1920, 1080, 1920, 0, false),
+        };
+
+        DisplayInfo? detected = Win32DisplayTopologyConfigurator.DetectNewlyAttachedDisplay(before, after);
+        Assert.Null(detected);
+    }
+
+    [Theory]
+    [InlineData("DISPLAY1", @"\\.\DISPLAY1")]
+    [InlineData(@"\\.\DISPLAY1", @"\\.\DISPLAY1")]
+    [InlineData(@"DISPLAY2", @"\\.\DISPLAY2")]
+    public void NormalizeWin32DeviceName_EnsuresDoubleBackslashPrefix(string input, string expected)
+    {
+        // CRITICAL-1: EnumDisplaySettingsExW / ChangeDisplaySettingsExW exigem \\.\DISPLAY prefix
+        string normalized = Win32DisplayTopologyConfigurator.NormalizeDeviceName(input);
+        Assert.Equal(expected, normalized);
+    }
+
+    [Fact]
     public async Task CustomIddPipeDriverAdapter_CommunicatesPlugPingAndUnplugOverNamedPipe()
     {
         string pipeName = $"SecondMonitorIddTestPipe_{Guid.NewGuid():N}";
