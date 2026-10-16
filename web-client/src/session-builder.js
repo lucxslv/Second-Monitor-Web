@@ -74,3 +74,72 @@ export function determineIceTransportPolicy(offerMsg = {}, basePolicy = 'all') {
   return basePolicy || 'all';
 }
 
+export const PAIRED_TOKEN_STORAGE_KEY = 'second_monitor_paired_token';
+
+/**
+ * Constrói payload de autenticação suportando tanto PIN de uso único quanto pairedToken persistente.
+ */
+export function buildAuthPayload({ pin, pairedToken, rememberDevice = false, clientName = 'Chromebook' } = {}) {
+  const payload = {
+    type: 'auth',
+    rememberDevice: Boolean(rememberDevice),
+    clientName: clientName || 'Chromebook'
+  };
+
+  if (typeof pairedToken === 'string' && pairedToken.trim().length > 0) {
+    payload.pairedToken = pairedToken.trim();
+  } else {
+    payload.pin = typeof pin === 'string' ? pin.trim() : '';
+  }
+
+  return payload;
+}
+
+function getSafeStorage(storage) {
+  if (storage) return storage;
+  if (typeof localStorage !== 'undefined') return localStorage;
+  return null;
+}
+
+/**
+ * Salva a chave de pareamento persistente no armazenamento do navegador.
+ */
+export function savePairedToken(token, storage = null) {
+  const s = getSafeStorage(storage);
+  if (!s || !token) return false;
+  try {
+    s.setItem(PAIRED_TOKEN_STORAGE_KEY, String(token).trim());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Carrega a chave de pareamento persistente do armazenamento do navegador.
+ */
+export function loadPairedToken(storage = null) {
+  const s = getSafeStorage(storage);
+  if (!s) return null;
+  try {
+    return s.getItem(PAIRED_TOKEN_STORAGE_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Remove a chave de pareamento persistente (ex: ao receber UNAUTHORIZED ou ao desconectar).
+ */
+export function clearPairedToken(storage = null) {
+  const s = getSafeStorage(storage);
+  if (!s) return false;
+  try {
+    s.removeItem(PAIRED_TOKEN_STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+

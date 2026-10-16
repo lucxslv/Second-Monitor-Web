@@ -3,7 +3,16 @@ import { SignalingClient } from './signaling-client.js';
 import { WebRtcReceiver } from './webrtc-receiver.js';
 import { parseWebRtcStatsReport } from './metrics-collector.js';
 import { RemoteInputController } from './input-controller.js';
-import { buildStartSessionPayload, buildClientMetricsPayload, determineIceTransportPolicy, shouldPerformIceRestart } from './session-builder.js';
+import {
+  buildStartSessionPayload,
+  buildClientMetricsPayload,
+  determineIceTransportPolicy,
+  shouldPerformIceRestart,
+  buildAuthPayload,
+  savePairedToken,
+  loadPairedToken,
+  clearPairedToken
+} from './session-builder.js';
 
 const stateMachine = new ClientStateMachine();
 const signaling = new SignalingClient();
@@ -11,7 +20,13 @@ const signaling = new SignalingClient();
 const els = {
   stateBadge: document.getElementById('state-badge'),
   pinInput: document.getElementById('pin-input'),
+  rememberCheckbox: document.getElementById('remember-device-checkbox'),
   connectBtn: document.getElementById('connect-btn'),
+  shortcutsBtn: document.getElementById('shortcuts-btn'),
+  closeShortcutsBtn: document.getElementById('close-shortcuts-btn'),
+  shortcutsModal: document.getElementById('shortcuts-modal'),
+  offlineBanner: document.getElementById('offline-banner'),
+  pairingBar: document.querySelector('.pairing-bar'),
   startStreamBtn: document.getElementById('start-stream-btn'),
   toggleInputBtn: document.getElementById('toggle-input-btn'),
   endSessionBtn: document.getElementById('end-session-btn'),
@@ -103,6 +118,9 @@ stateMachine.onChange((newState, _prev, reason) => {
   if (reason && (newState === SessionStates.Failed || newState === SessionStates.Revoked)) {
     showError(`${newState}: ${reason}`);
   }
+  if (els.offlineBanner) {
+    els.offlineBanner.hidden = newState !== SessionStates.Recovering;
+  }
 });
 
 function showError(msg) {
@@ -112,6 +130,14 @@ function showError(msg) {
 
 signaling.on('auth_response', (msg) => {
   if (!msg.success) {
+    if (msg.errorCode === 'UNAUTHORIZED') {
+      clearPairedToken();
+      if (els.pinInput) {
+        els.pinInput.value = '';
+        els.pinInput.placeholder = 'PIN (6 dígitos)';
+      }
+      if (els.pairingBar) els.pairingBar.hidden = false;
+    }
     stateMachine.transitionTo(SessionStates.Disconnected, msg.message);
     showError(`${msg.errorCode || 'AUTH_ERROR'}: ${msg.message} (aguarde ${msg.retryAfterSeconds || 0}s)`);
     return;
@@ -121,6 +147,13 @@ signaling.on('auth_response', (msg) => {
   sessionToken = msg.sessionToken;
   iceServers = msg.iceServers || [];
   iceTransportPolicy = msg.iceTransportPolicy || 'all';
+
+  if (msg.pairedToken) {
+    savePairedToken(msg.pairedToken);
+  }
+
+  if (els.pairingBar) els.pairingBar.hidden = true;
+  if (els.offlineBanner) els.offlineBanner.hidden = true;
 
   if (typeof msg.inputEnabled === 'boolean') {
     inputController.setEnabled(msg.inputEnabled, false);
@@ -232,6 +265,12 @@ signaling.on('session_state', (msg) => {
 signaling.on('error', (msg) => {
   showError(`${msg.errorCode}: ${msg.message}`);
   if (msg.errorCode === 'UNAUTHORIZED') {
+    clearPairedToken();
+    if (els.pinInput) {
+      els.pinInput.value = '';
+      els.pinInput.placeholder = 'PIN (6 dígitos)';
+    }
+    if (els.pairingBar) els.pairingBar.hidden = false;
     teardownClient(SessionStates.Revoked, msg.message);
   }
 });
@@ -274,7 +313,24 @@ function teardownClient(targetState, reason) {
   signaling.close();
   sessionToken = null;
   els.sessionControls.hidden = true;
+  if (els.pairingBar) els.pairingBar.hidden = false;
   stateMachine.transitionTo(targetState, reason);
+}
+
+async function performAuthentication({ pin, pairedToken, rememberDevice }) {
+  try {
+    showError('');
+    stateMachine.transitionTo(SessionStates.Authenticating, 'Connecting to Windows Agent');
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/ws/signaling`;
+    await signaling.connect(wsUrl);
+    const clientName = navigator.userAgent.includes('CrOS') ? 'Chromebook-CrOS' : 'Browser-Client';
+    const authPayload = buildAuthPayload({ pin, pairedToken, rememberDevice, clientName });
+    signaling.send(authPayload);
+  } catch {
+    stateMachine.transitionTo(SessionStates.Disconnected, 'Failed to open WebSocket');
+    showError('Não foi possível conectar ao Agente Windows.');
+  }
 }
 
 els.connectBtn.addEventListener('click', async () => {
@@ -283,22 +339,8 @@ els.connectBtn.addEventListener('click', async () => {
     showError('Informe o PIN de 6 dígitos exibido no Agente Windows.');
     return;
   }
-
-  try {
-    showError('');
-    stateMachine.transitionTo(SessionStates.Authenticating, 'Connecting to Windows Agent');
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/ws/signaling`;
-    await signaling.connect(wsUrl);
-    signaling.send({
-      type: 'auth_request',
-      pin,
-      clientName: navigator.userAgent.includes('CrOS') ? 'Chromebook-CrOS' : 'Browser-Client'
-    });
-  } catch {
-    stateMachine.transitionTo(SessionStates.Disconnected, 'Failed to open WebSocket');
-    showError('Não foi possível conectar ao Agente Windows.');
-  }
+  const remember = els.rememberCheckbox ? els.rememberCheckbox.checked : false;
+  await performAuthentication({ pin, rememberDevice: remember });
 });
 
 els.startStreamBtn.addEventListener('click', () => {
@@ -330,8 +372,52 @@ els.endSessionBtn.addEventListener('click', () => {
   teardownClient(SessionStates.Disconnected, 'Ended by user');
 });
 
-els.fullscreenBtn.addEventListener('click', () => {
-  if (els.video.requestFullscreen) {
-    els.video.requestFullscreen();
+function toggleFullscreen() {
+  if (!document.fullscreenElement) {
+    if (els.video.requestFullscreen) {
+      els.video.requestFullscreen().catch(() => {});
+    }
+  } else {
+    if (document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+  }
+}
+
+els.fullscreenBtn.addEventListener('click', toggleFullscreen);
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'F4') {
+    e.preventDefault();
+    toggleFullscreen();
   }
 });
+
+if (els.shortcutsBtn && els.shortcutsModal) {
+  els.shortcutsBtn.addEventListener('click', () => {
+    els.shortcutsModal.hidden = false;
+  });
+}
+
+if (els.closeShortcutsBtn && els.shortcutsModal) {
+  els.closeShortcutsBtn.addEventListener('click', () => {
+    els.shortcutsModal.hidden = true;
+  });
+}
+
+if (els.shortcutsModal) {
+  els.shortcutsModal.addEventListener('click', (e) => {
+    if (e.target === els.shortcutsModal) {
+      els.shortcutsModal.hidden = true;
+    }
+  });
+}
+
+// Auto-reconnect with persistent pairedToken if present in browser storage
+const savedToken = loadPairedToken();
+if (savedToken) {
+  if (els.pinInput) {
+    els.pinInput.placeholder = 'Reconectando com chave salva...';
+  }
+  performAuthentication({ pairedToken: savedToken, rememberDevice: true });
+}

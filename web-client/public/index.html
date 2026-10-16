@@ -15,7 +15,11 @@
 
     <div class="pairing-bar">
       <input id="pin-input" type="text" maxlength="6" pattern="[0-9]{6}" placeholder="PIN (6 dígitos)" autocomplete="off" />
+      <label class="remember-label" title="Salva uma chave segura para reconectar sem digitar o PIN novamente">
+        <input id="remember-device-checkbox" type="checkbox" checked /> Lembrar este Chromebook
+      </label>
       <button id="connect-btn" type="button">Parear Dispositivo</button>
+      <button id="shortcuts-btn" type="button" class="help-btn" title="Atalhos e Dicas do Chromebook">?</button>
       <a href="/latency-stamp.html" target="_blank" class="stamp-link">Marcador de Latência</a>
     </div>
 
@@ -37,12 +41,30 @@
       </select>
       <button id="start-stream-btn" type="button" class="primary">Iniciar Transmissão</button>
       <button id="toggle-input-btn" type="button" data-enabled="true">Controle: Ativo</button>
-      <button id="fullscreen-btn" type="button">Tela Cheia</button>
+      <button id="fullscreen-btn" type="button">Tela Cheia (F4)</button>
       <button id="end-session-btn" type="button" class="danger">Encerrar Sessão</button>
     </div>
   </header>
 
+  <div id="offline-banner" class="offline-banner" hidden>
+    O Agente Windows está indisponível ou suspenso. Tentando reconectar automaticamente...
+  </div>
+
   <div id="error-banner" class="error-banner" hidden></div>
+
+  <div id="shortcuts-modal" class="modal-overlay" hidden>
+    <div class="modal-content">
+      <h3>Dicas e Atalhos para Chromebook</h3>
+      <ul>
+        <li><strong>Tela Cheia:</strong> Pressione <kbd>F4</kbd> (ou o botão <em>Tela Cheia</em>) para imersão total como monitor nativo.</li>
+        <li><strong>Captura de Mouse:</strong> Clique sobre o vídeo para travar o cursor dentro do Windows (Pointer Lock).</li>
+        <li><strong>Liberar Mouse:</strong> Pressione <kbd>Esc</kbd> prolongado para soltar o cursor.</li>
+        <li><strong>Área de Transferência:</strong> Utilize <kbd>Ctrl+C</kbd> e <kbd>Ctrl+V</kbd> normalmente dentro do desktop remoto.</li>
+        <li><strong>Fixar Aba:</strong> Clique com o botão direito na aba do navegador e selecione <em>Fixar aba</em> para deixá-la sempre ativa.</li>
+      </ul>
+      <button id="close-shortcuts-btn" type="button" class="primary" style="width: 100%;">Entendi</button>
+    </div>
+  </div>
 
   <main class="stage">
     <video id="remote-video" autoplay playsinline muted tabindex="0"></video>

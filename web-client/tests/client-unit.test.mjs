@@ -257,3 +257,46 @@ test('buildClientMetricsPayload and ICE restart helpers format M5 messages clean
   assert.equal(determineIceTransportPolicy({}, 'relay'), 'relay');
 });
 
+test('buildAuthPayload and pairedToken storage helpers handle persistent pairing flow cleanly', async () => {
+  const {
+    buildAuthPayload,
+    savePairedToken,
+    loadPairedToken,
+    clearPairedToken,
+    PAIRED_TOKEN_STORAGE_KEY
+  } = await import('../src/session-builder.js');
+
+  // 1. PIN payload with rememberDevice
+  const pinPayload = buildAuthPayload({ pin: ' 123456 ', rememberDevice: true, clientName: 'Acer Chromebook' });
+  assert.equal(pinPayload.type, 'auth');
+  assert.equal(pinPayload.pin, '123456');
+  assert.equal(pinPayload.rememberDevice, true);
+  assert.equal(pinPayload.clientName, 'Acer Chromebook');
+  assert.equal('pairedToken' in pinPayload, false);
+
+  // 2. PairedToken payload without PIN
+  const tokenPayload = buildAuthPayload({ pairedToken: 'token-secret-xyz' });
+  assert.equal(tokenPayload.type, 'auth');
+  assert.equal(tokenPayload.pairedToken, 'token-secret-xyz');
+  assert.equal(tokenPayload.rememberDevice, false);
+  assert.equal(tokenPayload.clientName, 'Chromebook');
+  assert.equal('pin' in tokenPayload, false);
+
+  // 3. Storage mock testing
+  const mockStorage = new Map();
+  const fakeStorage = {
+    getItem: (k) => mockStorage.get(k) ?? null,
+    setItem: (k, v) => mockStorage.set(k, String(v)),
+    removeItem: (k) => mockStorage.delete(k)
+  };
+
+  savePairedToken('saved-token-123', fakeStorage);
+  assert.equal(mockStorage.get(PAIRED_TOKEN_STORAGE_KEY), 'saved-token-123');
+  assert.equal(loadPairedToken(fakeStorage), 'saved-token-123');
+
+  clearPairedToken(fakeStorage);
+  assert.equal(mockStorage.has(PAIRED_TOKEN_STORAGE_KEY), false);
+  assert.equal(loadPairedToken(fakeStorage), null);
+});
+
+
