@@ -14,6 +14,18 @@ export function normalizeIceCandidate(candidateDto) {
   };
 }
 
+export function applyZeroPlayoutDelay(receiver) {
+  if (receiver && 'playoutDelayHint' in receiver) {
+    try {
+      receiver.playoutDelayHint = 0;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export class WebRtcReceiver {
   #pc = null;
   #iceQueue = new PendingIceQueue(64);
@@ -83,6 +95,10 @@ export class WebRtcReceiver {
       };
 
       pc.ontrack = (event) => {
+        if (event?.receiver) {
+          applyZeroPlayoutDelay(event.receiver);
+        }
+
         if (this.#videoElement) {
           if (event.streams && event.streams[0]) {
             this.#videoElement.srcObject = event.streams[0];

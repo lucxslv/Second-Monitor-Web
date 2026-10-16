@@ -5,7 +5,8 @@ import { PendingIceQueue } from '../src/ice-queue.js';
 import { parseWebRtcStatsReport } from '../src/metrics-collector.js';
 import { computeNormalizedVideoCoordinates } from '../src/input-coordinates.js';
 import { RemoteInputController } from '../src/input-controller.js';
-import { normalizeIceCandidate } from '../src/webrtc-receiver.js';
+import { normalizeIceCandidate, applyZeroPlayoutDelay } from '../src/webrtc-receiver.js';
+import { buildStartSessionPayload } from '../src/session-builder.js';
 
 test('PendingIceQueue buffers candidates before remote SDP and drains FIFO when set', () => {
   const queue = new PendingIceQueue(64);
@@ -315,6 +316,35 @@ test('normalizeIceCandidate adds candidate: prefix if missing and preserves W3C 
   assert.equal(norm2.candidate, 'candidate:12345 1 udp 127.0.0.1 5000 typ host');
   assert.equal(norm2.sdpMid, 'video');
   assert.equal(norm2.sdpMLineIndex, 1);
+});
+
+test('applyZeroPlayoutDelay sets playoutDelayHint to 0 on RTCRtpReceiver', () => {
+  const receiverWithHint = { playoutDelayHint: 0.5 };
+  const applied = applyZeroPlayoutDelay(receiverWithHint);
+  assert.equal(applied, true);
+  assert.equal(receiverWithHint.playoutDelayHint, 0);
+
+  const receiverWithoutHint = {};
+  const notApplied = applyZeroPlayoutDelay(receiverWithoutHint);
+  assert.equal(notApplied, false);
+});
+
+test('buildStartSessionPayload produces 1920x1080 at 60 FPS cleanly', () => {
+  const payload = buildStartSessionPayload({
+    sessionToken: 'test-token',
+    selectedDisplay: 'virtual',
+    resolution: '1920x1080',
+    fps: 60,
+    placement: 'Right',
+    fallbackDisplayIndex: 0
+  });
+
+  assert.equal(payload.type, 'start_session');
+  assert.equal(payload.width, 1920);
+  assert.equal(payload.height, 1080);
+  assert.equal(payload.fps, 60);
+  assert.equal(payload.useVirtualDisplay, true);
+  assert.equal(payload.virtualDisplayPlacement, 'Right');
 });
 
 
