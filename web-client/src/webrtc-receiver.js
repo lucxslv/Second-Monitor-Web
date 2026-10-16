@@ -1,0 +1,92 @@
+import { PendingIceQueue } from './ice-queue.js';
+
+export class WebRtcReceiver {
+  #pc = null;
+  #iceQueue = new PendingIceQueue(64);
+  #videoElement;
+  #onLocalCandidate;
+  #onConnectionState;
+
+  constructor(videoElement, { onLocalCandidate, onConnectionState }) {
+    this.#videoElement = videoElement;
+    this.#onLocalCandidate = onLocalCandidate;
+    this.#onConnectionState = onConnectionState;
+  }
+
+  get peerConnection() {
+    return this.#pc;
+  }
+
+  async handleOfferAndCreateAnswer(sdpOffer, iceServers, iceTransportPolicy = 'all') {
+    this.close();
+
+    const config = {
+      iceServers: iceServers || [{ urls: ['stun:stun.l.google.com:19302'] }],
+      iceTransportPolicy: iceTransportPolicy === 'relay' ? 'relay' : 'all'
+    };
+
+    const pc = new RTCPeerConnection(config);
+    this.#pc = pc;
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate && this.#onLocalCandidate) {
+        this.#onLocalCandidate({
+          candidate: event.candidate.candidate,
+          sdpMid: event.candidate.sdpMid ?? '0',
+          sdpMLineIndex: event.candidate.sdpMLineIndex ?? 0
+        });
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (this.#onConnectionState) {
+        this.#onConnectionState(pc.connectionState);
+      }
+    };
+
+    pc.ontrack = (event) => {
+      if (this.#videoElement) {
+        if (event.streams && event.streams[0]) {
+          this.#videoElement.srcObject = event.streams[0];
+        } else {
+          const stream = new MediaStream([event.track]);
+          this.#videoElement.srcObject = stream;
+        }
+        this.#videoElement.play().catch(() => {});
+      }
+    };
+
+    await pc.setRemoteDescription({ type: 'offer', sdp: sdpOffer });
+
+    const queued = this.#iceQueue.markRemoteDescriptionSetAndDrain();
+    for (const cand of queued) {
+      await pc.addIceCandidate(cand);
+    }
+
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    return answer.sdp;
+  }
+
+  async addServerIceCandidate(candidateDto) {
+    const result = this.#iceQueue.enqueueOrReady(candidateDto);
+    if (result.ready && this.#pc) {
+      await this.#pc.addIceCandidate(result.candidate);
+    }
+  }
+
+  close() {
+    this.#iceQueue.reset();
+    if (this.#pc) {
+      try {
+        this.#pc.close();
+      } catch {
+        // Ignore close errors
+      }
+      this.#pc = null;
+    }
+    if (this.#videoElement) {
+      this.#videoElement.srcObject = null;
+    }
+  }
+}

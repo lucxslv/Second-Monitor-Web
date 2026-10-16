@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Segundo Monitor Virtual — Chromebook Web Client (M1)</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <strong>Segundo Monitor Virtual</strong>
+      <span id="state-badge" class="badge" data-state="Disconnected">Disconnected</span>
+    </div>
+
+    <div class="pairing-bar">
+      <input id="pin-input" type="text" maxlength="6" pattern="[0-9]{6}" placeholder="PIN (6 dígitos)" autocomplete="off" />
+      <button id="connect-btn" type="button">Parear Dispositivo</button>
+      <a href="/latency-stamp.html" target="_blank" class="stamp-link">Marcador de Latência</a>
+    </div>
+
+    <div id="session-controls" class="session-controls" hidden>
+      <select id="display-select" aria-label="Monitor"></select>
+      <select id="resolution-select" aria-label="Resolução">
+        <option value="1280x720" selected>1280 × 720 (HD)</option>
+        <option value="1366x768">1366 × 768</option>
+        <option value="1920x1080">1920 × 1080 (FHD)</option>
+      </select>
+      <select id="fps-select" aria-label="Taxa de Quadros">
+        <option value="30" selected>30 FPS</option>
+        <option value="60">60 FPS</option>
+      </select>
+      <button id="start-stream-btn" type="button" class="primary">Iniciar Transmissão</button>
+      <button id="fullscreen-btn" type="button">Tela Cheia</button>
+      <button id="end-session-btn" type="button" class="danger">Encerrar Sessão</button>
+    </div>
+  </header>
+
+  <div id="error-banner" class="error-banner" hidden></div>
+
+  <main class="stage">
+    <video id="remote-video" autoplay playsinline muted></video>
+
+    <aside class="metrics-hud" aria-label="Métricas por Estágio">
+      <h3>Métricas Estagiadas (M1)</h3>
+      <dl>
+        <dt>Captura (Agente):</dt><dd id="m-capture">-</dd>
+        <dt>Codificação (VP8):</dt><dd id="m-encode">-</dd>
+        <dt>Transporte (WebRTC):</dt><dd id="m-transport">-</dd>
+        <dt>Decodificação:</dt><dd id="m-decode">-</dd>
+        <dt>Renderização:</dt><dd id="m-render">-</dd>
+        <dt>Recursos Agente:</dt><dd id="m-agent">-</dd>
+      </dl>
+    </aside>
+  </main>
+
+  <script type="module" src="/src/app.js"></script>
+</body>
+</html>

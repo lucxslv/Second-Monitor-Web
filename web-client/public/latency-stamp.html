@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Marcador Experimental de Latência Ponta a Ponta (M1)</title>
+  <style>
+    body {
+      background: #000;
+      color: #00ff66;
+      font-family: monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      margin: 0;
+    }
+    .clock {
+      font-size: 5rem;
+      font-weight: bold;
+      letter-spacing: 2px;
+    }
+    .frame {
+      font-size: 2.2rem;
+      color: #ffcc00;
+      margin-top: 0.5rem;
+    }
+    .bar {
+      display: grid;
+      grid-template-columns: repeat(16, 32px);
+      gap: 6px;
+      margin-top: 1.5rem;
+    }
+    .cell {
+      height: 32px;
+      background: #222;
+      border-radius: 4px;
+    }
+    .cell.active {
+      background: #ff0055;
+    }
+  </style>
+</head>
+<body>
+  <div id="clock" class="clock">00:00:00.000</div>
+  <div id="frame" class="frame">Frame #0</div>
+  <div id="bar" class="bar"></div>
+
+  <script>
+    const bar = document.getElementById('bar');
+    const cells = [];
+    for (let i = 0; i < 16; i++) {
+      const c = document.createElement('div');
+      c.className = 'cell';
+      bar.appendChild(c);
+      cells.push(c);
+    }
+
+    let frameCount = 0;
+    const clockEl = document.getElementById('clock');
+    const frameEl = document.getElementById('frame');
+
+    function tick() {
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, '0');
+      const mm = String(now.getMinutes()).padStart(2, '0');
+      const ss = String(now.getSeconds()).padStart(2, '0');
+      const ms = String(now.getMilliseconds()).padStart(3, '0');
+      clockEl.textContent = `${hh}:${mm}:${ss}.${ms}`;
+
+      frameEl.textContent = `Frame #${frameCount} | perf.now: ${performance.now().toFixed(1)} ms`;
+      cells.forEach((cell, idx) => {
+        cell.classList.toggle('active', idx === (frameCount % 16));
+      });
+
+      frameCount++;
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>

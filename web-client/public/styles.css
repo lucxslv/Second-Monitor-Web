@@ -1,0 +1,125 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: #0d1117;
+  color: #e6edf3;
+  font-family: system-ui, -apple-system, sans-serif;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 1rem;
+  background: #161b22;
+  border-bottom: 1px solid #30363d;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.badge {
+  font-size: 0.78rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  background: #30363d;
+  font-weight: 600;
+}
+
+.badge[data-state="Connected"] { background: #238636; color: #fff; }
+.badge[data-state="Recovering"] { background: #9e6a03; color: #fff; }
+.badge[data-state="Failed"], .badge[data-state="Revoked"] { background: #da3633; color: #fff; }
+
+.pairing-bar, .session-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+input, select, button {
+  background: #0d1117;
+  color: #e6edf3;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  padding: 0.38rem 0.65rem;
+  font-size: 0.85rem;
+}
+
+button {
+  cursor: pointer;
+  background: #21262d;
+}
+
+button.primary { background: #1f6feb; border-color: #1f6feb; }
+button.danger { background: #da3633; border-color: #da3633; }
+
+.stamp-link {
+  color: #58a6ff;
+  font-size: 0.82rem;
+  text-decoration: none;
+}
+
+.error-banner {
+  background: #490202;
+  color: #ff7b72;
+  padding: 0.5rem 1rem;
+  font-size: 0.85rem;
+  border-bottom: 1px solid #da3633;
+}
+
+.stage {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #010409;
+  overflow: hidden;
+}
+
+#remote-video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.metrics-hud {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  background: rgba(13, 17, 23, 0.85);
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 0.65rem 0.85rem;
+  font-size: 0.76rem;
+  min-width: 290px;
+  pointer-events: none;
+}
+
+.metrics-hud h3 {
+  font-size: 0.8rem;
+  margin-bottom: 0.35rem;
+  color: #58a6ff;
+}
+
+.metrics-hud dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.2rem 0.6rem;
+}
+
+.metrics-hud dt { color: #8b949e; }
+.metrics-hud dd { font-family: monospace; color: #e6edf3; }
