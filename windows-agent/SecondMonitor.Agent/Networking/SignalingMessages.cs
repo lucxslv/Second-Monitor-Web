@@ -23,8 +23,9 @@ public sealed record ClientMetricsPayload(
     [property: JsonPropertyName("rttMs")] double? RttMs,
     [property: JsonPropertyName("jitterMs")] double? JitterMs,
     [property: JsonPropertyName("packetsLost")] long? PacketsLost,
-    [property: JsonPropertyName("bitrateKbps")] double? BitrateKbps,
-    [property: JsonPropertyName("framesDecoded")] long? FramesDecoded,
-    [property: JsonPropertyName("avgDecodeTimeMs")] double? AvgDecodeTimeMs,
-    [property: JsonPropertyName("renderedFps")] double? RenderedFps,
-    [property: JsonPropertyName("framesDropped")] long? FramesDropped);
+    [property: JsonPropertyName("packetsReceived")] long? PacketsReceived = null,
+    [property: JsonPropertyName("bitrateKbps")] double? BitrateKbps = null,
+    [property: JsonPropertyName("framesDecoded")] long? FramesDecoded = null,
+    [property: JsonPropertyName("avgDecodeTimeMs")] double? AvgDecodeTimeMs = null,
+    [property: JsonPropertyName("renderedFps")] double? RenderedFps = null,
+    [property: JsonPropertyName("framesDropped")] long? FramesDropped = null);

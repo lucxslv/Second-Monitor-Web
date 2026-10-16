@@ -160,7 +160,10 @@ els.displaySelect.addEventListener('change', updatePlacementVisibility);
 
 signaling.on('webrtc_offer', async (msg) => {
   try {
-    stateMachine.transitionTo(SessionStates.Negotiating, 'Received SDP offer from Windows Agent');
+    const isRestart = shouldPerformIceRestart(msg);
+    if (!isRestart) {
+      stateMachine.transitionTo(SessionStates.Negotiating, 'Received SDP offer from Windows Agent');
+    }
     if (typeof msg.inputEnabled === 'boolean') {
       inputController.setEnabled(msg.inputEnabled, false);
     }
@@ -173,7 +176,7 @@ signaling.on('webrtc_offer', async (msg) => {
       showError(`Info: ${msg.virtualDisplayStatusMessage}`);
     }
     const activeTransportPolicy = determineIceTransportPolicy(msg, iceTransportPolicy);
-    const answerSdp = await receiver.handleOfferAndCreateAnswer(msg.sdp, iceServers, activeTransportPolicy);
+    const answerSdp = await receiver.handleOfferAndCreateAnswer(msg.sdp, iceServers, activeTransportPolicy, isRestart);
     signaling.send({
       type: 'webrtc_answer',
       sessionToken,
@@ -249,11 +252,7 @@ function startMetricsReporting() {
       const report = await pc.getStats();
       const { payload, nextSample } = parseWebRtcStatsReport(report.values(), prevStatsSample, Date.now());
       prevStatsSample = nextSample;
-      signaling.send({
-        type: 'client_metrics',
-        sessionToken,
-        ...payload
-      });
+      signaling.send(buildClientMetricsPayload(sessionToken, payload));
     } catch {
       // Ignore stats failure during teardown
     }

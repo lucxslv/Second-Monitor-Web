@@ -70,6 +70,7 @@ test('parseWebRtcStatsReport separates transport, decode, and render stages with
       kind: 'video',
       jitter: 0.0025, // 2.5 ms
       packetsLost: 1,
+      packetsReceived: 2400,
       bytesReceived: 250000,
       framesDecoded: 100,
       totalDecodeTime: 0.32, // 320 ms total
@@ -89,6 +90,7 @@ test('parseWebRtcStatsReport separates transport, decode, and render stages with
   assert.equal(payload.rttMs, 18);
   assert.equal(payload.jitterMs, 2.5);
   assert.equal(payload.packetsLost, 1);
+  assert.equal(payload.packetsReceived, 2400);
   assert.equal(payload.bitrateKbps, 1000); // (125000 bytes * 8) / 1000 ms = 1000 kbps
   assert.equal(payload.framesDecoded, 100);
   assert.equal(payload.avgDecodeTimeMs, 4);

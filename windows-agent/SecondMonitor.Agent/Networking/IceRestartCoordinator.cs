@@ -86,13 +86,17 @@ public sealed class IceRestartCoordinator : IIceRestartCoordinator
         {
             await HandleConnectedStateAsync().ConfigureAwait(false);
         }
+        else if (normalized == "failed" || normalized == "closed")
+        {
+            CancelActiveRecovery();
+        }
     }
 
     private async Task HandleDisconnectedStateAsync(CancellationToken ct)
     {
         lock (_syncLock)
         {
-            if (_sessionManager.CurrentState != SessionState.Connected)
+            if (_isRecovering || (_sessionManager.CurrentState != SessionState.Connected && _sessionManager.CurrentState != SessionState.Recovering))
             {
                 return;
             }
@@ -102,7 +106,10 @@ public sealed class IceRestartCoordinator : IIceRestartCoordinator
         }
 
         _logger.LogWarning("WebRTC transport transitório 'disconnected' detectado. Iniciando Fase 1 de ICE Restart.");
-        await _sessionManager.HandleTransportDisconnectedAsync(_sessionManager.GenerationId, DateTimeOffset.UtcNow).ConfigureAwait(false);
+        if (_sessionManager.CurrentState == SessionState.Connected)
+        {
+            await _sessionManager.HandleTransportDisconnectedAsync(_sessionManager.GenerationId, DateTimeOffset.UtcNow).ConfigureAwait(false);
+        }
 
         // Dispara oferta de ICE Restart (Fase 1: Direto / STUN)
         if (OnIceRestartOfferRequired is not null)
@@ -193,7 +200,7 @@ public sealed class IceRestartCoordinator : IIceRestartCoordinator
             CancelActiveRecoveryInternal();
         }
 
-        if (wasRecovering)
+        if (wasRecovering && _sessionManager.CurrentState == SessionState.Recovering)
         {
             _logger.LogInformation("Conexão WebRTC restabelecida com sucesso dentro do grace period.");
             await _sessionManager.HandleTransportRestoredAsync(_sessionManager.GenerationId, DateTimeOffset.UtcNow).ConfigureAwait(false);

@@ -2,6 +2,7 @@ export function parseWebRtcStatsReport(statsIterable, previousSample, nowMs = Da
   let rttMs = null;
   let jitterMs = null;
   let packetsLost = null;
+  let packetsReceived = null;
   let bitrateKbps = null;
   let framesDecoded = null;
   let avgDecodeTimeMs = null;
@@ -24,6 +25,9 @@ export function parseWebRtcStatsReport(statsIterable, previousSample, nowMs = Da
       }
       if (typeof stat.packetsLost === 'number') {
         packetsLost = stat.packetsLost;
+      }
+      if (typeof stat.packetsReceived === 'number') {
+        packetsReceived = stat.packetsReceived;
       }
       if (typeof stat.bytesReceived === 'number') {
         currentBytesReceived = stat.bytesReceived;
@@ -81,6 +85,7 @@ export function parseWebRtcStatsReport(statsIterable, previousSample, nowMs = Da
       rttMs,
       jitterMs,
       packetsLost,
+      packetsReceived,
       bitrateKbps,
       framesDecoded,
       avgDecodeTimeMs,

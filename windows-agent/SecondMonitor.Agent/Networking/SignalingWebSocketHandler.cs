@@ -522,6 +522,8 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             {
                 var lease = await _sessionManager.BeginNegotiationAsync(sessionToken, targetDisplayIndex, width, height, fps, nowUtc).ConfigureAwait(false);
 
+                _adaptiveQualityController?.Reset();
+                _iceRestartCoordinator?.CancelActiveRecovery();
                 await TeardownStreamSessionInternalAsync().ConfigureAwait(false);
                 _iceQueue.Reset();
                 _sessionManager.RegisterTeardownCallback(TeardownStreamSessionAsync);
@@ -546,7 +548,11 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                     _ = HandlePeerConnectionStateTransitionAsync(generationId, state);
                 };
 
-                var iceServers = _iceConfigService.BuildClientIceServers(lease.SessionId, nowUtc);
+                var iceServers = _turnCredentialsProvider != null
+                    ? _turnCredentialsProvider.GetIceServersForSession(lease.SessionId)
+                        .Select(s => new IceServerDto(s.Urls, s.Username, s.Credential))
+                        .ToList()
+                    : _iceConfigService.BuildClientIceServers(lease.SessionId, nowUtc);
                 string offerSdp = await streamSession.InitializeAndCreateOfferAsync(
                     lease.DisplayIndex,
                     lease.Width,
@@ -671,6 +677,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             RttMs: root.TryGetProperty("rttMs", out var rtt) && rtt.TryGetDouble(out double rttVal) ? rttVal : null,
             JitterMs: root.TryGetProperty("jitterMs", out var jit) && jit.TryGetDouble(out double jitVal) ? jitVal : null,
             PacketsLost: root.TryGetProperty("packetsLost", out var pl) && pl.TryGetInt64(out long plVal) ? plVal : null,
+            PacketsReceived: root.TryGetProperty("packetsReceived", out var pr) && pr.TryGetInt64(out long prVal) ? prVal : null,
             BitrateKbps: root.TryGetProperty("bitrateKbps", out var br) && br.TryGetDouble(out double brVal) ? brVal : null,
             FramesDecoded: root.TryGetProperty("framesDecoded", out var fd) && fd.TryGetInt64(out long fdVal) ? fdVal : null,
             AvgDecodeTimeMs: root.TryGetProperty("avgDecodeTimeMs", out var ad) && ad.TryGetDouble(out double adVal) ? adVal : null,
@@ -685,7 +692,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 RttMs: payload.RttMs ?? 0,
                 JitterMs: payload.JitterMs ?? 0,
                 PacketsLost: payload.PacketsLost ?? 0,
-                PacketsReceived: root.TryGetProperty("packetsReceived", out var pr) && pr.TryGetInt64(out long prVal) ? prVal : 0,
+                PacketsReceived: payload.PacketsReceived ?? 0,
                 FramesDecoded: payload.FramesDecoded ?? 0,
                 FramesDropped: payload.FramesDropped ?? 0,
                 RenderedFps: payload.RenderedFps ?? 0,
@@ -699,7 +706,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                     eval.CurrentProfile.TargetFps,
                     ct).ConfigureAwait(false);
 
-                _ = SendAsyncJsonToActiveSocket(new
+                await SendAsyncJsonToActiveSocket(new
                 {
                     type = "quality_changed",
                     profile = (int)eval.CurrentProfile.Level,
@@ -707,7 +714,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                     targetBitrateKbps = eval.CurrentProfile.TargetBitrateKbps,
                     targetFps = eval.CurrentProfile.TargetFps,
                     reason = eval.Reason
-                });
+                }).ConfigureAwait(false);
             }
         }
 
@@ -737,34 +744,32 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     private async Task HandlePeerConnectionStateTransitionAsync(long generationId, string state)
     {
         DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+        switch (state)
+        {
+            case "connected":
+                if (_sessionManager.CurrentState == SessionState.Recovering)
+                {
+                    await _sessionManager.HandleTransportRestoredAsync(generationId, nowUtc).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _sessionManager.MarkConnectedAsync(generationId).ConfigureAwait(false);
+                }
+                break;
+
+            case "disconnected":
+                await _sessionManager.HandleTransportDisconnectedAsync(generationId, nowUtc).ConfigureAwait(false);
+                break;
+
+            case "failed":
+            case "closed":
+                await _sessionManager.HandleTransportFailedAsync(generationId, $"WebRTC state changed to {state}").ConfigureAwait(false);
+                break;
+        }
+
         if (_iceRestartCoordinator is not null)
         {
             await _iceRestartCoordinator.NotifyConnectionStateChangedAsync(state, CancellationToken.None).ConfigureAwait(false);
-        }
-        else
-        {
-            switch (state)
-            {
-                case "connected":
-                    if (_sessionManager.CurrentState == SessionState.Recovering)
-                    {
-                        await _sessionManager.HandleTransportRestoredAsync(generationId, nowUtc).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        await _sessionManager.MarkConnectedAsync(generationId).ConfigureAwait(false);
-                    }
-                    break;
-
-                case "disconnected":
-                    await _sessionManager.HandleTransportDisconnectedAsync(generationId, nowUtc).ConfigureAwait(false);
-                    break;
-
-                case "failed":
-                case "closed":
-                    await _sessionManager.HandleTransportFailedAsync(generationId, $"WebRTC state changed to {state}").ConfigureAwait(false);
-                    break;
-            }
         }
 
         await SendAsyncJsonToActiveSocket(new
@@ -887,6 +892,8 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
 
     private async Task TeardownStreamSessionInternalAsync()
     {
+        _iceRestartCoordinator?.CancelActiveRecovery();
+        _adaptiveQualityController?.Reset();
         _iceQueue.Reset();
         var session = _activeStreamSession;
         _activeStreamSession = null;

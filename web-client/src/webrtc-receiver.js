@@ -19,51 +19,67 @@ export class WebRtcReceiver {
     return this.#pc;
   }
 
-  async handleOfferAndCreateAnswer(sdpOffer, iceServers, iceTransportPolicy = 'all') {
-    this.close();
+  async handleOfferAndCreateAnswer(sdpOffer, iceServers, iceTransportPolicy = 'all', isIceRestart = false) {
+    let pc = this.#pc;
 
-    const config = {
-      iceServers: iceServers || [{ urls: ['stun:stun.l.google.com:19302'] }],
-      iceTransportPolicy: iceTransportPolicy === 'relay' ? 'relay' : 'all'
-    };
-
-    const pc = new RTCPeerConnection(config);
-    this.#pc = pc;
-
-    pc.ondatachannel = (event) => {
-      const channel = event.channel;
-      if (channel && channel.label === 'control' && this.#onDataChannel) {
-        this.#onDataChannel(channel);
-      }
-    };
-
-    pc.onicecandidate = (event) => {
-      if (event.candidate && this.#onLocalCandidate) {
-        this.#onLocalCandidate({
-          candidate: event.candidate.candidate,
-          sdpMid: event.candidate.sdpMid ?? '0',
-          sdpMLineIndex: event.candidate.sdpMLineIndex ?? 0
-        });
-      }
-    };
-
-    pc.onconnectionstatechange = () => {
-      if (this.#onConnectionState) {
-        this.#onConnectionState(pc.connectionState);
-      }
-    };
-
-    pc.ontrack = (event) => {
-      if (this.#videoElement) {
-        if (event.streams && event.streams[0]) {
-          this.#videoElement.srcObject = event.streams[0];
-        } else {
-          const stream = new MediaStream([event.track]);
-          this.#videoElement.srcObject = stream;
+    if (isIceRestart && pc && pc.signalingState !== 'closed') {
+      if (typeof pc.setConfiguration === 'function') {
+        try {
+          pc.setConfiguration({
+            iceServers: iceServers || [{ urls: ['stun:stun.l.google.com:19302'] }],
+            iceTransportPolicy: iceTransportPolicy === 'relay' ? 'relay' : 'all'
+          });
+        } catch {
+          // Fallback if browser environment restricts setConfiguration
         }
-        this.#videoElement.play().catch(() => {});
       }
-    };
+      this.#iceQueue.reset();
+    } else {
+      this.close();
+
+      const config = {
+        iceServers: iceServers || [{ urls: ['stun:stun.l.google.com:19302'] }],
+        iceTransportPolicy: iceTransportPolicy === 'relay' ? 'relay' : 'all'
+      };
+
+      pc = new RTCPeerConnection(config);
+      this.#pc = pc;
+
+      pc.ondatachannel = (event) => {
+        const channel = event.channel;
+        if (channel && channel.label === 'control' && this.#onDataChannel) {
+          this.#onDataChannel(channel);
+        }
+      };
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate && this.#onLocalCandidate) {
+          this.#onLocalCandidate({
+            candidate: event.candidate.candidate,
+            sdpMid: event.candidate.sdpMid ?? '0',
+            sdpMLineIndex: event.candidate.sdpMLineIndex ?? 0
+          });
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (this.#onConnectionState) {
+          this.#onConnectionState(pc.connectionState);
+        }
+      };
+
+      pc.ontrack = (event) => {
+        if (this.#videoElement) {
+          if (event.streams && event.streams[0]) {
+            this.#videoElement.srcObject = event.streams[0];
+          } else {
+            const stream = new MediaStream([event.track]);
+            this.#videoElement.srcObject = stream;
+          }
+          this.#videoElement.play().catch(() => {});
+        }
+      };
+    }
 
     await pc.setRemoteDescription({ type: 'offer', sdp: sdpOffer });
 

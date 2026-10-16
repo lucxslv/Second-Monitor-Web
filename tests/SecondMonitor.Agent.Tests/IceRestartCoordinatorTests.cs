@@ -150,4 +150,25 @@ public sealed class IceRestartCoordinatorTests
         Assert.False(phase2RelayFired);
         Assert.True(coordinator.IsRecovering);
     }
+
+    [Theory]
+    [InlineData("failed")]
+    [InlineData("closed")]
+    public async Task NotifyConnectionStateChanged_WhenFailedOrClosed_CancelsRecovery(string terminalState)
+    {
+        var options = new AgentOptions();
+        var (sessionManager, _) = await CreateConnectedSessionManagerAsync(options);
+
+        var coordinator = new IceRestartCoordinator(
+            sessionManager,
+            Options.Create(options),
+            NullLogger<IceRestartCoordinator>.Instance);
+
+        await coordinator.NotifyConnectionStateChangedAsync("disconnected", CancellationToken.None);
+        Assert.True(coordinator.IsRecovering);
+
+        await coordinator.NotifyConnectionStateChangedAsync(terminalState, CancellationToken.None);
+        Assert.False(coordinator.IsRecovering);
+        Assert.Equal(0, coordinator.CurrentRecoveryPhase);
+    }
 }
