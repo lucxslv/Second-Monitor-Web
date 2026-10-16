@@ -1,0 +1,593 @@
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using SecondMonitor.Agent.Capture;
+using SecondMonitor.Agent.Configuration;
+using SecondMonitor.Agent.Session;
+
+namespace SecondMonitor.Agent.Networking;
+
+public sealed class SignalingResponseEnvelope
+{
+    [JsonPropertyName("type")]
+    public required string Type { get; init; }
+
+    [JsonPropertyName("success")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Success { get; init; }
+
+    [JsonPropertyName("sessionId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SessionId { get; init; }
+
+    [JsonPropertyName("sessionToken")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SessionToken { get; init; }
+
+    [JsonPropertyName("expiresAtUtc")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? ExpiresAtUtc { get; init; }
+
+    [JsonPropertyName("displays")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<DisplayDto>? Displays { get; init; }
+
+    [JsonPropertyName("iceServers")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<IceServerDto>? IceServers { get; init; }
+
+    [JsonPropertyName("iceTransportPolicy")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? IceTransportPolicy { get; init; }
+
+    [JsonPropertyName("sdp")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Sdp { get; init; }
+
+    [JsonPropertyName("state")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? State { get; init; }
+
+    [JsonPropertyName("queued")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Queued { get; init; }
+
+    [JsonPropertyName("drainedIceCandidatesCount")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DrainedIceCandidatesCount { get; init; }
+
+    [JsonPropertyName("metrics")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StageMetricsSnapshot? Metrics { get; init; }
+
+    [JsonPropertyName("errorCode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ErrorCode { get; init; }
+
+    [JsonPropertyName("message")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Message { get; init; }
+
+    [JsonPropertyName("retryAfterSeconds")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? RetryAfterSeconds { get; init; }
+
+    [JsonIgnore]
+    public bool ShouldCloseConnection { get; init; }
+}
+
+public sealed class SignalingWebSocketHandler : IAsyncDisposable
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    private readonly AgentOptions _options;
+    private readonly SessionManager _sessionManager;
+    private readonly IceServerConfigurationService _iceConfigService;
+    private readonly CompositeScreenCaptureFactory _captureFactory;
+    private readonly PerformanceMetricsCollector _metricsCollector;
+    private readonly IVideoStreamSessionFactory _streamSessionFactory;
+    private readonly PendingIceCandidateQueue _iceQueue = new(maxCapacity: 64);
+    private readonly SemaphoreSlim _sessionSwitchLock = new(1, 1);
+
+    private IVideoStreamSession? _activeStreamSession;
+    private WebSocket? _activeSocket;
+
+    public SignalingWebSocketHandler(
+        AgentOptions options,
+        SessionManager sessionManager,
+        IceServerConfigurationService iceConfigService,
+        CompositeScreenCaptureFactory captureFactory,
+        PerformanceMetricsCollector metricsCollector,
+        IVideoStreamSessionFactory streamSessionFactory)
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
+        _iceConfigService = iceConfigService ?? throw new ArgumentNullException(nameof(iceConfigService));
+        _captureFactory = captureFactory ?? throw new ArgumentNullException(nameof(captureFactory));
+        _metricsCollector = metricsCollector ?? throw new ArgumentNullException(nameof(metricsCollector));
+        _streamSessionFactory = streamSessionFactory ?? throw new ArgumentNullException(nameof(streamSessionFactory));
+
+        _sessionManager.RegisterTeardownCallback(TeardownStreamSessionAsync);
+    }
+
+    public bool IsOriginAllowed(string? originHeader, string hostHeader)
+    {
+        if (string.IsNullOrWhiteSpace(originHeader))
+        {
+            return true;
+        }
+
+        if (!Uri.TryCreate(originHeader, UriKind.Absolute, out var originUri))
+        {
+            return false;
+        }
+
+        string originAuthority = originUri.Authority;
+        if (string.Equals(originAuthority, hostHeader, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(originUri.Host, hostHeader.Split(':')[0], StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (_options.AllowedOrigins.Any(allowed =>
+                string.Equals(allowed.TrimEnd('/'), originHeader.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    public async Task<SignalingResponseEnvelope> ProcessMessageAsync(
+        string clientIp,
+        string rawJson,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(rawJson))
+        {
+            return ErrorResponse("INVALID_PAYLOAD", "Message payload cannot be empty.", shouldClose: true);
+        }
+
+        int byteCount = Encoding.UTF8.GetByteCount(rawJson);
+        if (byteCount > _options.MaxWebSocketPayloadBytes)
+        {
+            return ErrorResponse("PAYLOAD_TOO_LARGE", $"Payload exceeds maximum allowed {_options.MaxWebSocketPayloadBytes} bytes.", shouldClose: true);
+        }
+
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(rawJson);
+        }
+        catch (JsonException)
+        {
+            return ErrorResponse("INVALID_JSON", "Malformed JSON message.", shouldClose: true);
+        }
+
+        using (doc)
+        {
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("type", out var typeProp) ||
+                typeProp.ValueKind != JsonValueKind.String)
+            {
+                return ErrorResponse("MISSING_TYPE", "Message must be a JSON object with a string 'type' field.", shouldClose: true);
+            }
+
+            string messageType = typeProp.GetString() ?? string.Empty;
+            DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+
+            if (string.Equals(messageType, "auth_request", StringComparison.Ordinal))
+            {
+                return await HandleAuthRequestAsync(clientIp, root, nowUtc).ConfigureAwait(false);
+            }
+
+            // Todos os comandos subsequentes exigem sessionToken válido (Teste 5 / Seção 4.3 da Spec)
+            string? sessionToken = root.TryGetProperty("sessionToken", out var tokenProp) && tokenProp.ValueKind == JsonValueKind.String
+                ? tokenProp.GetString()
+                : null;
+
+            if (!_sessionManager.ValidateToken(sessionToken, nowUtc))
+            {
+                return ErrorResponse("UNAUTHORIZED", "Valid sessionToken is required for this command.", shouldClose: true);
+            }
+
+            return messageType switch
+            {
+                "start_session" => await HandleStartSessionAsync(sessionToken!, root, nowUtc, ct).ConfigureAwait(false),
+                "webrtc_answer" => await HandleWebRtcAnswerAsync(root, ct).ConfigureAwait(false),
+                "ice_candidate" => await HandleRemoteIceCandidateAsync(root, ct).ConfigureAwait(false),
+                "client_metrics" => await HandleClientMetricsAsync(root, ct).ConfigureAwait(false),
+                "session_end" => await HandleSessionEndAsync(sessionToken!).ConfigureAwait(false),
+                _ => ErrorResponse("UNKNOWN_COMMAND", $"Unsupported message type '{messageType}'.", shouldClose: false)
+            };
+        }
+    }
+
+    private async Task<SignalingResponseEnvelope> HandleAuthRequestAsync(
+        string clientIp,
+        JsonElement root,
+        DateTimeOffset nowUtc)
+    {
+        string? pin = root.TryGetProperty("pin", out var pinProp) && pinProp.ValueKind == JsonValueKind.String
+            ? pinProp.GetString()
+            : null;
+        string? clientName = root.TryGetProperty("clientName", out var nameProp) && nameProp.ValueKind == JsonValueKind.String
+            ? nameProp.GetString()
+            : "Chromebook-Web";
+
+        var authResult = await _sessionManager.AuthenticateAsync(clientIp, pin, clientName, nowUtc).ConfigureAwait(false);
+        if (!authResult.Success || authResult.SessionId is null || authResult.SessionToken is null)
+        {
+            return new SignalingResponseEnvelope
+            {
+                Type = "auth_response",
+                Success = false,
+                ErrorCode = authResult.ErrorCode ?? "AUTH_FAILED",
+                Message = authResult.ErrorMessage ?? "Authentication failed.",
+                RetryAfterSeconds = Math.Round(authResult.RetryAfter.TotalSeconds, 1),
+                ShouldCloseConnection = authResult.ErrorCode == "RATE_LIMITED"
+            };
+        }
+
+        _iceQueue.Reset();
+        await using var tempCapture = _captureFactory.CreateCaptureSource();
+        var displays = tempCapture.GetAvailableDisplays()
+            .Select(d => new DisplayDto(d.Index, d.Name, d.Width, d.Height, d.IsPrimary))
+            .ToArray();
+
+        var iceServers = _iceConfigService.BuildClientIceServers(authResult.SessionId, nowUtc);
+
+        return new SignalingResponseEnvelope
+        {
+            Type = "auth_response",
+            Success = true,
+            SessionId = authResult.SessionId,
+            SessionToken = authResult.SessionToken,
+            ExpiresAtUtc = authResult.ExpiresAtUtc,
+            Displays = displays,
+            IceServers = iceServers,
+            IceTransportPolicy = _options.IceTransportPolicy
+        };
+    }
+
+    private async Task<SignalingResponseEnvelope> HandleStartSessionAsync(
+        string sessionToken,
+        JsonElement root,
+        DateTimeOffset nowUtc,
+        CancellationToken ct)
+    {
+        int displayIndex = root.TryGetProperty("displayIndex", out var dProp) && dProp.TryGetInt32(out int dVal) ? dVal : 0;
+        int width = root.TryGetProperty("width", out var wProp) && wProp.TryGetInt32(out int wVal) ? wVal : _options.DefaultWidth;
+        int height = root.TryGetProperty("height", out var hProp) && hProp.TryGetInt32(out int hVal) ? hVal : _options.DefaultHeight;
+        int fps = root.TryGetProperty("fps", out var fProp) && fProp.TryGetInt32(out int fVal) ? fVal : _options.DefaultFps;
+
+        var lease = await _sessionManager.BeginNegotiationAsync(sessionToken, displayIndex, width, height, fps, nowUtc).ConfigureAwait(false);
+
+        await _sessionSwitchLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await TeardownStreamSessionInternalAsync().ConfigureAwait(false);
+            _iceQueue.Reset();
+            _sessionManager.RegisterTeardownCallback(TeardownStreamSessionAsync);
+
+            var streamSession = _streamSessionFactory.CreateSession();
+            long generationId = lease.GenerationId;
+
+            streamSession.OnLocalIceCandidate += candidate =>
+            {
+                _ = SendAsyncJsonToActiveSocket(new
+                {
+                    type = "ice_candidate",
+                    sessionId = lease.SessionId,
+                    candidate = candidate.Candidate,
+                    sdpMid = candidate.SdpMid,
+                    sdpMLineIndex = candidate.SdpMLineIndex
+                });
+            };
+
+            streamSession.OnConnectionStateChanged += state =>
+            {
+                _ = HandlePeerConnectionStateTransitionAsync(generationId, state);
+            };
+
+            var iceServers = _iceConfigService.BuildClientIceServers(lease.SessionId, nowUtc);
+            string offerSdp = await streamSession.InitializeAndCreateOfferAsync(
+                lease.DisplayIndex,
+                lease.Width,
+                lease.Height,
+                lease.Fps,
+                iceServers,
+                _options.IceTransportPolicy,
+                ct).ConfigureAwait(false);
+
+            _activeStreamSession = streamSession;
+
+            return new SignalingResponseEnvelope
+            {
+                Type = "webrtc_offer",
+                SessionId = lease.SessionId,
+                Sdp = offerSdp,
+                State = _sessionManager.CurrentState.ToString()
+            };
+        }
+        finally
+        {
+            _sessionSwitchLock.Release();
+        }
+    }
+
+    private async Task<SignalingResponseEnvelope> HandleWebRtcAnswerAsync(
+        JsonElement root,
+        CancellationToken ct)
+    {
+        if (!root.TryGetProperty("sdp", out var sdpProp) || sdpProp.ValueKind != JsonValueKind.String)
+        {
+            return ErrorResponse("MISSING_SDP", "Field 'sdp' is required for webrtc_answer.", shouldClose: false);
+        }
+
+        string sdpAnswer = sdpProp.GetString() ?? string.Empty;
+
+        await _sessionSwitchLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_activeStreamSession is null)
+            {
+                return ErrorResponse("NO_ACTIVE_OFFER", "No active WebRTC offer to answer.", shouldClose: false);
+            }
+
+            await _activeStreamSession.ApplyRemoteAnswerAsync(sdpAnswer, ct).ConfigureAwait(false);
+            var drained = _iceQueue.MarkRemoteDescriptionSetAndDrain();
+            foreach (var candidate in drained)
+            {
+                await _activeStreamSession.AddRemoteIceCandidateAsync(candidate, ct).ConfigureAwait(false);
+            }
+
+            return new SignalingResponseEnvelope
+            {
+                Type = "answer_ack",
+                DrainedIceCandidatesCount = drained.Count,
+                State = _sessionManager.CurrentState.ToString()
+            };
+        }
+        finally
+        {
+            _sessionSwitchLock.Release();
+        }
+    }
+
+    private async Task<SignalingResponseEnvelope> HandleRemoteIceCandidateAsync(
+        JsonElement root,
+        CancellationToken ct)
+    {
+        string candidateStr = root.TryGetProperty("candidate", out var cProp) && cProp.ValueKind == JsonValueKind.String
+            ? cProp.GetString() ?? string.Empty
+            : string.Empty;
+        string? sdpMid = root.TryGetProperty("sdpMid", out var mProp) && mProp.ValueKind == JsonValueKind.String
+            ? mProp.GetString()
+            : "0";
+        int? sdpMLineIndex = root.TryGetProperty("sdpMLineIndex", out var idxProp) && idxProp.TryGetInt32(out int idxVal)
+            ? idxVal
+            : 0;
+
+        var dto = new IceCandidateDto(candidateStr, sdpMid, sdpMLineIndex);
+
+        if (_iceQueue.EnqueueOrReady(dto, out var immediateCandidate) && immediateCandidate is not null)
+        {
+            if (_activeStreamSession is not null)
+            {
+                await _activeStreamSession.AddRemoteIceCandidateAsync(immediateCandidate, ct).ConfigureAwait(false);
+            }
+
+            return new SignalingResponseEnvelope
+            {
+                Type = "ice_ack",
+                Queued = false
+            };
+        }
+
+        return new SignalingResponseEnvelope
+        {
+            Type = "ice_ack",
+            Queued = true
+        };
+    }
+
+    private async Task<SignalingResponseEnvelope> HandleClientMetricsAsync(
+        JsonElement root,
+        CancellationToken ct)
+    {
+        var payload = new ClientMetricsPayload(
+            RttMs: root.TryGetProperty("rttMs", out var rtt) && rtt.TryGetDouble(out double rttVal) ? rttVal : null,
+            JitterMs: root.TryGetProperty("jitterMs", out var jit) && jit.TryGetDouble(out double jitVal) ? jitVal : null,
+            PacketsLost: root.TryGetProperty("packetsLost", out var pl) && pl.TryGetInt64(out long plVal) ? plVal : null,
+            BitrateKbps: root.TryGetProperty("bitrateKbps", out var br) && br.TryGetDouble(out double brVal) ? brVal : null,
+            FramesDecoded: root.TryGetProperty("framesDecoded", out var fd) && fd.TryGetInt64(out long fdVal) ? fdVal : null,
+            AvgDecodeTimeMs: root.TryGetProperty("avgDecodeTimeMs", out var ad) && ad.TryGetDouble(out double adVal) ? adVal : null,
+            RenderedFps: root.TryGetProperty("renderedFps", out var rfps) && rfps.TryGetDouble(out double rfpsVal) ? rfpsVal : null,
+            FramesDropped: root.TryGetProperty("framesDropped", out var fdrop) && fdrop.TryGetInt64(out long fdropVal) ? fdropVal : null);
+
+        _metricsCollector.UpdateClientStats(payload);
+        string sessionId = _sessionManager.ActiveSessionId ?? "default";
+        var snapshot = await _metricsCollector.EmitSnapshotAsync(sessionId, ct).ConfigureAwait(false);
+
+        return new SignalingResponseEnvelope
+        {
+            Type = "server_metrics",
+            SessionId = sessionId,
+            Metrics = snapshot,
+            State = _sessionManager.CurrentState.ToString()
+        };
+    }
+
+    private async Task<SignalingResponseEnvelope> HandleSessionEndAsync(string sessionToken)
+    {
+        await _sessionManager.EndSessionAsync(sessionToken).ConfigureAwait(false);
+        return new SignalingResponseEnvelope
+        {
+            Type = "session_ended",
+            State = SessionState.Disconnected.ToString(),
+            ShouldCloseConnection = true
+        };
+    }
+
+    private async Task HandlePeerConnectionStateTransitionAsync(long generationId, string state)
+    {
+        DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+        switch (state)
+        {
+            case "connected":
+                if (_sessionManager.CurrentState == SessionState.Recovering)
+                {
+                    await _sessionManager.HandleTransportRestoredAsync(generationId, nowUtc).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _sessionManager.MarkConnectedAsync(generationId).ConfigureAwait(false);
+                }
+                break;
+
+            case "disconnected":
+                await _sessionManager.HandleTransportDisconnectedAsync(generationId, nowUtc).ConfigureAwait(false);
+                break;
+
+            case "failed":
+            case "closed":
+                await _sessionManager.HandleTransportFailedAsync(generationId, $"WebRTC state changed to {state}").ConfigureAwait(false);
+                break;
+        }
+
+        await SendAsyncJsonToActiveSocket(new
+        {
+            type = "session_state",
+            state = _sessionManager.CurrentState.ToString()
+        }).ConfigureAwait(false);
+    }
+
+    public async Task HandleWebSocketConnectionAsync(HttpContext context, WebSocket webSocket, CancellationToken ct)
+    {
+        string clientIp = context.Connection.RemoteIpAddress?.ToString() ?? "127.0.0.1";
+        _activeSocket = webSocket;
+
+        byte[] receiveBuffer = new byte[16 * 1024];
+        using var ms = new MemoryStream();
+
+        try
+        {
+            while (webSocket.State == WebSocketState.Open && !ct.IsCancellationRequested)
+            {
+                ms.SetLength(0);
+                WebSocketReceiveResult result;
+                do
+                {
+                    result = await webSocket.ReceiveAsync(new ArraySegment<byte>(receiveBuffer), ct).ConfigureAwait(false);
+                    if (result.MessageType == WebSocketMessageType.Close)
+                    {
+                        await webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Client closed", CancellationToken.None).ConfigureAwait(false);
+                        return;
+                    }
+
+                    ms.Write(receiveBuffer, 0, result.Count);
+                    if (ms.Length > _options.MaxWebSocketPayloadBytes)
+                    {
+                        var err = ErrorResponse("PAYLOAD_TOO_LARGE", "Message exceeds maximum payload size.", shouldClose: true);
+                        await SendEnvelopeAsync(webSocket, err, ct).ConfigureAwait(false);
+                        await webSocket.CloseAsync(WebSocketCloseStatus.MessageTooBig, "Payload too large", CancellationToken.None).ConfigureAwait(false);
+                        return;
+                    }
+                } while (!result.EndOfMessage);
+
+                string rawJson = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                var response = await ProcessMessageAsync(clientIp, rawJson, ct).ConfigureAwait(false);
+                await SendEnvelopeAsync(webSocket, response, ct).ConfigureAwait(false);
+
+                if (response.ShouldCloseConnection && webSocket.State == WebSocketState.Open)
+                {
+                    await webSocket.CloseAsync(WebSocketCloseStatus.PolicyViolation, response.ErrorCode ?? "Closed", CancellationToken.None).ConfigureAwait(false);
+                    return;
+                }
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeSocket, webSocket))
+            {
+                _activeSocket = null;
+            }
+        }
+    }
+
+    private async Task SendEnvelopeAsync(WebSocket socket, SignalingResponseEnvelope envelope, CancellationToken ct)
+    {
+        if (socket.State != WebSocketState.Open)
+        {
+            return;
+        }
+
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(envelope, JsonOptions);
+        await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+    }
+
+    private async Task SendAsyncJsonToActiveSocket(object payload)
+    {
+        var socket = _activeSocket;
+        if (socket is null || socket.State != WebSocketState.Open)
+        {
+            return;
+        }
+
+        try
+        {
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
+            await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Ignore write errors on closing sockets
+        }
+    }
+
+    private async Task TeardownStreamSessionAsync()
+    {
+        await _sessionSwitchLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await TeardownStreamSessionInternalAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _sessionSwitchLock.Release();
+        }
+    }
+
+    private async Task TeardownStreamSessionInternalAsync()
+    {
+        _iceQueue.Reset();
+        var session = _activeStreamSession;
+        _activeStreamSession = null;
+        if (session is not null)
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static SignalingResponseEnvelope ErrorResponse(string code, string message, bool shouldClose) =>
+        new()
+        {
+            Type = "error",
+            ErrorCode = code,
+            Message = message,
+            ShouldCloseConnection = shouldClose
+        };
+
+    public async ValueTask DisposeAsync()
+    {
+        await TeardownStreamSessionAsync().ConfigureAwait(false);
+        _sessionSwitchLock.Dispose();
+    }
+}
