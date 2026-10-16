@@ -1,5 +1,8 @@
 using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
 using SecondMonitor.Agent.Capture;
+using SecondMonitor.Agent.Input;
 using SecondMonitor.Agent.Session;
 using SIPSorcery.Net;
 using SIPSorceryMedia.Abstractions;
@@ -12,28 +15,43 @@ public sealed class SipsorceryVideoStreamSessionFactory : IVideoStreamSessionFac
     private readonly CompositeScreenCaptureFactory _captureFactory;
     private readonly SessionManager _sessionManager;
     private readonly PerformanceMetricsCollector _metricsCollector;
+    private readonly IInputCommandChannel? _inputCommandChannel;
 
     public SipsorceryVideoStreamSessionFactory(
         CompositeScreenCaptureFactory captureFactory,
         SessionManager sessionManager,
-        PerformanceMetricsCollector metricsCollector)
+        PerformanceMetricsCollector metricsCollector,
+        IInputCommandChannel? inputCommandChannel = null)
     {
         _captureFactory = captureFactory;
         _sessionManager = sessionManager;
         _metricsCollector = metricsCollector;
+        _inputCommandChannel = inputCommandChannel;
     }
 
     public IVideoStreamSession CreateSession() =>
-        new SipsorceryVideoStreamSession(_captureFactory.CreateCaptureSource(), _sessionManager, _metricsCollector);
+        new SipsorceryVideoStreamSession(
+            _captureFactory.CreateCaptureSource(),
+            _sessionManager,
+            _metricsCollector,
+            _inputCommandChannel);
 }
 
 public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
 {
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+
     private readonly IScreenCaptureSource _captureSource;
     private readonly SessionManager _sessionManager;
     private readonly PerformanceMetricsCollector _metricsCollector;
+    private readonly IInputCommandChannel? _inputCommandChannel;
 
     private RTCPeerConnection? _peerConnection;
+    private RTCDataChannel? _controlDataChannel;
     private VideoEncoderEndPoint? _videoEncoderEndPoint;
     private CancellationTokenSource? _captureLoopCts;
     private Task? _captureLoopTask;
@@ -45,11 +63,13 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
     public SipsorceryVideoStreamSession(
         IScreenCaptureSource captureSource,
         SessionManager sessionManager,
-        PerformanceMetricsCollector metricsCollector)
+        PerformanceMetricsCollector metricsCollector,
+        IInputCommandChannel? inputCommandChannel = null)
     {
         _captureSource = captureSource ?? throw new ArgumentNullException(nameof(captureSource));
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
         _metricsCollector = metricsCollector ?? throw new ArgumentNullException(nameof(metricsCollector));
+        _inputCommandChannel = inputCommandChannel;
     }
 
     public async Task<string> InitializeAndCreateOfferAsync(
@@ -83,6 +103,16 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
             _videoEncoderEndPoint.GetVideoSourceFormats(),
             MediaStreamStatusEnum.SendOnly);
         _peerConnection.addTrack(videoTrack);
+
+        _controlDataChannel = await _peerConnection.createDataChannel(
+            "control",
+            new RTCDataChannelInit { ordered = true }).ConfigureAwait(false);
+
+        if (_controlDataChannel is not null)
+        {
+            _controlDataChannel.onmessage += HandleControlDataChannelMessage;
+            _controlDataChannel.onclose += () => _inputCommandChannel?.ReleaseAllPressedInputs();
+        }
 
         _videoEncoderEndPoint.OnVideoSourceEncodedSample += _peerConnection.SendVideo;
         _peerConnection.OnVideoFormatsNegotiated += formats =>
@@ -119,6 +149,43 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         _captureLoopTask = Task.Run(() => RunCaptureAndEncodeLoopAsync(width, height, fps, _captureLoopCts.Token), CancellationToken.None);
 
         return offer.sdp;
+    }
+
+    private void HandleControlDataChannelMessage(RTCDataChannel dc, DataChannelPayloadProtocols protocol, byte[] data)
+    {
+        if (_inputCommandChannel is null || data is null || data.Length == 0 || data.Length > 16384)
+        {
+            return;
+        }
+
+        try
+        {
+            var command = JsonSerializer.Deserialize<InputCommandDto>(data, JsonOptions);
+            if (command is null)
+            {
+                return;
+            }
+
+            var result = _inputCommandChannel.ProcessCommand(command, DateTimeOffset.UtcNow);
+            if (command.ClientTimestampMs.HasValue || !result.Accepted)
+            {
+                string ackJson = JsonSerializer.Serialize(new
+                {
+                    type = "input_ack",
+                    seq = command.Seq,
+                    success = result.Accepted,
+                    statusCode = result.StatusCode,
+                    inputProcessDurationMs = result.ProcessDurationMs,
+                    clientTimestampMs = result.EchoClientTimestampMs,
+                    inputEnabled = _inputCommandChannel.IsEnabled,
+                });
+                dc.send(ackJson);
+            }
+        }
+        catch
+        {
+            // Ignore malformed DataChannel frame without crashing WebRTC thread
+        }
     }
 
     public Task ApplyRemoteAnswerAsync(string sdpAnswer, CancellationToken ct)
@@ -197,7 +264,7 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                 _metricsCollector.RecordServerFrame(
                     frame.CaptureDurationMs,
                     encodeDurationMs,
-                     width,
+                    width,
                     height);
             }
         }
@@ -217,6 +284,8 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         {
             return;
         }
+
+        _inputCommandChannel?.ReleaseAllPressedInputs();
 
         if (_captureLoopCts is not null)
         {
@@ -238,6 +307,12 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
 
         await _captureSource.StopAsync().ConfigureAwait(false);
         await _captureSource.DisposeAsync().ConfigureAwait(false);
+
+        if (_controlDataChannel is not null)
+        {
+            _controlDataChannel.onmessage -= HandleControlDataChannelMessage;
+            _controlDataChannel = null;
+        }
 
         if (_videoEncoderEndPoint is not null && _peerConnection is not null)
         {

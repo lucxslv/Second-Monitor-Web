@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using SecondMonitor.Agent.Capture;
 using SecondMonitor.Agent.Configuration;
+using SecondMonitor.Agent.Input;
 using SecondMonitor.Agent.Session;
 
 namespace SecondMonitor.Agent.Networking;
@@ -61,6 +62,26 @@ public sealed class SignalingResponseEnvelope
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public StageMetricsSnapshot? Metrics { get; init; }
 
+    [JsonPropertyName("seq")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? Seq { get; init; }
+
+    [JsonPropertyName("statusCode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StatusCode { get; init; }
+
+    [JsonPropertyName("inputProcessDurationMs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? InputProcessDurationMs { get; init; }
+
+    [JsonPropertyName("clientTimestampMs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ClientTimestampMs { get; init; }
+
+    [JsonPropertyName("inputEnabled")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? InputEnabled { get; init; }
+
     [JsonPropertyName("errorCode")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ErrorCode { get; init; }
@@ -82,6 +103,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
@@ -91,6 +113,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     private readonly CompositeScreenCaptureFactory _captureFactory;
     private readonly PerformanceMetricsCollector _metricsCollector;
     private readonly IVideoStreamSessionFactory _streamSessionFactory;
+    private readonly IInputCommandChannel? _inputCommandChannel;
     private readonly PendingIceCandidateQueue _iceQueue = new(maxCapacity: 64);
     private readonly SemaphoreSlim _sessionSwitchLock = new(1, 1);
     private readonly SemaphoreSlim _socketSendLock = new(1, 1);
@@ -104,7 +127,8 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         IceServerConfigurationService iceConfigService,
         CompositeScreenCaptureFactory captureFactory,
         PerformanceMetricsCollector metricsCollector,
-        IVideoStreamSessionFactory streamSessionFactory)
+        IVideoStreamSessionFactory streamSessionFactory,
+        IInputCommandChannel? inputCommandChannel = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
@@ -112,6 +136,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         _captureFactory = captureFactory ?? throw new ArgumentNullException(nameof(captureFactory));
         _metricsCollector = metricsCollector ?? throw new ArgumentNullException(nameof(metricsCollector));
         _streamSessionFactory = streamSessionFactory ?? throw new ArgumentNullException(nameof(streamSessionFactory));
+        _inputCommandChannel = inputCommandChannel;
 
         _sessionManager.RegisterTeardownCallback(TeardownStreamSessionAsync);
     }
@@ -121,7 +146,10 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
 
     public void NotifySocketClosed(WebSocket socket)
     {
-        Interlocked.CompareExchange(ref _activeSocket, null, socket);
+        if (Interlocked.CompareExchange(ref _activeSocket, null, socket) == socket)
+        {
+            _inputCommandChannel?.ReleaseAllPressedInputs();
+        }
     }
 
     public bool IsOriginAllowed(string? originHeader, string hostHeader)
@@ -223,10 +251,62 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 "webrtc_answer" => await HandleWebRtcAnswerAsync(root, ct).ConfigureAwait(false),
                 "ice_candidate" => await HandleRemoteIceCandidateAsync(root, ct).ConfigureAwait(false),
                 "client_metrics" => await HandleClientMetricsAsync(root, ct).ConfigureAwait(false),
+                "input_command" => HandleInputCommand(sessionToken!, rawJson, nowUtc),
+                "input_toggle" => HandleInputToggle(root),
                 "session_end" => await HandleSessionEndAsync(sessionToken!).ConfigureAwait(false),
                 _ => ErrorResponse("UNKNOWN_COMMAND", $"Unsupported message type '{messageType}'.", shouldClose: false)
             };
         }
+    }
+
+    private SignalingResponseEnvelope HandleInputCommand(string sessionToken, string rawJson, DateTimeOffset nowUtc)
+    {
+        if (_inputCommandChannel is null)
+        {
+            return ErrorResponse("INPUT_UNAVAILABLE", "Input command channel is not configured.", shouldClose: false);
+        }
+
+        var dto = JsonSerializer.Deserialize<InputCommandDto>(rawJson, JsonOptions);
+        if (dto is null)
+        {
+            return ErrorResponse("INVALID_INPUT_COMMAND", "Failed to parse input_command.", shouldClose: false);
+        }
+
+        var cmd = dto with { SessionToken = sessionToken };
+        var result = _inputCommandChannel.ProcessCommand(cmd, nowUtc);
+
+        return new SignalingResponseEnvelope
+        {
+            Type = "input_ack",
+            Success = result.Accepted,
+            Seq = cmd.Seq,
+            StatusCode = result.StatusCode,
+            InputProcessDurationMs = result.ProcessDurationMs,
+            ClientTimestampMs = result.EchoClientTimestampMs,
+            InputEnabled = _inputCommandChannel.IsEnabled
+        };
+    }
+
+    private SignalingResponseEnvelope HandleInputToggle(JsonElement root)
+    {
+        if (_inputCommandChannel is null)
+        {
+            return ErrorResponse("INPUT_UNAVAILABLE", "Input command channel is not configured.", shouldClose: false);
+        }
+
+        bool nextEnabled = root.TryGetProperty("enabled", out var enabledProp) &&
+                           (enabledProp.ValueKind == JsonValueKind.True || enabledProp.ValueKind == JsonValueKind.False)
+            ? enabledProp.GetBoolean()
+            : !_inputCommandChannel.IsEnabled;
+
+        _inputCommandChannel.SetEnabled(nextEnabled);
+
+        return new SignalingResponseEnvelope
+        {
+            Type = "input_mode_changed",
+            Success = true,
+            InputEnabled = _inputCommandChannel.IsEnabled
+        };
     }
 
     private async Task<SignalingResponseEnvelope> HandleAuthRequestAsync(
@@ -256,7 +336,6 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             };
         }
 
-        // Vincula _activeSocket apenas quando a autenticação por PIN for bem-sucedida
         if (senderSocket is not null)
         {
             Interlocked.Exchange(ref _activeSocket, senderSocket);
@@ -279,7 +358,8 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             ExpiresAtUtc = authResult.ExpiresAtUtc,
             Displays = displays,
             IceServers = iceServers,
-            IceTransportPolicy = _options.IceTransportPolicy
+            IceTransportPolicy = _options.IceTransportPolicy,
+            InputEnabled = _inputCommandChannel?.IsEnabled ?? true
         };
     }
 
@@ -340,7 +420,8 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 Type = "webrtc_offer",
                 SessionId = lease.SessionId,
                 Sdp = offerSdp,
-                State = _sessionManager.CurrentState.ToString()
+                State = _sessionManager.CurrentState.ToString(),
+                InputEnabled = _inputCommandChannel?.IsEnabled ?? true
             };
         }
         finally

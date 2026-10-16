@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Microsoft.Extensions.FileProviders;
 using SecondMonitor.Agent.Capture;
 using SecondMonitor.Agent.Configuration;
+using SecondMonitor.Agent.Input;
 using SecondMonitor.Agent.Networking;
 using SecondMonitor.Agent.Session;
 
@@ -15,6 +16,10 @@ builder.Services.AddSingleton<AuthRateLimiter>();
 builder.Services.AddSingleton<SessionManager>();
 builder.Services.AddSingleton<IceServerConfigurationService>();
 builder.Services.AddSingleton<CompositeScreenCaptureFactory>();
+builder.Services.AddSingleton<IScreenCaptureSource>(sp => sp.GetRequiredService<CompositeScreenCaptureFactory>().CreateCaptureSource());
+builder.Services.AddSingleton<PressedInputStateTracker>();
+builder.Services.AddSingleton<ILowLevelInputSender, Win32LowLevelInputSender>();
+builder.Services.AddSingleton<IInputCommandChannel, InputCommandChannel>();
 builder.Services.AddSingleton<PerformanceMetricsCollector>();
 builder.Services.AddSingleton<IVideoStreamSessionFactory, SipsorceryVideoStreamSessionFactory>();
 builder.Services.AddSingleton<SignalingWebSocketHandler>();
@@ -64,12 +69,13 @@ if (Directory.Exists(webClientSrc))
     });
 }
 
-app.MapGet("/api/health", (SessionManager sessionManager) =>
+app.MapGet("/api/health", (SessionManager sessionManager, IInputCommandChannel inputChannel) =>
     Results.Ok(new
     {
         status = "ok",
         sessionState = sessionManager.CurrentState.ToString(),
-        captureActive = sessionManager.IsCaptureAllowed
+        captureActive = sessionManager.IsCaptureAllowed,
+        inputEnabled = inputChannel.IsEnabled
     }));
 
 app.Map("/ws/signaling", async context =>
@@ -96,17 +102,20 @@ app.Map("/ws/signaling", async context =>
     await handler.HandleWebSocketConnectionAsync(context, webSocket, context.RequestAborted);
 });
 
-// Background timer to evaluate disconnect grace period and token expiration
+// Background timer to evaluate disconnect grace period, token expiration and anti-stuck keys idle watchdog
 var lifetime = app.Services.GetRequiredService<IHostApplicationLifetime>();
 var sessionManager = app.Services.GetRequiredService<SessionManager>();
 var pinManager = app.Services.GetRequiredService<PairingPinManager>();
+var inputChannel = app.Services.GetRequiredService<IInputCommandChannel>();
 
 _ = Task.Run(async () =>
 {
     using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
     while (await timer.WaitForNextTickAsync(lifetime.ApplicationStopping))
     {
-        await sessionManager.EvaluateRecoveryDeadlineAsync(DateTimeOffset.UtcNow);
+        DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+        await sessionManager.EvaluateRecoveryDeadlineAsync(nowUtc);
+        inputChannel.EvaluateIdleWatchdog(nowUtc);
     }
 });
 
@@ -118,10 +127,10 @@ string localIps = string.Join(", ", Dns.GetHostEntry(Dns.GetHostName()).AddressL
     .Select(ip => $"{scheme}://{ip}:{agentOptions.HttpPort}"));
 
 app.Logger.LogInformation("==========================================================");
-app.Logger.LogInformation(" SecondMonitor.Agent (M1) Ready");
+app.Logger.LogInformation(" SecondMonitor.Agent (M1 + M2) Ready");
 app.Logger.LogInformation(" URLs LAN : {Urls}", string.IsNullOrWhiteSpace(localIps) ? $"{scheme}://localhost:{agentOptions.HttpPort}" : localIps);
 app.Logger.LogInformation(" PIN One-Time (expira em {Min} min): {Pin}", agentOptions.PinExpirationMinutes, initialPin);
-app.Logger.LogInformation(" Comandos Console: [P] Novo PIN | [R] Revogar Sessão | [S] Status");
+app.Logger.LogInformation(" Comandos Console: [P] Novo PIN | [R] Revogar Sessão | [I] Controle Remoto | [S] Status");
 app.Logger.LogInformation("==========================================================");
 
 if (!Console.IsInputRedirected)

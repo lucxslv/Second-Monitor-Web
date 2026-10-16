@@ -191,6 +191,85 @@ public class SignalingProtocolValidationTests
         Assert.True(handler.IsActiveSessionSocket(authSocket));
     }
 
+    [Fact]
+    public async Task WebSocketInputCommandAndToggle_InConnectedSession_ShouldProcessInputAndReturnInputAck()
+    {
+        var options = new AgentOptions();
+        var pinManager = new PairingPinManager(TimeSpan.FromMinutes(5));
+        var rateLimiter = new AuthRateLimiter();
+        var sessionManager = new SessionManager(options, pinManager, rateLimiter);
+        var iceConfig = new IceServerConfigurationService(options);
+        var captureFactory = new CompositeScreenCaptureFactory();
+        var metrics = new PerformanceMetricsCollector(options);
+        var streamFactory = new FakeVideoStreamSessionFactory();
+        var fakeSender = new FakeSignalingInputSender();
+        using var inputChannel = new SecondMonitor.Agent.Input.InputCommandChannel(
+            options,
+            sessionManager,
+            captureFactory.CreateCaptureSource(),
+            fakeSender,
+            new SecondMonitor.Agent.Input.PressedInputStateTracker());
+
+        var handler = new SignalingWebSocketHandler(
+            options,
+            sessionManager,
+            iceConfig,
+            captureFactory,
+            metrics,
+            streamFactory,
+            inputChannel);
+
+        string pin = pinManager.GenerateNewPin(DateTimeOffset.UtcNow);
+        var authRes = await handler.ProcessMessageAsync(
+            "192.168.1.20",
+            $$"""{"type":"auth_request","pin":"{{pin}}","clientName":"Chromebook"}""",
+            CancellationToken.None);
+        string token = authRes.SessionToken!;
+
+        await handler.ProcessMessageAsync(
+            "192.168.1.20",
+            $$"""{"type":"start_session","sessionToken":"{{token}}","displayIndex":0,"width":1280,"height":720,"fps":30}""",
+            CancellationToken.None);
+
+        // Answer triggers FakeVideoStreamSession -> Connected
+        await handler.ProcessMessageAsync(
+            "192.168.1.20",
+            $$"""{"type":"webrtc_answer","sessionToken":"{{token}}","sdp":"v=0\r\n"}""",
+            CancellationToken.None);
+
+        var inputRes = await handler.ProcessMessageAsync(
+            "192.168.1.20",
+            $$"""{"type":"input_command","sessionToken":"{{token}}","seq":7,"clientTimestampMs":1700000000123,"action":"key_down","code":"KeyA"}""",
+            CancellationToken.None);
+
+        Assert.Equal("input_ack", inputRes.Type);
+        Assert.True(inputRes.Success);
+        Assert.Equal("OK", inputRes.StatusCode);
+        Assert.Equal(1700000000123L, inputRes.ClientTimestampMs);
+        Assert.Single(fakeSender.Keys);
+
+        // Toggle input to View-Only via WebSocket -> must release held KeyA
+        var toggleRes = await handler.ProcessMessageAsync(
+            "192.168.1.20",
+            $$"""{"type":"input_toggle","sessionToken":"{{token}}","enabled":false}""",
+            CancellationToken.None);
+
+        Assert.Equal("input_mode_changed", toggleRes.Type);
+        Assert.False(toggleRes.InputEnabled);
+        Assert.Equal(2, fakeSender.Keys.Count);
+        Assert.False(fakeSender.Keys[1].IsDown);
+    }
+
+    private sealed class FakeSignalingInputSender : SecondMonitor.Agent.Input.ILowLevelInputSender
+    {
+        public List<(ushort Vk, bool IsExtended, bool IsDown)> Keys { get; } = [];
+        public SecondMonitor.Agent.Input.VirtualDesktopBounds GetVirtualDesktopBounds() => new(0, 0, 1920, 1080);
+        public void SendMouseMove(int absoluteVirtualX, int absoluteVirtualY) { }
+        public void SendMouseButton(SecondMonitor.Agent.Input.MouseButton button, bool isDown) { }
+        public void SendMouseWheel(int deltaX, int deltaY) { }
+        public void SendKey(ushort virtualKey, bool isExtended, bool isDown) => Keys.Add((virtualKey, isExtended, isDown));
+    }
+
     private sealed class FakeTrackingWebSocket : System.Net.WebSockets.WebSocket
     {
         public override System.Net.WebSockets.WebSocketCloseStatus? CloseStatus => null;
