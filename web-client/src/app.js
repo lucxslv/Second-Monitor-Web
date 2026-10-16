@@ -192,6 +192,24 @@ signaling.on('auth_response', (msg) => {
     els.displaySelect.appendChild(opt);
   }
 
+  // Auto-detect client screen resolution and select matching crisp mode
+  if (els.resolutionSelect && window.screen) {
+    const screenWidth = Math.round(window.screen.width * (window.devicePixelRatio || 1));
+    const screenHeight = Math.round(window.screen.height * (window.devicePixelRatio || 1));
+    if (screenWidth >= 1920 || screenHeight >= 1080) {
+      els.resolutionSelect.value = '1920x1080';
+    } else if (screenWidth >= 1600) {
+      els.resolutionSelect.value = '1600x900';
+    } else if (screenWidth >= 1366) {
+      els.resolutionSelect.value = '1366x768';
+    } else {
+      els.resolutionSelect.value = '1280x720';
+    }
+  }
+  if (els.fpsSelect) {
+    els.fpsSelect.value = '60';
+  }
+
   updatePlacementVisibility();
   if (els.sessionControls) {
     els.sessionControls.hidden = false;
