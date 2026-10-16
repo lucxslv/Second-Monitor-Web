@@ -1,0 +1,36 @@
+# Build results
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+bld/
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+
+# Visual Studio / .NET
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+project.lock.json
+project.fragment.lock.json
+artifacts/
+
+# Superpowers SDD scratch workspace
+.superpowers/
+
+# Node / Web
+node_modules/
+npm-debug.log*
+
+# Certificates / local secrets
+*.pfx
+*.pem
+*.key
+appsettings.Development.json
+appsettings.Local.json
