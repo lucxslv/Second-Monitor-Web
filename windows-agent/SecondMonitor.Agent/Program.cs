@@ -18,6 +18,7 @@ builder.Services.AddSingleton<CompositeScreenCaptureFactory>();
 builder.Services.AddSingleton<PerformanceMetricsCollector>();
 builder.Services.AddSingleton<IVideoStreamSessionFactory, SipsorceryVideoStreamSessionFactory>();
 builder.Services.AddSingleton<SignalingWebSocketHandler>();
+builder.Services.AddSingleton<AgentConsoleCommandProcessor>();
 
 builder.WebHost.ConfigureKestrel(serverOptions =>
 {
@@ -120,7 +121,26 @@ app.Logger.LogInformation("=====================================================
 app.Logger.LogInformation(" SecondMonitor.Agent (M1) Ready");
 app.Logger.LogInformation(" URLs LAN : {Urls}", string.IsNullOrWhiteSpace(localIps) ? $"{scheme}://localhost:{agentOptions.HttpPort}" : localIps);
 app.Logger.LogInformation(" PIN One-Time (expira em {Min} min): {Pin}", agentOptions.PinExpirationMinutes, initialPin);
+app.Logger.LogInformation(" Comandos Console: [P] Novo PIN | [R] Revogar Sessão | [S] Status");
 app.Logger.LogInformation("==========================================================");
+
+if (!Console.IsInputRedirected)
+{
+    var cmdProcessor = app.Services.GetRequiredService<AgentConsoleCommandProcessor>();
+    _ = Task.Run(async () =>
+    {
+        while (!lifetime.ApplicationStopping.IsCancellationRequested)
+        {
+            if (Console.KeyAvailable)
+            {
+                var key = Console.ReadKey(intercept: true);
+                string output = await cmdProcessor.ExecuteCommandAsync(key.KeyChar);
+                app.Logger.LogInformation("{Output}", output);
+            }
+            await Task.Delay(100, lifetime.ApplicationStopping);
+        }
+    });
+}
 
 app.Run();
 

@@ -66,4 +66,35 @@ public class MetricsCollectorTests
             }
         }
     }
+
+    [Fact]
+    public async Task ConcurrentEmitSnapshotAsync_ForSameSession_ShouldSerializeFileWritesWithoutIoException()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "second-monitor-concurrent-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var options = new AgentOptions { MetricsLogDirectory = tempDir };
+            var collector = new PerformanceMetricsCollector(options);
+
+            var tasks = new Task<StageMetricsSnapshot>[20];
+            for (int i = 0; i < tasks.Length; i++)
+            {
+                collector.RecordServerFrame(4.0, 6.0, 1280, 720);
+                tasks[i] = Task.Run(() => collector.EmitSnapshotAsync("sess-concurrent", CancellationToken.None));
+            }
+
+            await Task.WhenAll(tasks);
+
+            string expectedFile = Path.Combine(tempDir, "metrics-sess-concurrent.jsonl");
+            string[] lines = await File.ReadAllLinesAsync(expectedFile);
+            Assert.Equal(20, lines.Length);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
 }

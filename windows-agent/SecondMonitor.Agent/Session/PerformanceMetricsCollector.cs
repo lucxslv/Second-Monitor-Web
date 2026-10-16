@@ -35,6 +35,7 @@ public sealed class PerformanceMetricsCollector
 
     private readonly AgentOptions _options;
     private readonly object _sync = new();
+    private readonly SemaphoreSlim _fileWriteLock = new(1, 1);
 
     private double _captureSumMs;
     private double _encodeSumMs;
@@ -126,7 +127,15 @@ public sealed class PerformanceMetricsCollector
 
             string filePath = Path.Combine(_options.MetricsLogDirectory, $"metrics-{safeSessionId}.jsonl");
             string line = JsonSerializer.Serialize(snapshot, JsonOptions) + Environment.NewLine;
-            await File.AppendAllTextAsync(filePath, line, ct).ConfigureAwait(false);
+            await _fileWriteLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await File.AppendAllTextAsync(filePath, line, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                _fileWriteLock.Release();
+            }
         }
 
         return snapshot;

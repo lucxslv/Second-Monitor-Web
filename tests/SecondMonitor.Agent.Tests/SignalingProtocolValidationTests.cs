@@ -136,4 +136,74 @@ public class SignalingProtocolValidationTests
         Assert.Equal("answer_ack", answerRes.Type);
         Assert.Equal(1, answerRes.DrainedIceCandidatesCount);
     }
+
+    [Fact]
+    public async Task ConsoleCommandProcessor_ShouldRotatePin_RevokeSession_AndFormatStatus()
+    {
+        var options = new AgentOptions();
+        var pinManager = new PairingPinManager(TimeSpan.FromMinutes(5));
+        var rateLimiter = new AuthRateLimiter();
+        var sessionManager = new SessionManager(options, pinManager, rateLimiter);
+        var processor = new AgentConsoleCommandProcessor(pinManager, sessionManager);
+
+        string pin1 = pinManager.GenerateNewPin(DateTimeOffset.UtcNow);
+        var auth = await sessionManager.AuthenticateAsync("192.168.1.20", pin1, "Chromebook", DateTimeOffset.UtcNow);
+        Assert.True(auth.Success);
+        Assert.Equal(SessionState.Authorized, sessionManager.CurrentState);
+
+        string pinOutput = await processor.ExecuteCommandAsync('P');
+        Assert.Contains("PIN", pinOutput);
+        Assert.NotNull(pinManager.GetActivePin(DateTimeOffset.UtcNow));
+
+        string statusOutput = await processor.ExecuteCommandAsync('S');
+        Assert.Contains("Authorized", statusOutput);
+
+        string revokeOutput = await processor.ExecuteCommandAsync('R');
+        Assert.Contains("Disconnected", revokeOutput);
+        Assert.Equal(SessionState.Disconnected, sessionManager.CurrentState);
+    }
+
+    [Fact]
+    public async Task UnauthenticatedSocketDisconnect_ShouldNotDetachAuthenticatedSessionSocket()
+    {
+        var handler = CreateTestHandler(out var pinManager);
+        string pin = pinManager.GenerateNewPin(DateTimeOffset.UtcNow);
+
+        var authSocket = new FakeTrackingWebSocket();
+        var intruderSocket = new FakeTrackingWebSocket();
+
+        var authRes = await handler.ProcessMessageForSocketAsync(
+            authSocket,
+            "192.168.1.20",
+            $$"""{"type":"auth_request","pin":"{{pin}}","clientName":"Chromebook"}""",
+            CancellationToken.None);
+        Assert.True(authRes.Success);
+
+        // Intruder socket connects, fails auth, and closes
+        await handler.ProcessMessageForSocketAsync(
+            intruderSocket,
+            "192.168.1.99",
+            """{"type":"auth_request","pin":"000000","clientName":"Intruder"}""",
+            CancellationToken.None);
+        handler.NotifySocketClosed(intruderSocket);
+
+        // Authenticated socket must still remain registered as the active session socket
+        Assert.True(handler.IsActiveSessionSocket(authSocket));
+    }
+
+    private sealed class FakeTrackingWebSocket : System.Net.WebSockets.WebSocket
+    {
+        public override System.Net.WebSockets.WebSocketCloseStatus? CloseStatus => null;
+        public override string? CloseStatusDescription => null;
+        public override System.Net.WebSockets.WebSocketState State => System.Net.WebSockets.WebSocketState.Open;
+        public override string? SubProtocol => null;
+        public override void Abort() { }
+        public override Task CloseAsync(System.Net.WebSockets.WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) => Task.CompletedTask;
+        public override Task CloseOutputAsync(System.Net.WebSockets.WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) => Task.CompletedTask;
+        public override void Dispose() { }
+        public override Task<System.Net.WebSockets.WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+        public override Task SendAsync(ArraySegment<byte> buffer, System.Net.WebSockets.WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken) =>
+            Task.CompletedTask;
+    }
 }

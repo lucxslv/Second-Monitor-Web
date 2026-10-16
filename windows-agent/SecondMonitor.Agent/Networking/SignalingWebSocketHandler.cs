@@ -93,6 +93,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     private readonly IVideoStreamSessionFactory _streamSessionFactory;
     private readonly PendingIceCandidateQueue _iceQueue = new(maxCapacity: 64);
     private readonly SemaphoreSlim _sessionSwitchLock = new(1, 1);
+    private readonly SemaphoreSlim _socketSendLock = new(1, 1);
 
     private IVideoStreamSession? _activeStreamSession;
     private WebSocket? _activeSocket;
@@ -113,6 +114,14 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         _streamSessionFactory = streamSessionFactory ?? throw new ArgumentNullException(nameof(streamSessionFactory));
 
         _sessionManager.RegisterTeardownCallback(TeardownStreamSessionAsync);
+    }
+
+    public bool IsActiveSessionSocket(WebSocket socket) =>
+        ReferenceEquals(_activeSocket, socket);
+
+    public void NotifySocketClosed(WebSocket socket)
+    {
+        Interlocked.CompareExchange(ref _activeSocket, null, socket);
     }
 
     public bool IsOriginAllowed(string? originHeader, string hostHeader)
@@ -143,7 +152,14 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         return false;
     }
 
-    public async Task<SignalingResponseEnvelope> ProcessMessageAsync(
+    public Task<SignalingResponseEnvelope> ProcessMessageAsync(
+        string clientIp,
+        string rawJson,
+        CancellationToken ct) =>
+        ProcessMessageForSocketAsync(null, clientIp, rawJson, ct);
+
+    public async Task<SignalingResponseEnvelope> ProcessMessageForSocketAsync(
+        WebSocket? senderSocket,
         string clientIp,
         string rawJson,
         CancellationToken ct)
@@ -184,10 +200,9 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
 
             if (string.Equals(messageType, "auth_request", StringComparison.Ordinal))
             {
-                return await HandleAuthRequestAsync(clientIp, root, nowUtc).ConfigureAwait(false);
+                return await HandleAuthRequestAsync(senderSocket, clientIp, root, nowUtc).ConfigureAwait(false);
             }
 
-            // Todos os comandos subsequentes exigem sessionToken válido (Teste 5 / Seção 4.3 da Spec)
             string? sessionToken = root.TryGetProperty("sessionToken", out var tokenProp) && tokenProp.ValueKind == JsonValueKind.String
                 ? tokenProp.GetString()
                 : null;
@@ -195,6 +210,11 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             if (!_sessionManager.ValidateToken(sessionToken, nowUtc))
             {
                 return ErrorResponse("UNAUTHORIZED", "Valid sessionToken is required for this command.", shouldClose: true);
+            }
+
+            if (senderSocket is not null)
+            {
+                Interlocked.Exchange(ref _activeSocket, senderSocket);
             }
 
             return messageType switch
@@ -210,6 +230,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     }
 
     private async Task<SignalingResponseEnvelope> HandleAuthRequestAsync(
+        WebSocket? senderSocket,
         string clientIp,
         JsonElement root,
         DateTimeOffset nowUtc)
@@ -233,6 +254,12 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 RetryAfterSeconds = Math.Round(authResult.RetryAfter.TotalSeconds, 1),
                 ShouldCloseConnection = authResult.ErrorCode == "RATE_LIMITED"
             };
+        }
+
+        // Vincula _activeSocket apenas quando a autenticação por PIN for bem-sucedida
+        if (senderSocket is not null)
+        {
+            Interlocked.Exchange(ref _activeSocket, senderSocket);
         }
 
         _iceQueue.Reset();
@@ -472,7 +499,6 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     public async Task HandleWebSocketConnectionAsync(HttpContext context, WebSocket webSocket, CancellationToken ct)
     {
         string clientIp = context.Connection.RemoteIpAddress?.ToString() ?? "127.0.0.1";
-        _activeSocket = webSocket;
 
         byte[] receiveBuffer = new byte[16 * 1024];
         using var ms = new MemoryStream();
@@ -503,7 +529,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 } while (!result.EndOfMessage);
 
                 string rawJson = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
-                var response = await ProcessMessageAsync(clientIp, rawJson, ct).ConfigureAwait(false);
+                var response = await ProcessMessageForSocketAsync(webSocket, clientIp, rawJson, ct).ConfigureAwait(false);
                 await SendEnvelopeAsync(webSocket, response, ct).ConfigureAwait(false);
 
                 if (response.ShouldCloseConnection && webSocket.State == WebSocketState.Open)
@@ -515,10 +541,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         }
         finally
         {
-            if (ReferenceEquals(_activeSocket, webSocket))
-            {
-                _activeSocket = null;
-            }
+            NotifySocketClosed(webSocket);
         }
     }
 
@@ -530,7 +553,18 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         }
 
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(envelope, JsonOptions);
-        await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+        await _socketSendLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (socket.State == WebSocketState.Open)
+            {
+                await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _socketSendLock.Release();
+        }
     }
 
     private async Task SendAsyncJsonToActiveSocket(object payload)
@@ -541,14 +575,22 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             return;
         }
 
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
+        await _socketSendLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
-            await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None).ConfigureAwait(false);
+            if (socket.State == WebSocketState.Open)
+            {
+                await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None).ConfigureAwait(false);
+            }
         }
         catch
         {
             // Ignore write errors on closing sockets
+        }
+        finally
+        {
+            _socketSendLock.Release();
         }
     }
 
@@ -589,5 +631,6 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     {
         await TeardownStreamSessionAsync().ConfigureAwait(false);
         _sessionSwitchLock.Dispose();
+        _socketSendLock.Dispose();
     }
 }
