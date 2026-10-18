@@ -72,7 +72,16 @@ function setStreamingUi(isStreaming) {
   }
 }
 
+let lastInputUiUpdateMs = 0;
 function updateInputUi(enabled, stats = null) {
+  if (stats) {
+    const now = Date.now();
+    if (now - lastInputUiUpdateMs < 500) {
+      return;
+    }
+    lastInputUiUpdateMs = now;
+  }
+
   if (els.toggleInputBtn) {
     els.toggleInputBtn.textContent = enabled ? 'Controle: Ativo' : 'Controle: Visualização';
     els.toggleInputBtn.dataset.enabled = String(enabled);

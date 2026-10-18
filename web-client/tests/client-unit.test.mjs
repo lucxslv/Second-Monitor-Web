@@ -361,5 +361,127 @@ test('buildStartSessionPayload produces 1920x1080 at 60 FPS cleanly', () => {
   assert.equal(payload.virtualDisplayPlacement, 'Right');
 });
 
+test('RemoteInputController touch gestures: tap produces clean click, drag releases left button, 2 fingers scroll', async () => {
+  const sent = [];
+  const signaling = {
+    send: (msg) => sent.push(msg)
+  };
+
+  const controller = new RemoteInputController({
+    getSessionToken: () => 'token-test',
+    isSessionConnected: () => true,
+    signaling
+  });
+
+  const listeners = {};
+  const fakeVideo = {
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 1000 }),
+    videoWidth: 1000,
+    videoHeight: 1000,
+    addEventListener: (event, handler) => { listeners[event] = handler; },
+    focus: () => {}
+  };
+
+  const fakeWin = {
+    addEventListener: (event, handler) => { listeners['win_' + event] = handler; }
+  };
+  const fakeDoc = {
+    addEventListener: (event, handler) => { listeners['doc_' + event] = handler; }
+  };
+
+  controller.attachToDom(fakeVideo, fakeWin, fakeDoc);
+
+  // 1. Single Tap (touch down + touch up quickly without move)
+  listeners.pointerdown({
+    preventDefault: () => {},
+    pointerId: 1,
+    pointerType: 'touch',
+    clientX: 500,
+    clientY: 500
+  });
+
+  listeners.pointerup({
+    preventDefault: () => {},
+    pointerId: 1,
+    pointerType: 'touch',
+    clientX: 500,
+    clientY: 500
+  });
+
+  // Wait for click completion (35ms)
+  await new Promise(r => setTimeout(r, 60));
+
+  const actions = sent.map(s => s.action);
+  assert.ok(actions.includes('mouse_move'));
+  assert.ok(actions.includes('mouse_down'));
+  assert.ok(actions.includes('mouse_up'));
+  assert.equal(sent.find(s => s.action === 'mouse_down').button, 'left');
+  assert.equal(sent.find(s => s.action === 'mouse_up').button, 'left');
+
+  sent.length = 0;
+
+  // 2. Drag (touch down + move > 10px + lift)
+  listeners.pointerdown({
+    preventDefault: () => {},
+    pointerId: 2,
+    pointerType: 'touch',
+    clientX: 200,
+    clientY: 200
+  });
+
+  listeners.pointermove({
+    preventDefault: () => {},
+    pointerId: 2,
+    pointerType: 'touch',
+    clientX: 250,
+    clientY: 250
+  });
+
+  listeners.pointerup({
+    preventDefault: () => {},
+    pointerId: 2,
+    pointerType: 'touch',
+    clientX: 250,
+    clientY: 250
+  });
+
+  await new Promise(r => setTimeout(r, 20));
+
+  const dragActions = sent.map(s => s.action);
+  assert.ok(dragActions.includes('mouse_down'));
+  assert.ok(dragActions.includes('mouse_move'));
+  assert.ok(dragActions.includes('mouse_up'));
+
+  sent.length = 0;
+
+  // 3. Two-finger scroll
+  listeners.pointerdown({
+    preventDefault: () => {},
+    pointerId: 10,
+    pointerType: 'touch',
+    clientX: 300,
+    clientY: 300
+  });
+  listeners.pointerdown({
+    preventDefault: () => {},
+    pointerId: 11,
+    pointerType: 'touch',
+    clientX: 350,
+    clientY: 300
+  });
+
+  listeners.pointermove({
+    preventDefault: () => {},
+    pointerId: 10,
+    pointerType: 'touch',
+    clientX: 300,
+    clientY: 350
+  });
+
+  const wheelAction = sent.find(s => s.action === 'mouse_wheel');
+  assert.ok(wheelAction, 'Two finger move sends mouse_wheel');
+  assert.ok(wheelAction.deltaY !== 0);
+});
+
 
 

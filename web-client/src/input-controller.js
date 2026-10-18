@@ -16,6 +16,13 @@ export class RemoteInputController {
   #enabled = true;
   #seq = 0;
   #lastMoveSentAtMs = 0;
+  #lastTimestampSentAtMs = 0;
+  #pressedMouseButtons = new Set();
+  #touchPointers = new Map();
+  #twoFingerScrollStartX = 0;
+  #twoFingerScrollStartY = 0;
+  #twoFingerStartTime = 0;
+  #twoFingerHasMoved = false;
 
   constructor({
     getSessionToken,
@@ -82,7 +89,7 @@ export class RemoteInputController {
     }
   }
 
-  sendInputAction(action, fields = {}, nowMs = Date.now()) {
+  sendInputAction(action, fields = {}, nowMs = Date.now(), includeTimestamp = true) {
     const sessionToken = this.#getSessionToken();
     if (!sessionToken || !this.#isSessionConnected()) {
       return false;
@@ -97,10 +104,13 @@ export class RemoteInputController {
       type: 'input_command',
       sessionToken,
       seq: this.#seq,
-      clientTimestampMs: nowMs,
       action,
       ...fields
     };
+
+    if (includeTimestamp) {
+      payload.clientTimestampMs = nowMs;
+    }
 
     if (this.#dataChannel && this.#dataChannel.readyState === 'open') {
       try {
@@ -120,7 +130,12 @@ export class RemoteInputController {
   }
 
   sendReleaseAll(nowMs = Date.now()) {
-    return this.sendInputAction('release_all', {}, nowMs);
+    this.#pressedMouseButtons.clear();
+    for (const t of this.#touchPointers.values()) {
+      if (t.longPressTimer) clearTimeout(t.longPressTimer);
+    }
+    this.#touchPointers.clear();
+    return this.sendInputAction('release_all', {}, nowMs, true);
   }
 
   handleFocusLoss(nowMs = Date.now()) {
@@ -170,29 +185,144 @@ export class RemoteInputController {
         videoElement.videoHeight
       );
 
-    videoElement.addEventListener('pointermove', (ev) => {
-      ev.preventDefault();
-      if (!this.#enabled || !this.#isSessionConnected()) return;
-      const now = Date.now();
-      if (now - this.#lastMoveSentAtMs < 8) return; // Cap to ~120 Hz
-      this.#lastMoveSentAtMs = now;
-      const { normX, normY } = coordsFromEvent(ev);
-      this.sendInputAction('mouse_move', { normX, normY }, now);
-    });
-
     videoElement.addEventListener('pointerdown', (ev) => {
       videoElement.focus?.();
       ev.preventDefault();
+      if (!this.#enabled || !this.#isSessionConnected()) return;
+
       if (typeof videoElement.setPointerCapture === 'function') {
         try {
           videoElement.setPointerCapture(ev.pointerId);
         } catch {}
       }
-      if (!this.#enabled || !this.#isSessionConnected()) return;
-      const button = BUTTON_MAP[ev.button];
-      if (!button) return;
+
       const { normX, normY } = coordsFromEvent(ev);
-      this.sendInputAction('mouse_down', { button, normX, normY }, Date.now());
+      const now = Date.now();
+
+      if (ev.pointerType === 'touch') {
+        const touchInfo = {
+          pointerId: ev.pointerId,
+          startX: ev.clientX,
+          startY: ev.clientY,
+          lastX: ev.clientX,
+          lastY: ev.clientY,
+          normX,
+          normY,
+          startTime: now,
+          hasMoved: false,
+          isDragging: false,
+          isRightClick: false,
+          longPressTimer: null
+        };
+
+        // Long press detection for right-click (> 500ms without moving)
+        touchInfo.longPressTimer = setTimeout(() => {
+          if (!touchInfo.hasMoved && this.#touchPointers.has(ev.pointerId) && this.#touchPointers.size === 1) {
+            touchInfo.isRightClick = true;
+            this.sendInputAction('mouse_move', { normX: touchInfo.normX, normY: touchInfo.normY }, Date.now(), false);
+            this.sendInputAction('mouse_down', { button: 'right', normX: touchInfo.normX, normY: touchInfo.normY }, Date.now(), true);
+            setTimeout(() => {
+              this.sendInputAction('mouse_up', { button: 'right', normX: touchInfo.normX, normY: touchInfo.normY }, Date.now(), true);
+            }, 30);
+          }
+        }, 500);
+
+        this.#touchPointers.set(ev.pointerId, touchInfo);
+
+        if (this.#touchPointers.size === 2) {
+          for (const t of this.#touchPointers.values()) {
+            if (t.longPressTimer) {
+              clearTimeout(t.longPressTimer);
+              t.longPressTimer = null;
+            }
+          }
+          const touches = Array.from(this.#touchPointers.values());
+          this.#twoFingerScrollStartX = (touches[0].lastX + touches[1].lastX) / 2;
+          this.#twoFingerScrollStartY = (touches[0].lastY + touches[1].lastY) / 2;
+          this.#twoFingerStartTime = now;
+          this.#twoFingerHasMoved = false;
+        }
+        return;
+      }
+
+      // Mouse / stylus
+      const button = BUTTON_MAP[ev.button] || 'left';
+      this.#pressedMouseButtons.add(button);
+      this.sendInputAction('mouse_down', { button, normX, normY }, now, true);
+    });
+
+    videoElement.addEventListener('pointermove', (ev) => {
+      ev.preventDefault();
+      if (!this.#enabled || !this.#isSessionConnected()) return;
+
+      const now = Date.now();
+      const { normX, normY } = coordsFromEvent(ev);
+
+      if (ev.pointerType === 'touch') {
+        const touch = this.#touchPointers.get(ev.pointerId);
+        if (!touch) return;
+
+        // Two-finger scroll
+        if (this.#touchPointers.size === 2) {
+          touch.lastX = ev.clientX;
+          touch.lastY = ev.clientY;
+          const touches = Array.from(this.#touchPointers.values());
+          const currentCenterX = (touches[0].lastX + touches[1].lastX) / 2;
+          const currentCenterY = (touches[0].lastY + touches[1].lastY) / 2;
+
+          const distY = currentCenterY - this.#twoFingerScrollStartY;
+          const distX = currentCenterX - this.#twoFingerScrollStartX;
+
+          if (Math.abs(distY) > 5 || Math.abs(distX) > 5) {
+            this.#twoFingerHasMoved = true;
+            if (now - this.#lastMoveSentAtMs >= 16) {
+              this.#lastMoveSentAtMs = now;
+              const deltaY = Math.round(distY * 2.5);
+              const deltaX = Math.round(-distX * 2.5);
+              this.#twoFingerScrollStartX = currentCenterX;
+              this.#twoFingerScrollStartY = currentCenterY;
+              this.sendInputAction('mouse_wheel', { deltaX, deltaY }, now, false);
+            }
+          }
+          return;
+        }
+
+        // Single finger
+        touch.lastX = ev.clientX;
+        touch.lastY = ev.clientY;
+        touch.normX = normX;
+        touch.normY = normY;
+
+        const dist = Math.hypot(ev.clientX - touch.startX, ev.clientY - touch.startY);
+        if (dist > 8) {
+          touch.hasMoved = true;
+          if (touch.longPressTimer) {
+            clearTimeout(touch.longPressTimer);
+            touch.longPressTimer = null;
+          }
+
+          if (now - this.#lastMoveSentAtMs < 14) return; // ~70 Hz pacing
+          this.#lastMoveSentAtMs = now;
+
+          if (!touch.isDragging && !touch.isRightClick) {
+            touch.isDragging = true;
+            this.#pressedMouseButtons.add('left');
+            this.sendInputAction('mouse_down', { button: 'left', normX, normY }, now, true);
+          }
+
+          const includeTimestamp = (now - this.#lastTimestampSentAtMs >= 500);
+          if (includeTimestamp) this.#lastTimestampSentAtMs = now;
+          this.sendInputAction('mouse_move', { normX, normY }, now, includeTimestamp);
+        }
+        return;
+      }
+
+      // Mouse
+      if (now - this.#lastMoveSentAtMs < 14) return;
+      this.#lastMoveSentAtMs = now;
+      const includeTimestamp = (now - this.#lastTimestampSentAtMs >= 500);
+      if (includeTimestamp) this.#lastTimestampSentAtMs = now;
+      this.sendInputAction('mouse_move', { normX, normY }, now, includeTimestamp);
     });
 
     videoElement.addEventListener('pointerup', (ev) => {
@@ -202,20 +332,87 @@ export class RemoteInputController {
           videoElement.releasePointerCapture(ev.pointerId);
         } catch {}
       }
-      if (!this.#isSessionConnected()) return;
-      const button = BUTTON_MAP[ev.button];
-      if (!button) return;
+
       const { normX, normY } = coordsFromEvent(ev);
-      this.sendInputAction('mouse_up', { button, normX, normY }, Date.now());
+      const now = Date.now();
+
+      if (ev.pointerType === 'touch') {
+        const touch = this.#touchPointers.get(ev.pointerId);
+        if (touch && touch.longPressTimer) {
+          clearTimeout(touch.longPressTimer);
+          touch.longPressTimer = null;
+        }
+
+        // Two-finger tap detection (Right Click)
+        if (this.#touchPointers.size === 2) {
+          if (!this.#twoFingerHasMoved && (now - this.#twoFingerStartTime < 350)) {
+            this.sendInputAction('mouse_move', { normX, normY }, now, false);
+            this.sendInputAction('mouse_down', { button: 'right', normX, normY }, now, true);
+            setTimeout(() => {
+              this.sendInputAction('mouse_up', { button: 'right', normX, normY }, Date.now(), true);
+            }, 30);
+          }
+          this.#touchPointers.delete(ev.pointerId);
+          return;
+        }
+
+        if (touch) {
+          if (touch.isDragging) {
+            // Drag release
+            this.sendInputAction('mouse_up', { button: 'left', normX, normY }, now, true);
+            this.#pressedMouseButtons.delete('left');
+          } else if (!touch.isRightClick && !touch.hasMoved) {
+            // Single tap -> Clean Left Click!
+            this.sendInputAction('mouse_move', { normX, normY }, now, false);
+            this.sendInputAction('mouse_down', { button: 'left', normX, normY }, now, true);
+            setTimeout(() => {
+              this.sendInputAction('mouse_up', { button: 'left', normX, normY }, Date.now(), true);
+              this.#pressedMouseButtons.delete('left');
+            }, 30);
+          }
+          this.#touchPointers.delete(ev.pointerId);
+        }
+        return;
+      }
+
+      // Mouse
+      const button = BUTTON_MAP[ev.button] || 'left';
+      this.#pressedMouseButtons.delete(button);
+      this.sendInputAction('mouse_up', { button, normX, normY }, now, true);
     });
 
-    videoElement.addEventListener('pointercancel', (ev) => {
-      if (typeof videoElement.releasePointerCapture === 'function') {
+    const handlePointerReleaseOrCancel = (ev) => {
+      if (typeof videoElement.releasePointerCapture === 'function' && ev?.pointerId) {
         try {
           videoElement.releasePointerCapture(ev.pointerId);
         } catch {}
       }
-      this.sendReleaseAll();
+
+      const touch = ev?.pointerId ? this.#touchPointers.get(ev.pointerId) : null;
+      if (touch) {
+        if (touch.longPressTimer) clearTimeout(touch.longPressTimer);
+        if (touch.isDragging) {
+          this.sendInputAction('mouse_up', { button: 'left', normX: touch.normX, normY: touch.normY }, Date.now(), true);
+        }
+        this.#touchPointers.delete(ev.pointerId);
+      }
+
+      if (this.#touchPointers.size === 0 && this.#pressedMouseButtons.size > 0) {
+        for (const btn of this.#pressedMouseButtons) {
+          this.sendInputAction('mouse_up', { button: btn }, Date.now(), true);
+        }
+        this.#pressedMouseButtons.clear();
+      }
+    };
+
+    videoElement.addEventListener('pointercancel', handlePointerReleaseOrCancel);
+    videoElement.addEventListener('lostpointercapture', handlePointerReleaseOrCancel);
+    win.addEventListener('pointerup', (ev) => {
+      if (this.#pressedMouseButtons.size > 0 && !this.#touchPointers.has(ev.pointerId)) {
+        const button = BUTTON_MAP[ev.button] || 'left';
+        this.#pressedMouseButtons.delete(button);
+        this.sendInputAction('mouse_up', { button }, Date.now(), true);
+      }
     });
 
     videoElement.addEventListener('click', (ev) => {
@@ -233,7 +430,7 @@ export class RemoteInputController {
       ev.preventDefault();
       const deltaX = Math.round(ev.deltaX);
       const deltaY = Math.round(-ev.deltaY);
-      this.sendInputAction('mouse_wheel', { deltaX, deltaY }, Date.now());
+      this.sendInputAction('mouse_wheel', { deltaX, deltaY }, Date.now(), true);
     }, { passive: false });
 
     win.addEventListener('keydown', (ev) => {
@@ -241,14 +438,14 @@ export class RemoteInputController {
       if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT')) return;
       if (ev.repeat) return;
       ev.preventDefault();
-      this.sendInputAction('key_down', { code: ev.code }, Date.now());
+      this.sendInputAction('key_down', { code: ev.code }, Date.now(), true);
     });
 
     win.addEventListener('keyup', (ev) => {
       if (!this.#isSessionConnected()) return;
       if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT')) return;
       ev.preventDefault();
-      this.sendInputAction('key_up', { code: ev.code }, Date.now());
+      this.sendInputAction('key_up', { code: ev.code }, Date.now(), true);
     });
 
     win.addEventListener('blur', () => {
