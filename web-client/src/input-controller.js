@@ -171,6 +171,7 @@ export class RemoteInputController {
       );
 
     videoElement.addEventListener('pointermove', (ev) => {
+      ev.preventDefault();
       if (!this.#enabled || !this.#isSessionConnected()) return;
       const now = Date.now();
       if (now - this.#lastMoveSentAtMs < 8) return; // Cap to ~120 Hz
@@ -181,21 +182,44 @@ export class RemoteInputController {
 
     videoElement.addEventListener('pointerdown', (ev) => {
       videoElement.focus?.();
+      ev.preventDefault();
+      if (typeof videoElement.setPointerCapture === 'function') {
+        try {
+          videoElement.setPointerCapture(ev.pointerId);
+        } catch {}
+      }
       if (!this.#enabled || !this.#isSessionConnected()) return;
       const button = BUTTON_MAP[ev.button];
       if (!button) return;
-      ev.preventDefault();
       const { normX, normY } = coordsFromEvent(ev);
       this.sendInputAction('mouse_down', { button, normX, normY }, Date.now());
     });
 
     videoElement.addEventListener('pointerup', (ev) => {
+      ev.preventDefault();
+      if (typeof videoElement.releasePointerCapture === 'function') {
+        try {
+          videoElement.releasePointerCapture(ev.pointerId);
+        } catch {}
+      }
       if (!this.#isSessionConnected()) return;
       const button = BUTTON_MAP[ev.button];
       if (!button) return;
-      ev.preventDefault();
       const { normX, normY } = coordsFromEvent(ev);
       this.sendInputAction('mouse_up', { button, normX, normY }, Date.now());
+    });
+
+    videoElement.addEventListener('pointercancel', (ev) => {
+      if (typeof videoElement.releasePointerCapture === 'function') {
+        try {
+          videoElement.releasePointerCapture(ev.pointerId);
+        } catch {}
+      }
+      this.sendReleaseAll();
+    });
+
+    videoElement.addEventListener('click', (ev) => {
+      ev.preventDefault();
     });
 
     videoElement.addEventListener('contextmenu', (ev) => {

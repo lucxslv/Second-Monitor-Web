@@ -13,9 +13,13 @@ export function parseWebRtcStatsReport(statsIterable, previousSample, nowMs = Da
   let currentTotalDecodeTime = null;
 
   for (const stat of statsIterable) {
-    if (stat.type === 'candidate-pair' && (stat.nominated || stat.state === 'succeeded')) {
-      if (typeof stat.currentRoundTripTime === 'number') {
-        rttMs = Number((stat.currentRoundTripTime * 1000).toFixed(2));
+    if (stat.type === 'candidate-pair') {
+      const isCandidateActive = stat.selected === true || (stat.nominated && stat.state === 'succeeded');
+      if (isCandidateActive && typeof stat.currentRoundTripTime === 'number') {
+        const measuredRtt = Number((stat.currentRoundTripTime * 1000).toFixed(2));
+        if (stat.selected === true || rttMs === null || measuredRtt < rttMs) {
+          rttMs = measuredRtt;
+        }
       }
     }
 
@@ -77,6 +81,7 @@ export function parseWebRtcStatsReport(statsIterable, previousSample, nowMs = Da
     timestampMs: nowMs,
     bytesReceived: currentBytesReceived ?? 0,
     framesDecoded: framesDecoded ?? 0,
+    framesDropped: framesDropped ?? 0,
     totalDecodeTime: currentTotalDecodeTime ?? 0
   };
 

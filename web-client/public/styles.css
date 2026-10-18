@@ -162,10 +162,25 @@ button.danger { background: #da3633; border-color: #da3633; }
   object-fit: contain;
   image-rendering: -webkit-optimize-contrast;
   image-rendering: crisp-edges;
+  pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+#remote-video::-webkit-media-controls,
+#remote-video::-webkit-media-controls-enclosure,
+#remote-video::-webkit-media-controls-panel,
+#remote-video::-webkit-media-controls-overlay-play-button,
+#remote-video::-webkit-media-controls-start-playback-button {
+  display: none !important;
+  -webkit-appearance: none;
+  opacity: 0;
+  pointer-events: none !important;
 }
 
 #remote-video.streaming {
-  cursor: none;
+  cursor: default;
 }
 
 .metrics-hud {

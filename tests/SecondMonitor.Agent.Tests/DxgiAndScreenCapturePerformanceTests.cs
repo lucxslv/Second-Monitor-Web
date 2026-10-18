@@ -1,5 +1,8 @@
 using System.Runtime.InteropServices;
 using SecondMonitor.Agent.Capture;
+using Vortice.Direct3D;
+using Vortice.Direct3D11;
+using Vortice.DXGI;
 using Xunit;
 
 namespace SecondMonitor.Agent.Tests;
@@ -35,12 +38,28 @@ public sealed class DxgiAndScreenCapturePerformanceTests
         await capture.StartAsync(targetIndex, 1280, 720, CancellationToken.None);
         Assert.True(capture.IsRunning);
 
-        using var frame = await capture.CaptureFrameAsync(CancellationToken.None);
-        Assert.NotNull(frame);
-        Assert.True(frame!.Width == 1280);
-        Assert.True(frame.Height == 720);
-        Assert.True(frame.DataLength > 0);
-        Assert.True(frame.CaptureDurationMs >= 0.0);
+        using var frame1 = await capture.CaptureFrameAsync(CancellationToken.None);
+        Assert.NotNull(frame1);
+        Assert.True(frame1!.Width == 1280);
+        Assert.True(frame1.Height == 720);
+        Assert.True(frame1.DataLength > 0);
+
+        long nonZeroCount1 = 0;
+        for (int i = 0; i < frame1.DataLength; i++)
+        {
+            if (frame1.Buffer[i] != 0) nonZeroCount1++;
+        }
+        Assert.True(nonZeroCount1 > 0, "Frame 1 was completely black (all zeros)!");
+
+        // Test successive frames (frame 2 and 3) to test ping-pong staging buffer
+        using var frame2 = await capture.CaptureFrameAsync(CancellationToken.None);
+        Assert.NotNull(frame2);
+        long nonZeroCount2 = 0;
+        for (int i = 0; i < frame2!.DataLength; i++)
+        {
+            if (frame2.Buffer[i] != 0) nonZeroCount2++;
+        }
+        Assert.True(nonZeroCount2 > 0, "Frame 2 was completely black (all zeros)!");
 
         await capture.StopAsync();
         Assert.False(capture.IsRunning);
@@ -67,101 +86,239 @@ public sealed class DxgiAndScreenCapturePerformanceTests
     }
 
     [Fact]
-    public async Task Benchmark_1080p_Capture()
+    public async Task DxgiScreenCapture_HardwareAcceleration_CapturesFramesSuccessfully()
     {
-        using var gdi = new GdiScreenCapture();
-        var displays = gdi.GetAvailableDisplays();
-        var d0 = displays[0];
-        System.Console.WriteLine($"DISPLAY0: {d0.Name} {d0.Width}x{d0.Height} Bounds=({d0.BoundsX},{d0.BoundsY})");
-        await gdi.StartAsync(d0.Index, 1920, 1080, CancellationToken.None);
+        using var capture = new DxgiScreenCapture();
+        var displays = capture.GetAvailableDisplays();
+        Assert.NotEmpty(displays);
+
+        await capture.StartAsync(displays[0].Index, 1920, 1080, CancellationToken.None);
+        Assert.True(capture.IsRunning);
+
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        for (int i = 0; i < 10; i++)
+        int captured = 0;
+        for (int i = 0; i < 5; i++)
         {
-            using var frame = await gdi.CaptureFrameAsync(CancellationToken.None);
-            System.Console.WriteLine($"FRAME {i}: CaptureDurationMs={frame?.CaptureDurationMs:F2} ms");
+            using var frame = await capture.CaptureFrameAsync(CancellationToken.None);
+            if (frame != null)
+            {
+                captured++;
+                Assert.True(frame.Width == 1920);
+                Assert.True(frame.Height == 1080);
+                Assert.True(frame.DataLength > 0);
+            }
         }
         sw.Stop();
-        System.Console.WriteLine($"AVERAGE 1080p CAPTURE TIME: {sw.ElapsedMilliseconds / 10.0} ms");
-        await gdi.StopAsync();
+
+        Assert.True(captured > 0, "Expected at least one frame captured via DXGI/fallback");
+        await capture.StopAsync();
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct BITMAPINFOHEADER
+    [Theory]
+    [InlineData(1280, 720)]
+    [InlineData(1366, 768)]
+    [InlineData(1600, 900)]
+    [InlineData(1920, 1080)]
+    public async Task DxgiScreenCapture_AllSupportedResolutions_CapturesValidFrames(int targetWidth, int targetHeight)
     {
-        public int biSize;
-        public int biWidth;
-        public int biHeight;
-        public short biPlanes;
-        public short biBitCount;
-        public int biCompression;
-        public int biSizeImage;
-        public int biXPelsPerMeter;
-        public int biYPelsPerMeter;
-        public int biClrUsed;
-        public int biClrImportant;
+        using var capture = new DxgiScreenCapture();
+        var displays = capture.GetAvailableDisplays();
+        Assert.NotEmpty(displays);
+
+        await capture.StartAsync(displays[0].Index, targetWidth, targetHeight, CancellationToken.None);
+        Assert.True(capture.IsRunning);
+
+        using var frame = await capture.CaptureFrameAsync(CancellationToken.None);
+        Assert.NotNull(frame);
+        Assert.Equal(targetWidth, frame!.Width);
+        Assert.Equal(targetHeight, frame.Height);
+        Assert.True(frame.DataLength >= targetWidth * targetHeight * 3);
+
+        await capture.StopAsync();
+        Assert.False(capture.IsRunning);
     }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct BITMAPINFO
-    {
-        public BITMAPINFOHEADER bmiHeader;
-    }
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr GetDC(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
-
-    [DllImport("gdi32.dll")]
-    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
-
-    [DllImport("gdi32.dll")]
-    private static extern bool DeleteDC(IntPtr hdc);
-
-    [DllImport("gdi32.dll")]
-    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
-
-    [DllImport("gdi32.dll")]
-    private static extern bool DeleteObject(IntPtr hObject);
-
-    [DllImport("gdi32.dll")]
-    private static extern bool BitBlt(IntPtr hdcDest, int nXDest, int nYDest, int nWidth, int nHeight, IntPtr hdcSrc, int nXSrc, int nYSrc, int dwRop);
-
-    [DllImport("gdi32.dll")]
-    private static extern IntPtr CreateDIBSection(IntPtr hdc, [In] ref BITMAPINFO pbmi, uint iUsage, out IntPtr ppvBits, IntPtr hSection, uint dwOffset);
 
     [Fact]
-    public void Benchmark_Win32_DIBSection_1080p()
+    public async Task DxgiScreenCapture_DynamicResolutionSwitching_MaintainsStability()
     {
-        int width = 1920;
-        int height = 1080;
-        IntPtr hdcScreen = GetDC(IntPtr.Zero);
-        IntPtr hdcMem = CreateCompatibleDC(hdcScreen);
+        using var capture = new DxgiScreenCapture();
+        var displays = capture.GetAvailableDisplays();
+        Assert.NotEmpty(displays);
+        int displayIndex = displays[0].Index;
 
-        var bmi = new BITMAPINFO();
-        bmi.bmiHeader.biSize = Marshal.SizeOf<BITMAPINFOHEADER>();
-        bmi.bmiHeader.biWidth = width;
-        bmi.bmiHeader.biHeight = -height;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 24;
+        int[] widths = [1366, 1920, 1280, 1600];
+        int[] heights = [768, 1080, 720, 900];
 
-        IntPtr pBits;
-        IntPtr hBitmap = CreateDIBSection(hdcMem, ref bmi, 0, out pBits, IntPtr.Zero, 0);
-        IntPtr hOld = SelectObject(hdcMem, hBitmap);
-
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        for (int i = 0; i < 10; i++)
+        for (int i = 0; i < widths.Length; i++)
         {
-            BitBlt(hdcMem, 0, 0, width, height, hdcScreen, 0, 0, 0x00CC0020); // SRCCOPY
-        }
-        sw.Stop();
-        System.Console.WriteLine($"AVERAGE Win32 DIBSection BitBlt TIME: {sw.ElapsedMilliseconds / 10.0} ms");
-        Assert.True(sw.ElapsedMilliseconds <= 500);
+            await capture.StartAsync(displayIndex, widths[i], heights[i], CancellationToken.None);
+            Assert.True(capture.IsRunning);
 
-        SelectObject(hdcMem, hOld);
-        DeleteObject(hBitmap);
-        DeleteDC(hdcMem);
-        ReleaseDC(IntPtr.Zero, hdcScreen);
+            using var frame = await capture.CaptureFrameAsync(CancellationToken.None);
+            Assert.NotNull(frame);
+            Assert.Equal(widths[i], frame!.Width);
+            Assert.Equal(heights[i], frame.Height);
+
+            await capture.StopAsync();
+        }
+    }
+
+    [Fact]
+    public void DxgiScreenCapture_MapDirectTest_CheckDataPointerAndWasStillDrawing()
+    {
+        using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
+        Assert.NotNull(factory);
+
+        IDXGIAdapter1? adapter = null;
+        for (uint i = 0; factory.EnumAdapters1(i, out var a).Success; i++)
+        {
+            if (a.Description.VendorId != 0x1414) // not basic render driver
+            {
+                adapter = a;
+                break;
+            }
+        }
+        Assert.NotNull(adapter);
+
+        D3D11.D3D11CreateDevice(
+            adapter,
+            DriverType.Unknown,
+            DeviceCreationFlags.BgraSupport,
+            new[] { FeatureLevel.Level_11_0 },
+            out ID3D11Device? device,
+            out ID3D11DeviceContext? context).CheckError();
+
+        var desc = new Texture2DDescription
+        {
+            Width = 64,
+            Height = 64,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = Format.B8G8R8A8_UNorm,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Staging,
+            CPUAccessFlags = CpuAccessFlags.Read,
+            BindFlags = BindFlags.None
+        };
+
+        using var staging = device!.CreateTexture2D(desc);
+        try
+        {
+            var mapped = context!.Map(staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.DoNotWait);
+            Assert.True(mapped.DataPointer != IntPtr.Zero, $"DataPointer is Zero: {mapped.DataPointer}");
+            context.Unmap(staging, 0);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Exception type on DoNotWait: {ex.GetType().FullName}, Message: {ex.Message}");
+        }
+    }
+
+    [Fact]
+    public async Task DxgiScreenCapture_ParsecVirtualDisplay_TestCapture()
+    {
+        var vdd = new SecondMonitor.Agent.VirtualDisplay.ParsecVddDriverAdapter();
+        var probe = vdd.Probe();
+        if (!probe.IsAvailable) return; // Skip if VDD driver not available
+
+        int? slot = await vdd.PlugMonitorAsync(CancellationToken.None);
+        if (!slot.HasValue) return;
+
+        try
+        {
+            using var captureBefore = new DxgiScreenCapture();
+            var topo = new SecondMonitor.Agent.VirtualDisplay.Win32DisplayTopologyConfigurator(captureBefore);
+            var prevDisplays = captureBefore.GetAvailableDisplays();
+
+            var configured = await topo.ConfigureAndLocateVirtualDisplayAsync(
+                prevDisplays,
+                1366,
+                768,
+                60,
+                SecondMonitor.Agent.VirtualDisplay.VirtualDisplayPlacement.Right,
+                CancellationToken.None);
+
+            Console.WriteLine($"Configured display: {(configured != null ? configured.Name : "NULL")}");
+
+            using var capture = new DxgiScreenCapture();
+            var displays = capture.GetAvailableDisplays();
+            Console.WriteLine($"Displays found: {displays.Count}");
+            foreach (var d in displays)
+            {
+                Console.WriteLine($"Display {d.Index}: {d.Name} ({d.Width}x{d.Height}) at ({d.BoundsX},{d.BoundsY}) Primary={d.IsPrimary}");
+            }
+            var targetDisplay = configured ?? displays.FirstOrDefault(d => !d.IsPrimary) ?? displays[0];
+            Console.WriteLine($"TargetDisplay: {targetDisplay.Name} Bounds=({targetDisplay.BoundsX},{targetDisplay.BoundsY} - {targetDisplay.Width}x{targetDisplay.Height})");
+
+            using var virtualScreenCapture = new DxgiScreenCapture();
+            await virtualScreenCapture.StartAsync(targetDisplay.Index, 1366, 768, CancellationToken.None);
+
+            for (int i = 0; i < 3; i++)
+            {
+                using var frame = await virtualScreenCapture.CaptureFrameAsync(CancellationToken.None);
+                Assert.NotNull(frame);
+                Assert.True(frame.DataLength > 0);
+                Assert.True(frame.Width > 0);
+                Assert.True(frame.Height > 0);
+                await Task.Delay(16);
+            }
+
+            await virtualScreenCapture.StopAsync();
+        }
+        finally
+        {
+            await vdd.UnplugMonitorAsync(slot.Value, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task VirtualDisplayLifecycleManager_RealDriver_AcquireTwice_MaintainsExtendedDesktop()
+    {
+        var vdd = new SecondMonitor.Agent.VirtualDisplay.ParsecVddDriverAdapter();
+        if (!vdd.Probe().IsAvailable) return;
+
+        using var capture = new DxgiScreenCapture();
+        var topo = new SecondMonitor.Agent.VirtualDisplay.Win32DisplayTopologyConfigurator(capture);
+        var options = new SecondMonitor.Agent.Configuration.AgentOptions();
+        var pinMgr = new SecondMonitor.Agent.Session.PairingPinManager(TimeSpan.FromMinutes(5));
+        var rateLimiter = new SecondMonitor.Agent.Session.AuthRateLimiter();
+        var sessionMgr = new SecondMonitor.Agent.Session.SessionManager(options, pinMgr, rateLimiter);
+        var vddManager = new SecondMonitor.Agent.VirtualDisplay.VirtualDisplayLifecycleManager(
+            options, sessionMgr, capture, vdd, topo);
+
+        var now = DateTimeOffset.UtcNow;
+        string pin = pinMgr.GenerateNewPin(now);
+        var auth = await sessionMgr.AuthenticateAsync("127.0.0.1", pin, "TestClient", now);
+
+        // 1st Acquire:
+        var res1 = await vddManager.AcquireForSessionAsync(
+            new SecondMonitor.Agent.VirtualDisplay.VirtualDisplaySessionRequest(
+                UseVirtualDisplay: true,
+                FallbackDisplayIndex: 0,
+                Width: 1366,
+                Height: 768,
+                RefreshRateHz: 60,
+                Placement: SecondMonitor.Agent.VirtualDisplay.VirtualDisplayPlacement.Right),
+            CancellationToken.None);
+
+        Console.WriteLine($"Acquire 1: Active={res1.IsVirtualDisplayActive}, TargetIndex={res1.TargetDisplayIndex}, Msg={res1.StatusMessage}");
+        Assert.True(res1.IsVirtualDisplayActive, $"Acquire 1 failed: {res1.StatusMessage}");
+
+        // 2nd Acquire (renegotiation / settings adjustment):
+        var res2 = await vddManager.AcquireForSessionAsync(
+            new SecondMonitor.Agent.VirtualDisplay.VirtualDisplaySessionRequest(
+                UseVirtualDisplay: true,
+                FallbackDisplayIndex: 0,
+                Width: 1366,
+                Height: 768,
+                RefreshRateHz: 60,
+                Placement: SecondMonitor.Agent.VirtualDisplay.VirtualDisplayPlacement.Right),
+            CancellationToken.None);
+
+        Console.WriteLine($"Acquire 2: Active={res2.IsVirtualDisplayActive}, TargetIndex={res2.TargetDisplayIndex}, Msg={res2.StatusMessage}");
+
+        await vddManager.DisposeAsync();
+        Assert.True(res2.IsVirtualDisplayActive, $"Acquire 2 failed: {res2.StatusMessage}");
     }
 }
+

@@ -7,7 +7,7 @@ namespace SecondMonitor.Agent.Input;
 
 public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
 {
-    private static readonly TimeSpan DisplayCacheTtl = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan DisplayCacheTtl = TimeSpan.FromSeconds(30);
 
     private readonly AgentOptions _options;
     private readonly SessionManager _sessionManager;

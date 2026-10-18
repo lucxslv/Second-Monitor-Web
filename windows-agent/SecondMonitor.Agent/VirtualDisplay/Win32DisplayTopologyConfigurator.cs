@@ -77,6 +77,39 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
             : @"\\.\" + trimmed;
     }
 
+    public static bool IsVirtualDisplayDevice(string? deviceName)
+    {
+        if (string.IsNullOrWhiteSpace(deviceName))
+        {
+            return false;
+        }
+
+        string normTarget = NormalizeDeviceName(deviceName);
+        uint devNum = 0;
+
+        while (true)
+        {
+            var dev = new DISPLAY_DEVICEW { cb = Marshal.SizeOf<DISPLAY_DEVICEW>() };
+            if (!EnumDisplayDevicesW(null, devNum, ref dev, 0))
+            {
+                break;
+            }
+
+            string normDev = NormalizeDeviceName(dev.DeviceName);
+            if (string.Equals(normDev, normTarget, StringComparison.OrdinalIgnoreCase))
+            {
+                return dev.DeviceString.Contains("Parsec", StringComparison.OrdinalIgnoreCase) ||
+                       dev.DeviceString.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
+                       dev.DeviceString.Contains("IDD", StringComparison.OrdinalIgnoreCase) ||
+                       dev.DeviceString.Contains("SecondMonitor", StringComparison.OrdinalIgnoreCase);
+            }
+
+            devNum++;
+        }
+
+        return false;
+    }
+
     public static string? FindUnattachedVirtualDisplayDevice(IReadOnlyList<DisplayInfo> previousDisplays)
     {
         ArgumentNullException.ThrowIfNull(previousDisplays);
@@ -85,6 +118,8 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
             previousDisplays.Select(d => NormalizeDeviceName(d.Name)),
             StringComparer.OrdinalIgnoreCase);
 
+        string? fallbackVirtualWithMonitor = null;
+        string? fallbackVirtualAny = null;
         string? fallbackUnattached = null;
         uint devNum = 0;
 
@@ -99,17 +134,26 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
             string normName = NormalizeDeviceName(dev.DeviceName);
             bool isAttached = (dev.StateFlags & 0x00000001) != 0; // DISPLAY_DEVICE_ATTACHED_TO_DESKTOP
 
+            bool isVirtualMarker =
+                dev.DeviceString.Contains("Parsec", StringComparison.OrdinalIgnoreCase) ||
+                dev.DeviceString.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
+                dev.DeviceString.Contains("IDD", StringComparison.OrdinalIgnoreCase) ||
+                dev.DeviceString.Contains("SecondMonitor", StringComparison.OrdinalIgnoreCase);
+
+            var mon = new DISPLAY_DEVICEW { cb = Marshal.SizeOf<DISPLAY_DEVICEW>() };
+            bool hasMonitor = EnumDisplayDevicesW(dev.DeviceName, 0, ref mon, 0) &&
+                              !string.IsNullOrWhiteSpace(mon.DeviceString);
+
             if (!previousNames.Contains(normName))
             {
-                bool isVirtualMarker =
-                    dev.DeviceString.Contains("Parsec", StringComparison.OrdinalIgnoreCase) ||
-                    dev.DeviceString.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
-                    dev.DeviceString.Contains("IDD", StringComparison.OrdinalIgnoreCase) ||
-                    dev.DeviceString.Contains("SecondMonitor", StringComparison.OrdinalIgnoreCase);
-
-                if (isVirtualMarker)
+                if (isVirtualMarker && hasMonitor)
                 {
                     return normName;
+                }
+
+                if (isVirtualMarker && fallbackVirtualAny is null)
+                {
+                    fallbackVirtualAny = normName;
                 }
 
                 if (fallbackUnattached is null && !isAttached)
@@ -117,11 +161,15 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
                     fallbackUnattached = normName;
                 }
             }
+            else if (isVirtualMarker && hasMonitor && !isAttached && fallbackVirtualWithMonitor is null)
+            {
+                fallbackVirtualWithMonitor = normName;
+            }
 
             devNum++;
         }
 
-        return fallbackUnattached;
+        return fallbackVirtualWithMonitor ?? fallbackVirtualAny ?? fallbackUnattached;
     }
 
     public async Task<DisplayInfo?> ConfigureAndLocateVirtualDisplayAsync(
@@ -135,17 +183,28 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
         DisplayInfo? attached = null;
         IReadOnlyList<DisplayInfo> currentDisplays = _captureSource.GetAvailableDisplays();
 
-        // 1. Verificação inicial se o Windows já anexou automaticamente
-        for (int attempt = 0; attempt < 5 && !ct.IsCancellationRequested; attempt++)
+        // 0. Se já existir um monitor virtual ou secundário anexado ao desktop, reutilizá-lo diretamente
+        DisplayInfo? existingAttached = currentDisplays.FirstOrDefault(d => !d.IsPrimary && IsVirtualDisplayDevice(d.Name))
+                                       ?? currentDisplays.FirstOrDefault(d => !d.IsPrimary);
+        if (existingAttached is not null)
         {
-            currentDisplays = _captureSource.GetAvailableDisplays();
-            attached = DetectNewlyAttachedDisplay(previousDisplays, currentDisplays);
-            if (attached is not null)
-            {
-                break;
-            }
+            attached = existingAttached;
+        }
 
-            await Task.Delay(100, ct).ConfigureAwait(false);
+        // 1. Verificação se o Windows já anexou automaticamente
+        if (attached is null)
+        {
+            for (int attempt = 0; attempt < 5 && !ct.IsCancellationRequested; attempt++)
+            {
+                currentDisplays = _captureSource.GetAvailableDisplays();
+                attached = DetectNewlyAttachedDisplay(previousDisplays, currentDisplays);
+                if (attached is not null)
+                {
+                    break;
+                }
+
+                await Task.Delay(100, ct).ConfigureAwait(false);
+            }
         }
 
         string? targetDeviceName = attached?.Name;
@@ -202,6 +261,12 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
             }
 
             refreshed = DetectNewlyAttachedDisplay(previousDisplays, updatedDisplays);
+            if (refreshed is not null)
+            {
+                return refreshed;
+            }
+
+            refreshed = updatedDisplays.FirstOrDefault(d => !d.IsPrimary);
             if (refreshed is not null)
             {
                 return refreshed;
@@ -321,10 +386,14 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
                         devMode.DmBitsPerPel = 32;
                     }
 
+                    // Mapeia 1360x768 para 1366x768 (resolução física padrão do EDID de Chromebooks)
+                    int targetModeWidth = (width == 1360 && height == 768) ? 1366 : Math.Max(640, width);
+                    int targetModeHeight = Math.Max(480, height);
+
                     devMode.DmPositionX = positionX;
                     devMode.DmPositionY = positionY;
-                    devMode.DmPelsWidth = (uint)Math.Max(640, width);
-                    devMode.DmPelsHeight = (uint)Math.Max(480, height);
+                    devMode.DmPelsWidth = (uint)targetModeWidth;
+                    devMode.DmPelsHeight = (uint)targetModeHeight;
                     devMode.DmDisplayFrequency = (uint)Math.Clamp(refreshRateHz, 25, 240);
                     if (devMode.DmBitsPerPel == 0)
                     {
@@ -353,9 +422,23 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
                             nint.Zero);
                     }
 
+                    // 2ª tentativa: se 1366x768 não estiver no EDID, tenta 1280x720 (formato HD padrão suportado universalmente)
+                    if (staged != DispChangeSuccessful && (targetModeWidth == 1366 || targetModeWidth == 1360))
+                    {
+                        devMode.DmPelsWidth = 1280;
+                        devMode.DmPelsHeight = 720;
+                        devMode.DmFields = DmPosition | DmPelsWidth | DmPelsHeight | DmBitsPerPel;
+                        staged = ChangeDisplaySettingsExW(
+                            win32DeviceName,
+                            ref devMode,
+                            nint.Zero,
+                            CdsUpdateRegistry | CdsNoReset,
+                            nint.Zero);
+                    }
+
                     if (staged != DispChangeSuccessful)
                     {
-                        // 2ª tentativa: se a resolução personalizada não for aceita pelo EDID do driver,
+                        // 3ª tentativa: se a resolução personalizada não for aceita pelo EDID do driver,
                         // obtém a resolução nativa do driver (ex: 1920x1080) e aplica a posição desejada
                         if (EnumDisplaySettingsExW(win32DeviceName, 0, ref devMode, 0))
                         {

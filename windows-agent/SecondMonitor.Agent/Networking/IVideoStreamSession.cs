@@ -21,6 +21,8 @@ public interface IVideoStreamSession : IAsyncDisposable
     Task SetTargetQualityAsync(int bitrateKbps, int fps, CancellationToken ct);
 
     Task<string> CreateIceRestartOfferAsync(bool forceRelay, CancellationToken ct);
+
+    void RequestKeyFrame();
 }
 
 public interface IVideoStreamSessionFactory

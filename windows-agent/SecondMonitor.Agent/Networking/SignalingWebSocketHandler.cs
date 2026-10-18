@@ -180,6 +180,11 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
 
     private IVideoStreamSession? _activeStreamSession;
     private WebSocket? _activeSocket;
+    private long _lastClientPacketsLost;
+    private long _lastClientFramesDropped;
+    private long _lastClientFramesDecoded;
+    private DateTimeOffset _lastStallKeyFrameTime = DateTimeOffset.MinValue;
+    private int _requestedFps = 60;
 
     public SignalingWebSocketHandler(
         AgentOptions options,
@@ -362,6 +367,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 "client_metrics" => await HandleClientMetricsAsync(root, ct).ConfigureAwait(false),
                 "input_command" => HandleInputCommand(sessionToken!, rawJson, nowUtc),
                 "input_toggle" => HandleInputToggle(root),
+                "request_keyframe" => HandleRequestKeyFrame(),
                 "session_end" => await HandleSessionEndAsync(sessionToken!).ConfigureAwait(false),
                 _ => ErrorResponse("UNKNOWN_COMMAND", $"Unsupported message type '{messageType}'.", shouldClose: false)
             };
@@ -533,6 +539,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         int width = root.TryGetProperty("width", out var wProp) && wProp.TryGetInt32(out int wVal) ? wVal : _options.DefaultWidth;
         int height = root.TryGetProperty("height", out var hProp) && hProp.TryGetInt32(out int hVal) ? hVal : _options.DefaultHeight;
         int fps = root.TryGetProperty("fps", out var fProp) && fProp.TryGetInt32(out int fVal) ? fVal : _options.DefaultFps;
+        _requestedFps = fps;
         bool useVirtualDisplay = root.TryGetProperty("useVirtualDisplay", out var vddProp) &&
                                  (vddProp.ValueKind == JsonValueKind.True || vddProp.ValueKind == JsonValueKind.False)
             ? vddProp.GetBoolean()
@@ -583,11 +590,26 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 QualityProfileLevel initialProfile;
                 if (fps >= 60)
                 {
-                    initialProfile = QualityProfileLevel.Ultra;
-                    if (_adaptiveQualityController is not null)
+                    if (width >= 1920)
                     {
-                        _adaptiveQualityController.MinAllowedProfile = QualityProfileLevel.High;
-                        _adaptiveQualityController.MaxAllowedProfile = QualityProfileLevel.Ultra;
+                        initialProfile = QualityProfileLevel.High;
+                        if (_adaptiveQualityController is not null)
+                        {
+                            _adaptiveQualityController.MinAllowedProfile = QualityProfileLevel.Balanced;
+                            _adaptiveQualityController.MaxAllowedProfile = QualityProfileLevel.Ultra;
+                        }
+                    }
+                    else
+                    {
+                        // 1366x768 / 1280x720 / 1600x900 a 60 FPS:
+                        // Balanced (7.500 kbps) entrega nitidez total com quantizador 2-24,
+                        // evitando saturação do buffer Wi-Fi e eliminando drops de pacotes.
+                        initialProfile = QualityProfileLevel.Balanced;
+                        if (_adaptiveQualityController is not null)
+                        {
+                            _adaptiveQualityController.MinAllowedProfile = QualityProfileLevel.Low;
+                            _adaptiveQualityController.MaxAllowedProfile = QualityProfileLevel.Balanced;
+                        }
                     }
                 }
                 else if (width >= 1920)
@@ -605,7 +627,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                     if (_adaptiveQualityController is not null)
                     {
                         _adaptiveQualityController.MinAllowedProfile = QualityProfileLevel.Low;
-                        _adaptiveQualityController.MaxAllowedProfile = QualityProfileLevel.Ultra;
+                        _adaptiveQualityController.MaxAllowedProfile = QualityProfileLevel.Balanced;
                     }
                 }
 
@@ -615,6 +637,8 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 _iceQueue.Reset();
                 _sessionManager.RegisterTeardownCallback(TeardownStreamSessionAsync);
 
+                _lastClientPacketsLost = 0;
+                _lastClientFramesDropped = 0;
                 var streamSession = _streamSessionFactory.CreateSession();
                 long generationId = lease.GenerationId;
 
@@ -773,6 +797,16 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
 
         _metricsCollector.UpdateClientStats(payload);
 
+        if (payload.PacketsLost.HasValue)
+        {
+            _lastClientPacketsLost = payload.PacketsLost.Value;
+        }
+
+        if (payload.FramesDropped.HasValue)
+        {
+            _lastClientFramesDropped = payload.FramesDropped.Value;
+        }
+
         if (_adaptiveQualityController is not null && _activeStreamSession is not null)
         {
             var sample = new SecondMonitor.Agent.Streaming.ClientMetricsSample(
@@ -788,9 +822,10 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             var eval = _adaptiveQualityController.ProcessMetricsSample(sample);
             if (eval.ProfileChanged)
             {
+                int targetFps = _requestedFps;
                 await _activeStreamSession.SetTargetQualityAsync(
                     eval.CurrentProfile.TargetBitrateKbps,
-                    eval.CurrentProfile.TargetFps,
+                    targetFps,
                     ct).ConfigureAwait(false);
 
                 await SendAsyncJsonToActiveSocket(new
@@ -799,10 +834,25 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                     profile = (int)eval.CurrentProfile.Level,
                     profileName = eval.CurrentProfile.Name,
                     targetBitrateKbps = eval.CurrentProfile.TargetBitrateKbps,
-                    targetFps = eval.CurrentProfile.TargetFps,
+                    targetFps = targetFps,
                     reason = eval.Reason
                 }).ConfigureAwait(false);
             }
+        }
+
+        bool clientStalled = (payload.RenderedFps.HasValue && payload.RenderedFps.Value == 0) ||
+                             (payload.FramesDropped.HasValue && payload.FramesDropped.Value > _lastClientFramesDropped) ||
+                             (payload.FramesDecoded.HasValue && payload.FramesDecoded.Value > 0 && payload.FramesDecoded.Value == _lastClientFramesDecoded);
+
+        if (payload.FramesDecoded.HasValue)
+        {
+            _lastClientFramesDecoded = payload.FramesDecoded.Value;
+        }
+
+        if (clientStalled && _activeStreamSession is not null && (DateTimeOffset.UtcNow - _lastStallKeyFrameTime).TotalMilliseconds > 600)
+        {
+            _lastStallKeyFrameTime = DateTimeOffset.UtcNow;
+            _activeStreamSession.RequestKeyFrame();
         }
 
         string sessionId = _sessionManager.ActiveSessionId ?? "default";
@@ -815,6 +865,12 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             Metrics = snapshot,
             State = _sessionManager.CurrentState.ToString()
         };
+    }
+
+    private SignalingResponseEnvelope HandleRequestKeyFrame()
+    {
+        _activeStreamSession?.RequestKeyFrame();
+        return new SignalingResponseEnvelope { Type = "keyframe_ack", Success = true };
     }
 
     private async Task<SignalingResponseEnvelope> HandleSessionEndAsync(string sessionToken)

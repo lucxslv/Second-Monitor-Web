@@ -98,6 +98,20 @@ const inputController = new RemoteInputController({
 
 inputController.attachToDom(els.video);
 
+if (els.video) {
+  try {
+    els.video.disablePictureInPicture = true;
+    els.video.defaultMuted = true;
+    els.video.muted = true;
+    els.video.playsInline = true;
+  } catch {}
+  els.video.addEventListener('pause', () => {
+    if (stateMachine.state === SessionStates.Connected) {
+      els.video.play().catch(() => {});
+    }
+  });
+}
+
 const receiver = new WebRtcReceiver(els.video, {
   onLocalCandidate: (cand) => {
     if (!sessionToken) return;
@@ -212,18 +226,20 @@ signaling.on('auth_response', (msg) => {
     els.displaySelect.appendChild(opt);
   }
 
-  // Auto-detect client screen resolution and select matching crisp mode
-  if (els.resolutionSelect && window.screen) {
-    const screenWidth = Math.round(window.screen.width * (window.devicePixelRatio || 1));
-    const screenHeight = Math.round(window.screen.height * (window.devicePixelRatio || 1));
-    if (screenWidth >= 1920 || screenHeight >= 1080) {
+  // Auto-detect client screen resolution: default to comfortable 1366x768 for Chromebooks/laptops
+  if (els.resolutionSelect) {
+    const isChromebook = navigator.userAgent.includes('CrOS') || /Chromebook/i.test(navigator.userAgent);
+    const screenWidth = window.screen ? Math.round(window.screen.width * (window.devicePixelRatio || 1)) : 1366;
+    const screenHeight = window.screen ? Math.round(window.screen.height * (window.devicePixelRatio || 1)) : 768;
+
+    if (isChromebook || screenWidth <= 1500 || screenHeight <= 850) {
+      els.resolutionSelect.value = '1366x768';
+    } else if (screenWidth >= 1920 && screenHeight >= 1080) {
       els.resolutionSelect.value = '1920x1080';
     } else if (screenWidth >= 1600) {
       els.resolutionSelect.value = '1600x900';
-    } else if (screenWidth >= 1360) {
-      els.resolutionSelect.value = '1360x768';
     } else {
-      els.resolutionSelect.value = '1280x720';
+      els.resolutionSelect.value = '1366x768';
     }
   }
   if (els.fpsSelect) {
@@ -350,6 +366,18 @@ function startMetricsReporting() {
     try {
       const report = await pc.getStats();
       const { payload, nextSample } = parseWebRtcStatsReport(report.values(), prevStatsSample, Date.now());
+
+      if (stateMachine.state === SessionStates.Connected && prevStatsSample) {
+        const isStalled = (payload.renderedFps === 0 && payload.framesDecoded === prevStatsSample.framesDecoded) ||
+                          (payload.framesDropped > (prevStatsSample.framesDropped || 0));
+        if (isStalled) {
+          signaling.send({
+            type: 'request_keyframe',
+            sessionToken
+          });
+        }
+      }
+
       prevStatsSample = nextSample;
       signaling.send(buildClientMetricsPayload(sessionToken, payload));
     } catch {

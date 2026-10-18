@@ -69,6 +69,8 @@ public class SignalingProtocolValidationTests
         public Task<string> CreateIceRestartOfferAsync(bool forceRelay, CancellationToken ct) =>
             Task.FromResult("v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\ns=SecondMonitor\r\nt=0 0\r\na=ice-options:trickle ice-restart\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n");
 
+        public void RequestKeyFrame() { }
+
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
@@ -422,6 +424,7 @@ public class SignalingProtocolValidationTests
             public Task AddRemoteIceCandidateAsync(IceCandidateDto candidate, CancellationToken ct) => Task.CompletedTask;
             public Task SetTargetQualityAsync(int bitrateKbps, int fps, CancellationToken ct) => Task.CompletedTask;
             public Task<string> CreateIceRestartOfferAsync(bool forceRelay, CancellationToken ct) => Task.FromResult("v=0\r\n");
+            public void RequestKeyFrame() { }
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
     }

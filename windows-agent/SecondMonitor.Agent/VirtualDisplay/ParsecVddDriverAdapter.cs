@@ -69,12 +69,28 @@ public sealed class ParsecVddDriverAdapter : IVirtualDisplayDriverAdapter
             out uint bytesReturned,
             nint.Zero);
 
-        if (!ok || bytesReturned < sizeof(int))
+        int slotIndex = (ok && bytesReturned >= sizeof(int)) ? BitConverter.ToInt32(outBuffer, 0) : -1;
+
+        // Se falhou ou os 16 slots estão saturados por sessões anteriores órfãs,
+        // limpa todos os slots e tenta plugar novamente
+        if (slotIndex < 0)
         {
-            return Task.FromResult<int?>(null);
+            UnplugAllMonitorsInternal(handle);
+            Array.Clear(inBuffer, 0, inBuffer.Length);
+            Array.Clear(outBuffer, 0, outBuffer.Length);
+            ok = DeviceIoControl(
+                handle,
+                IoctlVddAdd,
+                inBuffer,
+                (uint)inBuffer.Length,
+                outBuffer,
+                (uint)outBuffer.Length,
+                out bytesReturned,
+                nint.Zero);
+
+            slotIndex = (ok && bytesReturned >= sizeof(int)) ? BitConverter.ToInt32(outBuffer, 0) : -1;
         }
 
-        int slotIndex = BitConverter.ToInt32(outBuffer, 0);
         if (slotIndex < 0)
         {
             return Task.FromResult<int?>(null);
@@ -132,6 +148,25 @@ public sealed class ParsecVddDriverAdapter : IVirtualDisplayDriverAdapter
             0,
             out _,
             nint.Zero);
+    }
+
+    private static void UnplugAllMonitorsInternal(SafeFileHandle handle)
+    {
+        for (int i = 0; i < 16; i++)
+        {
+            byte[] inBuffer = new byte[32];
+            inBuffer[1] = (byte)i;
+            _ = DeviceIoControl(
+                handle,
+                IoctlVddRemove,
+                inBuffer,
+                (uint)inBuffer.Length,
+                null,
+                0,
+                out _,
+                nint.Zero);
+        }
+        _ = PingWatchdogInternal(handle);
     }
 
     private SafeFileHandle? TryOpenAdapterHandle(out string? devicePath)

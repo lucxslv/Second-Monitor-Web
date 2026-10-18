@@ -65,6 +65,22 @@ if (Test-Path "$repoRoot\docs\MANUAL_USUARIO.md") {
     Copy-Item -Path "$repoRoot\docs\MANUAL_USUARIO.md" -Destination "$targetDist\MANUAL_USUARIO.md" -Force
 }
 
+$runBatContent = @"
+@echo off
+title Second Monitor Agent
+cd /d "%~dp0"
+if not defined DOTNET_ROOT (
+    if exist "%USERPROFILE%\.dotnet\dotnet.exe" set "DOTNET_ROOT=%USERPROFILE%\.dotnet"
+)
+if defined DOTNET_ROOT set "PATH=%DOTNET_ROOT%;%PATH%"
+echo ===================================================
+echo   Iniciando Second Monitor Agent (Windows x64)...
+echo ===================================================
+SecondMonitor.Agent.exe
+pause
+"@
+Set-Content -Path "$targetDist\run-agent.bat" -Value $runBatContent -Encoding ASCII
+
 Write-Host "[5/5] Publicação concluída com sucesso!" -ForegroundColor Green
 Write-Host "Diretório pronto para distribuição em: $targetDist" -ForegroundColor Green
 Write-Host "==========================================================" -ForegroundColor Cyan

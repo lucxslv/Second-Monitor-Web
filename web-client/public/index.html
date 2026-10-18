@@ -33,11 +33,10 @@
           <option value="Below">Em Baixo / Abaixo (Monitor 2)</option>
         </select>
         <select id="resolution-select" aria-label="Resolução">
-          <option value="1280x720">1280 × 720 (HD)</option>
-          <option value="1360x768">1360 × 768 (Chromebook Nativo Perfeito)</option>
-          <option value="1366x768">1366 × 768 (Chromebook Padrão)</option>
-          <option value="1600x900">1600 × 900</option>
-          <option value="1920x1080" selected>1920 × 1080 (FHD - Alta Nitidez)</option>
+          <option value="1366x768" selected>1366 × 768 (Chromebook Padrão - Confortável & Nítido)</option>
+          <option value="1280x720">1280 × 720 (HD - Alta Fluidez & Texto Grande)</option>
+          <option value="1600x900">1600 × 900 (HD+ - Mais Espaço)</option>
+          <option value="1920x1080">1920 × 1080 (FHD - Alta Densidade)</option>
         </select>
         <select id="fps-select" aria-label="Taxa de Quadros">
           <option value="30">30 FPS</option>
@@ -75,7 +74,7 @@
   </div>
 
   <main class="stage">
-    <video id="remote-video" autoplay playsinline muted tabindex="0"></video>
+    <video id="remote-video" autoplay playsinline muted tabindex="0" disablepictureinpicture controlslist="nodownload nofullscreen noremoteplayback noplaybackrate"></video>
 
     <aside class="metrics-hud" aria-label="Métricas por Estágio">
       <h3>Métricas Estagiadas (M1 + M2)</h3>

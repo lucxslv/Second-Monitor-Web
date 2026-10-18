@@ -117,25 +117,40 @@ app.UseWebSockets(new WebSocketOptions
     KeepAliveInterval = TimeSpan.FromSeconds(5)
 });
 
-// Serve web-client static files when present (first check executable-relative layout for dist, then repoRoot fallback)
-string webClientPublic = Path.Combine(app.Environment.ContentRootPath, "web-client", "public");
-string webClientSrc = Path.Combine(app.Environment.ContentRootPath, "web-client", "src");
-
-if (!Directory.Exists(webClientPublic))
+// Serve web-client static files when present (checks content root, base directory and walks upwards)
+static (string? PublicDir, string? SrcDir) FindWebClientDirs(string[] searchRoots)
 {
-    string repoRoot = Path.GetFullPath(Path.Combine(app.Environment.ContentRootPath, "..", ".."));
-    webClientPublic = Path.Combine(repoRoot, "web-client", "public");
-    webClientSrc = Path.Combine(repoRoot, "web-client", "src");
+    foreach (var root in searchRoots)
+    {
+        var dir = new DirectoryInfo(root);
+        while (dir != null && dir.Exists)
+        {
+            string candPublic = Path.Combine(dir.FullName, "web-client", "public");
+            string candSrc = Path.Combine(dir.FullName, "web-client", "src");
+            if (Directory.Exists(candPublic))
+            {
+                return (candPublic, Directory.Exists(candSrc) ? candSrc : null);
+            }
+            dir = dir.Parent;
+        }
+    }
+    return (null, null);
 }
 
-if (Directory.Exists(webClientPublic))
+var (webClientPublic, webClientSrc) = FindWebClientDirs(new[]
+{
+    app.Environment.ContentRootPath,
+    AppContext.BaseDirectory
+});
+
+if (!string.IsNullOrEmpty(webClientPublic) && Directory.Exists(webClientPublic))
 {
     var publicProvider = new PhysicalFileProvider(webClientPublic);
     app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = publicProvider });
     app.UseStaticFiles(new StaticFileOptions { FileProvider = publicProvider });
 }
 
-if (Directory.Exists(webClientSrc))
+if (!string.IsNullOrEmpty(webClientSrc) && Directory.Exists(webClientSrc))
 {
     app.UseStaticFiles(new StaticFileOptions
     {

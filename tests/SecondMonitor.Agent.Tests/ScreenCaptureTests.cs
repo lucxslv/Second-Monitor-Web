@@ -61,11 +61,11 @@ public class ScreenCaptureTests
             Assert.True(frame.DataLength >= 800 * 600 * 3);
 
             int nonZero = 0;
-            for (int b = 0; b < Math.Min(frame.DataLength, 20000); b++)
+            for (int b = 0; b < frame.DataLength; b++)
             {
                 if (frame.Buffer[b] != 0) nonZero++;
             }
-            Assert.True(nonZero > 0, $"Frame {i} was completely black (nonZero == 0)!");
+            Assert.True(nonZero > 0, $"Frame {i} was completely black (nonZero == 0 out of {frame.DataLength})!");
         }
 
         await capture.StopAsync();

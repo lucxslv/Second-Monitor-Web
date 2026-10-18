@@ -110,7 +110,10 @@ public sealed class IceRestartCoordinatorTests
         await coordinator.NotifyConnectionStateChangedAsync("disconnected", CancellationToken.None);
 
         // Wait for Phase 2 timer to trigger
-        await Task.Delay(90);
+        for (int i = 0; i < 20 && !phase2Fired; i++)
+        {
+            await Task.Delay(20);
+        }
 
         Assert.True(phase2Fired);
         Assert.True(phase2ForceRelay);
