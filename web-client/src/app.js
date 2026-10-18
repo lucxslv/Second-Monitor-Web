@@ -53,6 +53,7 @@ let iceServers = [];
 let iceTransportPolicy = 'all';
 let statsTimer = null;
 let prevStatsSample = null;
+let consecutiveStallTicks = 0;
 
 function setStreamingUi(isStreaming) {
   if (els.video) {
@@ -369,6 +370,7 @@ signaling.on('close', () => {
 function startMetricsReporting() {
   stopMetricsReporting();
   prevStatsSample = null;
+  consecutiveStallTicks = 0;
   statsTimer = setInterval(async () => {
     const pc = receiver.peerConnection;
     if (!pc || !sessionToken) return;
@@ -377,13 +379,19 @@ function startMetricsReporting() {
       const { payload, nextSample } = parseWebRtcStatsReport(report.values(), prevStatsSample, Date.now());
 
       if (stateMachine.state === SessionStates.Connected && prevStatsSample) {
-        const isStalled = (payload.renderedFps === 0 && payload.framesDecoded === prevStatsSample.framesDecoded) ||
-                          (payload.framesDropped > (prevStatsSample.framesDropped || 0));
-        if (isStalled) {
-          signaling.send({
-            type: 'request_keyframe',
-            sessionToken
-          });
+        const packetsAreMoving = (payload.packetsReceived || 0) > (prevStatsSample.packetsReceived || 0);
+        const decoderStuck = payload.renderedFps === 0 && payload.framesDecoded === prevStatsSample.framesDecoded;
+        if (decoderStuck && packetsAreMoving) {
+          consecutiveStallTicks += 1;
+          if (consecutiveStallTicks >= 2) {
+            consecutiveStallTicks = 0;
+            signaling.send({
+              type: 'request_keyframe',
+              sessionToken
+            });
+          }
+        } else {
+          consecutiveStallTicks = 0;
         }
       }
 

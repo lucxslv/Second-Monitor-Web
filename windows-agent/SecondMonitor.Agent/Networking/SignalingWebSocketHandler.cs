@@ -601,14 +601,11 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                     }
                     else
                     {
-                        // 1366x768 / 1280x720 / 1600x900 a 60 FPS:
-                        // Balanced (7.500 kbps) entrega nitidez total com quantizador 2-24,
-                        // evitando saturação do buffer Wi-Fi e eliminando drops de pacotes.
-                        initialProfile = QualityProfileLevel.Balanced;
+                        initialProfile = _requestedFps >= 60 ? QualityProfileLevel.High : QualityProfileLevel.Balanced;
                         if (_adaptiveQualityController is not null)
                         {
-                            _adaptiveQualityController.MinAllowedProfile = QualityProfileLevel.Low;
-                            _adaptiveQualityController.MaxAllowedProfile = QualityProfileLevel.Balanced;
+                            _adaptiveQualityController.MinAllowedProfile = QualityProfileLevel.Balanced;
+                            _adaptiveQualityController.MaxAllowedProfile = QualityProfileLevel.High;
                         }
                     }
                 }
@@ -840,19 +837,9 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             }
         }
 
-        bool clientStalled = (payload.RenderedFps.HasValue && payload.RenderedFps.Value == 0) ||
-                             (payload.FramesDropped.HasValue && payload.FramesDropped.Value > _lastClientFramesDropped) ||
-                             (payload.FramesDecoded.HasValue && payload.FramesDecoded.Value > 0 && payload.FramesDecoded.Value == _lastClientFramesDecoded);
-
         if (payload.FramesDecoded.HasValue)
         {
             _lastClientFramesDecoded = payload.FramesDecoded.Value;
-        }
-
-        if (clientStalled && _activeStreamSession is not null && (DateTimeOffset.UtcNow - _lastStallKeyFrameTime).TotalMilliseconds > 600)
-        {
-            _lastStallKeyFrameTime = DateTimeOffset.UtcNow;
-            _activeStreamSession.RequestKeyFrame();
         }
 
         string sessionId = _sessionManager.ActiveSessionId ?? "default";

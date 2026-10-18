@@ -147,7 +147,16 @@ if (!string.IsNullOrEmpty(webClientPublic) && Directory.Exists(webClientPublic))
 {
     var publicProvider = new PhysicalFileProvider(webClientPublic);
     app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = publicProvider });
-    app.UseStaticFiles(new StaticFileOptions { FileProvider = publicProvider });
+    app.UseStaticFiles(new StaticFileOptions
+    {
+        FileProvider = publicProvider,
+        OnPrepareResponse = ctx =>
+        {
+            ctx.Context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+            ctx.Context.Response.Headers.Pragma = "no-cache";
+            ctx.Context.Response.Headers.Expires = "0";
+        }
+    });
 }
 
 if (!string.IsNullOrEmpty(webClientSrc) && Directory.Exists(webClientSrc))
@@ -155,7 +164,13 @@ if (!string.IsNullOrEmpty(webClientSrc) && Directory.Exists(webClientSrc))
     app.UseStaticFiles(new StaticFileOptions
     {
         FileProvider = new PhysicalFileProvider(webClientSrc),
-        RequestPath = "/src"
+        RequestPath = "/src",
+        OnPrepareResponse = ctx =>
+        {
+            ctx.Context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+            ctx.Context.Response.Headers.Pragma = "no-cache";
+            ctx.Context.Response.Headers.Expires = "0";
+        }
     });
 }
 
