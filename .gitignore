@@ -30,6 +30,11 @@ artifacts/
 node_modules/
 npm-debug.log*
 
+# Tauri / Rust
+desktop-host/src-tauri/target/
+desktop-host/src-tauri/gen/schemas/
+desktop-host/src-tauri/sidecars/
+
 # Certificates / local secrets
 *.pfx
 *.pem
