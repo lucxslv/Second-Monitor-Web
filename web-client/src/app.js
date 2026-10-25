@@ -383,7 +383,8 @@ function startMetricsReporting() {
         const decoderStuck = payload.renderedFps === 0 && payload.framesDecoded === prevStatsSample.framesDecoded;
         if (decoderStuck && packetsAreMoving) {
           consecutiveStallTicks += 1;
-          if (consecutiveStallTicks >= 2) {
+          if (consecutiveStallTicks >= 5) {
+            console.warn('[WebRTC] Decoder stuck detected, requesting keyframe');
             consecutiveStallTicks = 0;
             signaling.send({
               type: 'request_keyframe',

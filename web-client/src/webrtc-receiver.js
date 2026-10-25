@@ -106,11 +106,14 @@ export class WebRtcReceiver {
       };
 
       pc.ontrack = (event) => {
-        if (event?.receiver) {
-          applyZeroPlayoutDelay(event.receiver);
-        }
+            if (event?.receiver) {
+              const isChromebook = navigator.userAgent.includes('CrOS');
+              if (!isChromebook) {
+                applyZeroPlayoutDelay(event.receiver);
+              }
+            }
 
-        if (this.#videoElement) {
+            if (this.#videoElement) {
           if (event.streams && event.streams[0]) {
             this.#videoElement.srcObject = event.streams[0];
           } else {
