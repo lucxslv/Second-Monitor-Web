@@ -9,6 +9,7 @@
 pub mod agent_supervisor;
 pub mod job;
 pub mod ringbuf;
+pub mod tunnel_manager;
 
 /// Ponto de entrada do app desktop.
 pub fn run() {

@@ -6,6 +6,13 @@ authors = ["Second Monitor"]
 edition = "2021"
 rust-version = "1.98"
 
+[lib]
+# Todos os testes vivem em tests/ (integracao). O harness unit/doc da lib seria
+# vazio e, no toolchain windows-gnu, quebraria no loader (sem manifest comctl32
+# v6 — `rustc-link-arg-tests` nao se aplica ao alvo unittest da lib).
+test = false
+doctest = false
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
