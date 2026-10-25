@@ -1,0 +1,356 @@
+//! Comandos IPC expostos ao painel WebView (Task 4 do plano Tauri).
+//!
+//! Consulta o agente localmente via HTTP loopback (o endpoint `/api/pin`
+//! nega acesso externo), gerencia túnel/autostart/driver e fornece o estado
+//! consolidado para o polling da interface.
+
+use std::time::Duration;
+
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
+use tauri_plugin_autostart::ManagerExt;
+
+use crate::agent_supervisor;
+use crate::job;
+use crate::tunnel_manager;
+
+/// Cliente HTTP com timeout curto (900ms) para consultas locais ao agente.
+fn http() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_millis(900))
+        .build()
+}
+
+fn base_url() -> String {
+    format!("http://127.0.0.1:{}", agent_supervisor::get_agent_port())
+}
+
+// ---------------------------------------------------------------------------
+// Consultas ao agente (loopback)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Clone)]
+pub struct PinPayload {
+    pub pin: Option<String>,
+    pub expires_at_utc: Option<String>,
+}
+
+/// Busca o PIN ativo via loopback (o endpoint nega acesso externo).
+pub fn fetch_pin() -> PinPayload {
+    if !agent_supervisor::is_agent_running() {
+        return PinPayload { pin: None, expires_at_utc: None };
+    }
+    let url = format!("{}/api/pin", base_url());
+    match http().get(&url).call() {
+        Ok(resp) => match resp.into_json::<serde_json::Value>() {
+            Ok(v) => PinPayload {
+                pin: v.get("pin").and_then(|p| p.as_str()).map(str::to_owned),
+                expires_at_utc: v
+                    .get("expiresAtUtc")
+                    .and_then(|p| p.as_str())
+                    .map(str::to_owned),
+            },
+            Err(_) => PinPayload { pin: None, expires_at_utc: None },
+        },
+        Err(_) => PinPayload { pin: None, expires_at_utc: None },
+    }
+}
+
+#[derive(Default)]
+struct HealthPayload {
+    session_state: Option<String>,
+    driver_installed: Option<bool>,
+    driver_name: Option<String>,
+    virtual_display_active: Option<bool>,
+}
+
+fn fetch_health() -> HealthPayload {
+    if !agent_supervisor::is_agent_running() {
+        return HealthPayload::default();
+    }
+    let url = format!("{}/api/health", base_url());
+    let Ok(resp) = http().get(&url).call() else {
+        return HealthPayload::default();
+    };
+    let Ok(v) = resp.into_json::<serde_json::Value>() else {
+        return HealthPayload::default();
+    };
+    HealthPayload {
+        session_state: v.get("sessionState").and_then(|s| s.as_str()).map(str::to_owned),
+        driver_installed: v.get("virtualDisplaySupported").and_then(|s| s.as_bool()),
+        driver_name: v.get("virtualDisplayDriverName").and_then(|s| s.as_str()).map(str::to_owned),
+        virtual_display_active: v.get("virtualDisplayActive").and_then(|s| s.as_bool()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Endereços locais
+// ---------------------------------------------------------------------------
+
+/// IPs IPv4 não-loopback da máquina.
+pub fn local_ipv4s() -> Vec<String> {
+    match local_ip_address::list_afinet_netifas() {
+        Ok(list) => list
+            .into_iter()
+            .filter_map(|(_iface, ip)| match ip {
+                std::net::IpAddr::V4(v4) if !v4.is_loopback() => Some(v4.to_string()),
+                _ => None,
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// URLs LAN (`http://<ip>:<porta>`) para conectar no Wi-Fi local.
+pub fn local_urls() -> Vec<String> {
+    let port = agent_supervisor::get_agent_port();
+    local_ipv4s()
+        .into_iter()
+        .map(|ip| format!("http://{ip}:{port}"))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard
+// ---------------------------------------------------------------------------
+
+/// Escreve texto na área de transferência (usado pela UI e pelo menu do tray).
+pub fn set_clipboard(text: &str) -> Result<(), String> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|e| format!("clipboard: {e}"))?;
+    clipboard
+        .set_text(text.to_string())
+        .map_err(|e| format!("clipboard: {e}"))
+}
+
+// ---------------------------------------------------------------------------
+// Estado consolidado
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct StatusPayload {
+    pub agent_running: bool,
+    pub port: u16,
+    pub port_conflict: Option<String>,
+    pub pin: Option<String>,
+    pub pin_expires_at_utc: Option<String>,
+    pub session_state: Option<String>,
+    pub driver_installed: Option<bool>,
+    pub driver_name: Option<String>,
+    pub virtual_display_active: Option<bool>,
+    pub local_urls: Vec<String>,
+    pub tunnel: tunnel_manager::TunnelStatus,
+    pub autostart_enabled: bool,
+    pub version: String,
+}
+
+/// Estado consolidado do host: agente, PIN, driver, túnel e autostart
+/// (polling da interface a cada 2s).
+#[tauri::command]
+pub fn get_status(app: AppHandle) -> StatusPayload {
+    let running = agent_supervisor::is_agent_running();
+    let port = agent_supervisor::get_agent_port();
+    let health = fetch_health();
+    let pin = fetch_pin();
+
+    // Review Focus 2: conflito de portas vira aviso claro na interface.
+    let port_conflict = (!running && !job::is_port_available(port)).then(|| {
+        format!(
+            "A porta {port} está em uso por outro programa — feche a instância \
+             anterior do Second Monitor (ou do Agente) antes de iniciar."
+        )
+    });
+
+    StatusPayload {
+        agent_running: running,
+        port,
+        port_conflict,
+        pin: pin.pin,
+        pin_expires_at_utc: pin.expires_at_utc,
+        session_state: health.session_state,
+        driver_installed: health.driver_installed,
+        driver_name: health.driver_name,
+        virtual_display_active: health.virtual_display_active,
+        local_urls: local_urls(),
+        tunnel: tunnel_manager::tunnel_status(),
+        autostart_enabled: is_autostart_enabled_inner(&app),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
+/// Últimas linhas de log do agente (ring buffer de 500 linhas em memória).
+#[tauri::command]
+pub fn get_agent_logs() -> Vec<String> {
+    agent_supervisor::get_agent_logs()
+}
+
+/// Copia o PIN atual para a área de transferência.
+#[tauri::command]
+pub fn copy_pin() -> Result<String, String> {
+    let pin = fetch_pin()
+        .pin
+        .ok_or("PIN indisponível — o servidor está parado")?;
+    set_clipboard(&pin)?;
+    Ok(pin)
+}
+
+/// Copia texto arbitrário (links de conexão etc).
+#[tauri::command]
+pub fn copy_text(text: String) -> Result<(), String> {
+    set_clipboard(&text)
+}
+
+/// Lista de endereços IPv4 locais da máquina.
+#[tauri::command]
+pub fn get_network_addresses() -> Vec<String> {
+    local_ipv4s()
+}
+
+// ---------------------------------------------------------------------------
+// Ações (assíncronas para nunca congelar a interface)
+// ---------------------------------------------------------------------------
+
+/// Liga/desliga o túnel remoto fora de casa (Review Focus 3: erro de rede
+/// retorna mensagem clara; a UI segue responsiva).
+#[tauri::command]
+pub async fn toggle_tunnel(
+    app: AppHandle,
+    enable: bool,
+) -> Result<tunnel_manager::TunnelStatus, String> {
+    if enable {
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || tunnel_manager::start_remote_tunnel(&handle))
+            .await
+            .map_err(|e| format!("join: {e}"))??;
+    } else {
+        tunnel_manager::stop_remote_tunnel()?;
+    }
+    Ok(tunnel_manager::tunnel_status())
+}
+
+/// Inicia/para o servidor (agente .NET) sem travar a UI.
+#[tauri::command]
+pub async fn toggle_server(app: AppHandle, start: bool) -> Result<bool, String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if start {
+            agent_supervisor::start_agent(&handle)?;
+        } else {
+            agent_supervisor::stop_agent()?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))??;
+    Ok(agent_supervisor::is_agent_running())
+}
+
+/// Reinicia o servidor (agente .NET) sem travar a UI.
+#[tauri::command]
+pub async fn restart_server(app: AppHandle) -> Result<bool, String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        agent_supervisor::restart_agent(&handle).map(|_| agent_supervisor::is_agent_running())
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))?
+}
+
+// ---------------------------------------------------------------------------
+// Iniciar com o Windows (registro Run via tauri-plugin-autostart)
+// ---------------------------------------------------------------------------
+
+fn is_autostart_enabled_inner(app: &AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+/// Marca/desmarca "Iniciar com o Windows" no registro Run do usuário.
+#[tauri::command]
+pub fn toggle_autostart(app: AppHandle, enable: bool) -> Result<bool, String> {
+    let autostart = app.autolaunch();
+    if enable {
+        autostart.enable().map_err(|e| e.to_string())?;
+    } else {
+        autostart.disable().map_err(|e| e.to_string())?;
+    }
+    autostart.is_enabled().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn is_autostart_enabled(app: AppHandle) -> bool {
+    is_autostart_enabled_inner(&app)
+}
+
+// ---------------------------------------------------------------------------
+// Driver de tela virtual (elevação UAC)
+// ---------------------------------------------------------------------------
+
+/// Dispara a instalação do driver de tela virtual com elevação UAC do Windows.
+///
+/// A elevação roda em thread separada via ShellExecuteW("runas"): o prompt
+/// UAC aparece sem congelar a thread da interface (Review Focus 5).
+#[tauri::command]
+pub fn install_driver(app: AppHandle) -> Result<String, String> {
+    let script = resolve_driver_script(&app).ok_or_else(|| {
+        "Script de instalação do driver não encontrado \
+         (virtual-display/scripts/install-virtual-display.ps1)"
+            .to_string()
+    })?;
+    std::thread::spawn(move || run_elevated_powershell(&script));
+    Ok("Elevação UAC disparada — confirme o prompt do Windows".to_string())
+}
+
+/// Localiza o script de instalação do driver (sidecar do bundle ou repo em dev).
+fn resolve_driver_script(app: &AppHandle) -> Option<std::path::PathBuf> {
+    const REL_SCRIPT: &str = "scripts/install-virtual-display.ps1";
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        candidates.push(resource_dir.join("sidecars").join("virtual-display").join(REL_SCRIPT));
+    }
+    if let Ok(me) = std::env::current_exe() {
+        if let Some(dir) = me.parent() {
+            candidates.push(dir.join("sidecars").join("virtual-display").join(REL_SCRIPT));
+            let mut ancestor = dir.to_path_buf();
+            for _ in 0..12 {
+                candidates.push(ancestor.join("virtual-display").join(REL_SCRIPT));
+                match ancestor.parent() {
+                    Some(parent) => ancestor = parent.to_path_buf(),
+                    None => break,
+                }
+            }
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Executa o PowerShell elevado via ShellExecuteW("runas") — mostra o prompt UAC.
+fn run_elevated_powershell(script: &std::path::Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW;
+
+    let to_wide = |s: &str| -> Vec<u16> {
+        std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    };
+    let verb = to_wide("runas");
+    let file = to_wide("powershell.exe");
+    let params = to_wide(&format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\"", script.display()));
+
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            SW_SHOW,
+        )
+    };
+    // HINSTANCE > 32 = sucesso; menor indica UAC cancelado ou falha.
+    if result as usize <= 32 {
+        agent_supervisor::push_log(format!(
+            "[driver] elevação UAC cancelada ou falhou (ShellExecuteW={:#x})",
+            result as usize
+        ));
+    }
+}

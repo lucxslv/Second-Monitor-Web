@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Permissões padrao da janela principal do Second Monitor",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "notification:default"]
 }
