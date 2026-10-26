@@ -14,12 +14,13 @@ export function normalizeIceCandidate(candidateDto) {
   };
 }
 
-export function applyZeroPlayoutDelay(receiver) {
+export function applyZeroPlayoutDelay(receiver, targetSeconds = 0) {
   let applied = false;
   if (receiver) {
+    const target = Math.max(0, Number(targetSeconds) || 0);
     if ('playoutDelayHint' in receiver) {
       try {
-        receiver.playoutDelayHint = 0;
+        receiver.playoutDelayHint = target;
         applied = true;
       } catch {
         // Ignore
@@ -27,7 +28,7 @@ export function applyZeroPlayoutDelay(receiver) {
     }
     if ('jitterBufferTarget' in receiver) {
       try {
-        receiver.jitterBufferTarget = 0;
+        receiver.jitterBufferTarget = target;
         applied = true;
       } catch {
         // Ignore
@@ -35,6 +36,25 @@ export function applyZeroPlayoutDelay(receiver) {
     }
   }
   return applied;
+}
+
+// Alvo de playout (em segundos) para o receiver:
+//   0     -> latência mínima (desktop / rede estável)
+//   0.03  -> ~30ms: buffer mínimo que absorve reordenação/micro-jitter do Wi-Fi
+//            sem causar os stalls de decoder que o zero provocava no ChromeOS
+//   null  -> jitter buffer adaptativo padrão do navegador (mais suave, mais atraso)
+//
+// Sobrescrita em runtime via URL: ?playout=<ms> ou ?playout=auto
+// (ex.: http://192.168.0.190:5000/?playout=0 testa a latência mínima no CrOS).
+function resolvePlayoutTarget() {
+  const param = new URLSearchParams(window.location.search).get('playout');
+  if (param !== null) {
+    if (param.trim().toLowerCase() === 'auto') return null;
+    const ms = Number(param);
+    if (Number.isFinite(ms) && ms >= 0) return ms / 1000;
+  }
+  const isChromebook = /CrOS/.test(navigator.userAgent);
+  return isChromebook ? 0.03 : 0;
 }
 
 export class WebRtcReceiver {
@@ -106,14 +126,14 @@ export class WebRtcReceiver {
       };
 
       pc.ontrack = (event) => {
-            if (event?.receiver) {
-              const isChromebook = navigator.userAgent.includes('CrOS');
-              if (!isChromebook) {
-                applyZeroPlayoutDelay(event.receiver);
-              }
-            }
+        if (event?.receiver) {
+          const target = resolvePlayoutTarget();
+          if (target !== null) {
+            applyZeroPlayoutDelay(event.receiver, target);
+          }
+        }
 
-            if (this.#videoElement) {
+        if (this.#videoElement) {
           if (event.streams && event.streams[0]) {
             this.#videoElement.srcObject = event.streams[0];
           } else {
