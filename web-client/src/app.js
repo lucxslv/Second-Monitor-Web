@@ -42,6 +42,7 @@ const els = {
   mCapture: document.getElementById('m-capture'),
   mEncode: document.getElementById('m-encode'),
   mTransport: document.getElementById('m-transport'),
+  rtcWarning: document.getElementById('rtc-warning'),
   mDecode: document.getElementById('m-decode'),
   mRender: document.getElementById('m-render'),
   mInput: document.getElementById('m-input'),
@@ -54,6 +55,22 @@ let iceTransportPolicy = 'all';
 let statsTimer = null;
 let prevStatsSample = null;
 let consecutiveStallTicks = 0;
+
+// Banner persistente de estado do caminho de video (P2P x TURN).
+// Nao confundir com showError (toast transitório): este aviso fica ate o
+// estado mudar, porque explica um estado, nao um evento.
+function mostrarAvisoRtc(texto, tipo) {
+  if (!els.rtcWarning) return;
+  els.rtcWarning.textContent = texto;
+  els.rtcWarning.className = 'rtc-warning visivel' + (tipo === 'ok' ? ' ok' : '');
+  els.rtcWarning.style.display = 'block';
+}
+
+function esconderAvisoRtc() {
+  if (!els.rtcWarning) return;
+  els.rtcWarning.style.display = 'none';
+  els.rtcWarning.className = 'rtc-warning';
+}
 
 function setStreamingUi(isStreaming) {
   if (els.video) {
@@ -135,15 +152,34 @@ const receiver = new WebRtcReceiver(els.video, {
   },
   onConnectionState: (rtcState) => {
     if (rtcState === 'connected') {
+      esconderAvisoRtc();
       setStreamingUi(true);
       stateMachine.transitionTo(SessionStates.Connected, 'Media stream established');
       updateInputUi(inputController.isEnabled);
+      // Relay (TURN) e o caminho quando o P2P direto nao atravessa NAT cruzado.
+      // Sinaliza: funciona, mas a latencia sera um pouco maior que a local.
+      setTimeout(() => {
+        if (typeof receiver?.getSelectedCandidateType === 'function') {
+          receiver.getSelectedCandidateType().then((tipo) => {
+            if (stateMachine.state === SessionStates.Connected && tipo === 'relay') {
+              mostrarAvisoRtc('V\u00eddeo chegando via TURN (relay Cloudflare) \u2014 lat\u00eancia um pouco maior que P2P direto.', 'ok');
+            }
+          }).catch(() => {});
+        }
+      }, 1500);
     } else if (rtcState === 'disconnected') {
       inputController.sendReleaseAll();
       stateMachine.transitionTo(SessionStates.Recovering, 'Transient disconnect; waiting grace period');
     } else if (rtcState === 'failed') {
       inputController.sendReleaseAll();
       stateMachine.transitionTo(SessionStates.Failed, 'WebRTC connection failed');
+      // Antes deste aviso, a tela ficava simplesmente preta — "sem sinal de
+      // vida". Agora o motivo e o caminho ficam claros para quem usa.
+      mostrarAvisoRtc(
+        'A conex\u00e3o de v\u00eddeo (P2P) falhou: n\u00e3o h\u00e1 caminho direto entre este dispositivo e o host pela internet. ' +
+        'No host, abra o painel \u2192 aba Remoto \u2192 configure o TURN Cloudflare (gr\u00e1tis at\u00e9 1.000 GB/m\u00eas) e reconecte.',
+        'erro'
+      );
     }
   },
   onDataChannel: (channel) => {

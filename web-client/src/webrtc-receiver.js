@@ -76,6 +76,27 @@ export class WebRtcReceiver {
     return this.#pc;
   }
 
+  /// Tipo do candidato selecionado ('relay' quando o video chega via TURN,
+  /// 'srflx'/'host' em P2P direto). Null antes de conectar ou em falha.
+  async getSelectedCandidateType() {
+    const pc = this.#pc;
+    if (!pc) return null;
+    try {
+      const stats = await pc.getStats();
+      let selectedPair = null;
+      stats.forEach((report) => {
+        if (report.type === 'candidate-pair' && (report.selected || report.nominated) && report.state === 'succeeded') {
+          selectedPair = report;
+        }
+      });
+      if (!selectedPair) return null;
+      const local = stats.get(selectedPair.localCandidateId);
+      return local ? local.candidateType ?? null : null;
+    } catch {
+      return null;
+    }
+  }
+
   async handleOfferAndCreateAnswer(sdpOffer, iceServers, iceTransportPolicy = 'all', isIceRestart = false) {
     let pc = this.#pc;
 

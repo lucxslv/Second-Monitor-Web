@@ -11,6 +11,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::agent_supervisor;
+use crate::host_config;
 use crate::job;
 use crate::tunnel_manager;
 
@@ -422,6 +423,39 @@ fn resolve_driver_script(app: &AppHandle) -> Option<std::path::PathBuf> {
         }
     }
     candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Le a configuracao de TURN Cloudflare salva pelo painel (vazio = desligado).
+#[tauri::command]
+pub fn get_turn_config() -> host_config::HostConfig {
+    host_config::load()
+}
+
+/// Salva as credenciais do Cloudflare Realtime TURN e reinicia o agente para
+/// aplicar (as variaveis de ambiente so existem no spawn). Erro de restart nao
+/// descarta o save — a config vale do proximo arranque.
+#[tauri::command]
+pub fn set_turn_config(
+    key_id: String,
+    api_token: String,
+    app: AppHandle,
+) -> Result<String, String> {
+    let config = host_config::HostConfig {
+        cf_turn_key_id: key_id,
+        cf_turn_api_token: api_token,
+    };
+    host_config::save(&config)?;
+    agent_supervisor::push_log(
+        "[supervisor] configuracao TURN atualizada; reiniciando o agente para aplicar"
+            .to_string(),
+    );
+
+    match agent_supervisor::restart_agent(&app) {
+        Ok(()) => Ok("Config TURN salva e agente reiniciado.".to_string()),
+        Err(err) => Ok(format!(
+            "Config TURN salva, mas o agente nao reiniciou agora: {err} (vale do proximo arranque)"
+        )),
+    }
 }
 
 /// Executa o PowerShell elevado via ShellExecuteW("runas") — mostra o prompt UAC.

@@ -63,6 +63,24 @@
           <div class="url mono hidden" id="tunnelUrl"></div>
           <button class="btn ghost hidden" id="copyTunnelBtn" type="button">Copiar link</button>
           <div class="hint">URL p&uacute;blica HTTPS &mdash; funciona em 4G/5G e redes externas, sem abrir portas.</div>
+
+          <div class="turn-divider"></div>
+          <div class="switch-row">
+            <span><strong>V&iacute;deo pela internet (TURN)</strong></span>
+          </div>
+          <div class="hint" id="turnWhy">
+            O t&uacute;nel leva o pareamento e o PIN, mas o v&iacute;deo &eacute; P2P &mdash; fora de casa ele s&oacute;
+            atravessa com um relay TURN. Sem isso, conecta mas a tela fica preta.
+            Gr&aacute;tis at&eacute; 1.000&nbsp;GB/m&ecirc;s no Cloudflare.
+          </div>
+          <input type="text" class="turn-input" id="cfTurnKeyId" placeholder="Cloudflare TURN Key ID" autocomplete="off" spellcheck="false" />
+          <input type="password" class="turn-input" id="cfTurnApiToken" placeholder="Cloudflare API Token" autocomplete="off" spellcheck="false" />
+          <button class="btn" id="saveTurnBtn" type="button">Salvar TURN</button>
+          <div class="hint" id="turnState">TURN desativado</div>
+          <div class="hint">
+            Como obter: dash.cloudflare.com &rarr; Realtime &rarr; TURN &rarr; Create&nbsp;key
+            (conta gratuita) &mdash; copie o Key&nbsp;ID e o API&nbsp;token.
+          </div>
         </div>
 
         <div class="qr-wrap">

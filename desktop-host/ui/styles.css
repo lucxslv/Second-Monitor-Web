@@ -135,6 +135,22 @@ html, body {
 .btn:hover { background: #24365a; }
 .btn:active { transform: scale(0.97); }
 .btn:disabled { opacity: 0.45; cursor: default; }
+
+/* Configuracao de TURN Cloudflare (aba Remoto) */
+.turn-divider { height: 1px; background: var(--border, #22304f); margin: 14px 0 12px; }
+.turn-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 6px 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid #2b3a5e;
+  background: #131c31;
+  color: inherit;
+  font: inherit;
+}
+.turn-input:focus { outline: none; border-color: #4c7ad8; }
+
 .btn.primary {
   background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
   border-color: transparent;

@@ -14,8 +14,49 @@ use second_monitor_desktop_host::ringbuf::RingBuffer;
 /// Spawna `cmd.exe` completo (com o TrackedChild inteiro — nunca mover o
 /// `child` para fora, pois isso fecha o handle do job e mata o processo).
 fn spawn_cmd_tracked(args: &[&str], on_line: Option<Arc<dyn Fn(String) + Send + Sync>>) -> TrackedChild {
-    let owned: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    spawn_with_job_object("cmd.exe", &owned, None, on_line).expect("spawn cmd.exe com job object")
+    let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    spawn_with_job_object("cmd.exe", &owned, None, on_line, None).expect("spawn cmd.exe com job object")
+}
+
+/// O env repassado ao filho e o mecanismo pelo qual a config de TURN do painel
+/// chega ao agente (.NET: Agent__CloudflareTurn__*). Sem isso, TURN nunca aplica.
+#[test]
+fn variaveis_de_ambiente_sao_repassadas_ao_processo_filho() {
+    let lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_lines = lines.clone();
+    let on_line: Option<Arc<dyn Fn(String) + Send + Sync>> = Some(Arc::new(move |line: String| {
+        sink_lines.lock().unwrap().push(line);
+    }));
+
+    let envs = vec![(
+        "SM_TEST_TURN_KEY".to_string(),
+        "chave-de-teste".to_string(),
+    )];
+    let mut child = spawn_with_job_object(
+        "cmd.exe",
+        &["/C".to_string(), "echo TURN=%SM_TEST_TURN_KEY%".to_string()],
+        None,
+        on_line,
+        Some(&envs),
+    )
+    .expect("spawn cmd.exe com env");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let encontrou = loop {
+        let l = lines.lock().unwrap();
+        if l.iter().any(|line| line.contains("TURN=chave-de-teste")) {
+            break true;
+        }
+        drop(l);
+        if Instant::now() > deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    let _ = child.child.kill();
+    let _ = child.child.wait();
+    assert!(encontrou, "env esperado nao apareceu no stdout do filho");
 }
 
 #[test]

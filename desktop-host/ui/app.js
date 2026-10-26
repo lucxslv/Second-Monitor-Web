@@ -15,6 +15,10 @@
     copyPinBtn: document.getElementById("copyPinBtn"),
     localUrls: document.getElementById("localUrls"),
     tunnelToggle: document.getElementById("tunnelToggle"),
+    cfTurnKeyId: document.getElementById("cfTurnKeyId"),
+    cfTurnApiToken: document.getElementById("cfTurnApiToken"),
+    saveTurnBtn: document.getElementById("saveTurnBtn"),
+    turnState: document.getElementById("turnState"),
     tunnelState: document.getElementById("tunnelState"),
     tunnelUrl: document.getElementById("tunnelUrl"),
     copyTunnelBtn: document.getElementById("copyTunnelBtn"),
@@ -271,6 +275,48 @@
     invoke("copy_text", { text: url })
       .then(function () { showToast("Link remoto copiado"); })
       .catch(function (e) { showToast("Erro ao copiar: " + e, 4000); });
+  });
+
+  // --- TURN Cloudflare (vídeo pela internet) ---
+  function atualizarTurnUi(cfg) {
+    var ativo = !!(cfg && cfg.cfTurnKeyId);
+    els.turnState.textContent = ativo
+      ? "TURN ativo — vídeo atravessa NATs via Cloudflare (grátis até 1.000 GB/mês)"
+      : "TURN desativado — fora de casa conecta, mas a tela fica preta";
+    els.turnState.style.color = ativo ? "#86efac" : "";
+  }
+
+  invoke("get_turn_config")
+    .then(function (cfg) {
+      els.cfTurnKeyId.value = cfg.cfTurnKeyId || "";
+      els.cfTurnApiToken.value = cfg.cfTurnApiToken || "";
+      atualizarTurnUi(cfg);
+    })
+    .catch(function (e) { console.warn("get_turn_config falhou:", e); });
+
+  els.saveTurnBtn.addEventListener("click", function () {
+    var keyId = els.cfTurnKeyId.value.trim();
+    var apiToken = els.cfTurnApiToken.value.trim();
+    if (!keyId && !apiToken) {
+      showToast("Preencha Key ID e API token, ou deixe ambos vazios para desativar", 4000);
+      return;
+    }
+    if (!keyId || !apiToken) {
+      showToast("Key ID e API token andam juntos — preencha os dois", 4000);
+      return;
+    }
+    els.saveTurnBtn.disabled = true;
+    els.turnState.textContent = "Salvando e reiniciando o agente…";
+    invoke("set_turn_config", { keyId: keyId, apiToken: apiToken })
+      .then(function (msg) {
+        showToast(msg, 5000);
+        atualizarTurnUi({ cfTurnKeyId: keyId, cfTurnApiToken: apiToken });
+      })
+      .catch(function (e) {
+        showToast("Falha ao salvar TURN: " + e, 5000);
+        els.turnState.textContent = "TURN desativado";
+      })
+      .then(function () { els.saveTurnBtn.disabled = false; });
   });
 
   els.installDriverBtn.addEventListener("click", function () {

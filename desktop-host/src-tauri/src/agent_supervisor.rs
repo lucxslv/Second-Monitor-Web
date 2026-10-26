@@ -136,8 +136,23 @@ pub fn start_agent(app: &tauri::AppHandle) -> Result<(), String> {
 
     push_log(format!("[supervisor] iniciando agente: {}", exe.display()));
 
+    // Config do painel (TURN Cloudflare) vira variavel de ambiente do agente —
+    // o config do .NET vincula Agent__CloudflareTurn__* a secao Agent:CloudflareTurn.
+    let host_config = crate::host_config::load();
+    let agent_envs = crate::host_config::agent_env(&host_config);
+    let has_turn = !agent_envs.is_empty();
+
     let sink: LineSink = Arc::new(|line: String| push_log(line));
-    let tracked = job::spawn_with_job_object(&exe.to_string_lossy(), &[], Some(&dir), Some(sink))?;
+    let tracked = job::spawn_with_job_object(
+        &exe.to_string_lossy(),
+        &[],
+        Some(&dir),
+        Some(sink),
+        Some(&agent_envs),
+    )?;
+    if has_turn {
+        push_log("[supervisor] TURN Cloudflare ativo (env repassado ao agente)".to_string());
+    }
 
     {
         let mut s = state()

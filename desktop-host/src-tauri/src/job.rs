@@ -147,11 +147,13 @@ pub type LineSink = Arc<dyn Fn(String) + Send + Sync>;
 
 /// Inicia `program` com `CREATE_NO_WINDOW`, dentro de um Job Object
 /// kill-on-close, capturando stdout/stderr assincronamente via `on_line`.
+/// `env` adiciona variaveis de ambiente ao processo (ex.: config do agente .NET).
 pub fn spawn_with_job_object(
     program: &str,
     args: &[String],
     current_dir: Option<&Path>,
     on_line: Option<LineSink>,
+    env: Option<&[(String, String)]>,
 ) -> Result<TrackedChild, String> {
     let job = JobHandle::create_kill_on_close()?;
 
@@ -163,6 +165,9 @@ pub fn spawn_with_job_object(
         .stderr(Stdio::piped());
     if let Some(dir) = current_dir {
         cmd.current_dir(dir);
+    }
+    if let Some(vars) = env {
+        cmd.envs(vars.iter().cloned());
     }
 
     let mut child = cmd

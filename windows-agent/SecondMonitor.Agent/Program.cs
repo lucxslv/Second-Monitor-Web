@@ -76,6 +76,10 @@ builder.Services.AddSingleton<ILowLevelInputSender, Win32LowLevelInputSender>();
 builder.Services.AddSingleton<IInputCommandChannel, InputCommandChannel>();
 builder.Services.AddSingleton<PerformanceMetricsCollector>();
 builder.Services.AddSingleton(Microsoft.Extensions.Options.Options.Create(agentOptions));
+builder.Services.AddSingleton(_ => new HttpClient { Timeout = TimeSpan.FromSeconds(12) });
+builder.Services.AddSingleton(sp => new SecondMonitor.Agent.Networking.CloudflareTurnService(
+    agentOptions,
+    sp.GetRequiredService<HttpClient>()));
 builder.Services.AddSingleton<ITurnCredentialsProvider, TurnCredentialsProvider>();
 builder.Services.AddSingleton<SecondMonitor.Agent.Streaming.IAdaptiveQualityController, SecondMonitor.Agent.Streaming.AdaptiveQualityController>();
 builder.Services.AddSingleton<IIceRestartCoordinator, IceRestartCoordinator>();

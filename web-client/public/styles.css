@@ -302,3 +302,22 @@ button.danger { background: #da3633; border-color: #da3633; }
   color: #e6edf3;
 }
 
+
+/* Banner persistente do caminho de video (falha P2P / relay TURN) */
+.rtc-warning {
+  display: none;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #5c1f2e;
+  background: #3a1520;
+  color: #fda4af;
+  font-size: 0.9em;
+  line-height: 1.4;
+  max-width: 720px;
+}
+.rtc-warning.ok {
+  border-color: #1f5c3a;
+  background: #153a2a;
+  color: #86efac;
+}

@@ -8,6 +8,7 @@
 
 pub mod agent_supervisor;
 pub mod commands;
+pub mod host_config;
 pub mod job;
 pub mod ringbuf;
 pub mod tunnel_manager;
@@ -44,6 +45,8 @@ pub fn run() {
             commands::toggle_autostart,
             commands::is_autostart_enabled,
             commands::install_driver,
+            commands::get_turn_config,
+            commands::set_turn_config,
         ])
         .setup(|app| {
             montar_tray(app)?;

@@ -154,7 +154,7 @@ pub fn start_tunnel_with_args(binary: &str, args: &[String]) -> Result<String, S
         }
     });
 
-    let tracked = job::spawn_with_job_object(binary, args, None, Some(sink))?;
+    let tracked = job::spawn_with_job_object(binary, args, None, Some(sink), None)?;
 
     {
         let mut s = state()

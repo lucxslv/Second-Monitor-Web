@@ -8,11 +8,13 @@ namespace SecondMonitor.Agent.Networking;
 public sealed class TurnCredentialsProvider : ITurnCredentialsProvider
 {
     private readonly AgentOptions _options;
+    private readonly CloudflareTurnService? _cloudflareTurn;
 
-    public TurnCredentialsProvider(IOptions<AgentOptions> options)
+    public TurnCredentialsProvider(IOptions<AgentOptions> options, CloudflareTurnService? cloudflareTurn = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         _options = options.Value ?? throw new ArgumentException("Options value cannot be null", nameof(options));
+        _cloudflareTurn = cloudflareTurn;
     }
 
     public IReadOnlyList<IceServerOption> GetIceServersForSession(string sessionTokenPrefix)
@@ -54,6 +56,14 @@ public sealed class TurnCredentialsProvider : ITurnCredentialsProvider
             }
 
             result.Add(cloned);
+        }
+
+        // Cloudflare Realtime TURN (acesso pela internet): STUN + TURN com
+        // credenciais efemeras mintadas via API. Sem isso, NAT cruzado = tela
+        // preta. Falha na API nunca quebra o pareamento (lista vem vazia).
+        if (_cloudflareTurn is not null && _cloudflareTurn.IsConfigured)
+        {
+            result.AddRange(_cloudflareTurn.GetIceServersForSession());
         }
 
         return result;

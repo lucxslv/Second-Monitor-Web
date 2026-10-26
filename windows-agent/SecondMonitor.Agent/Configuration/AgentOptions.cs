@@ -7,6 +7,27 @@ public sealed class IceServerOption
     public string? Credential { get; set; }
 }
 
+/// <summary>
+/// Credenciais do Cloudflare Realtime TURN (https://developers.cloudflare.com/realtime/turn/).
+/// O painel do host persiste KeyId + ApiToken e o supervisor repassa via variaveis
+/// de ambiente (Agent__CloudflareTurn__KeyId / __ApiToken), que o config do .NET
+/// vincula automaticamente a esta secao.
+/// </summary>
+public sealed class CloudflareTurnOptions
+{
+    /// <summary>TURN Key ID criado no dashboard (Realtime > TURN). Vazio = desligado.</summary>
+    public string? KeyId { get; set; }
+
+    /// <summary>API token (Bearer) gerado junto ao TURN key.</summary>
+    public string? ApiToken { get; set; }
+
+    /// <summary>TTL pedido as credenciais efemeras, em segundos. Padrao: 6 h.</summary>
+    public int CredentialTtlSeconds { get; set; } = 21600;
+
+    /// <summary>Base da API de credenciais (override permitido para testes).</summary>
+    public string ApiBaseUrl { get; set; } = "https://rtc.live.cloudflare.com";
+}
+
 public sealed class AgentOptions
 {
     public const string SectionName = "Agent";
@@ -32,6 +53,7 @@ public sealed class AgentOptions
     };
     public string? TurnSharedSecret { get; set; }
     public int TurnCredentialTtlSeconds { get; set; } = 3600;
+    public CloudflareTurnOptions CloudflareTurn { get; set; } = new();
     public List<string> AllowedOrigins { get; set; } = new();
     public string MetricsLogDirectory { get; set; } = "logs";
     public int MaxInputCommandsPerSecond { get; set; } = 250;
