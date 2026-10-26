@@ -34,8 +34,10 @@ public sealed class PerformanceMetricsCollector
     };
 
     private readonly AgentOptions _options;
+    private readonly string? _metricsLogDirectory;
     private readonly object _sync = new();
     private readonly SemaphoreSlim _fileWriteLock = new(1, 1);
+    private bool _metricsWriteWarningEmitted;
 
     private double _captureSumMs;
     private double _encodeSumMs;
@@ -51,9 +53,65 @@ public sealed class PerformanceMetricsCollector
     public PerformanceMetricsCollector(AgentOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _metricsLogDirectory = ResolveMetricsLogDirectory(options.MetricsLogDirectory);
         using var proc = Process.GetCurrentProcess();
         _lastCpuProcessorTime = proc.TotalProcessorTime;
         _lastCpuSampleTimeUtc = DateTimeOffset.UtcNow;
+    }
+
+    /// <summary>
+    /// Resolve o diretorio de logs de metricas uma unica vez, com probe real de
+    /// escrita. Instalado via NSIS perMachine o agente roda SEM elevacao a partir
+    /// de Program Files (somente leitura) — sem isso, Directory.CreateDirectory
+    /// lanca UnauthorizedAccessException dentro do handler de WebSocket e a
+    /// excecao nao tratada derruba a sessao remota inteira. Fallback gravavel:
+    /// %LOCALAPPDATA%\SecondMonitorAgent\logs; se nada for gravavel, desabilita
+    /// o log de metricas (best-effort) em vez de travar o servidor.
+    /// </summary>
+    private static string? ResolveMetricsLogDirectory(string? configured)
+    {
+        if (string.IsNullOrWhiteSpace(configured))
+        {
+            return null;
+        }
+
+        try
+        {
+            return ProbeWritable(configured) ? configured : null;
+        }
+        catch (Exception)
+        {
+            // segue para o fallback
+        }
+
+        string fallback = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "SecondMonitorAgent",
+            "logs");
+        try
+        {
+            if (!ProbeWritable(fallback))
+            {
+                Console.Error.WriteLine("[metrics] nenhuma pasta gravavel disponivel; snapshots nao serao gravados");
+                return null;
+            }
+            Console.Error.WriteLine($"[metrics] pasta '{configured}' e somente leitura; usando fallback '{fallback}'");
+            return fallback;
+        }
+        catch (Exception)
+        {
+            Console.Error.WriteLine("[metrics] nenhuma pasta gravavel disponivel; snapshots nao serao gravados");
+            return null;
+        }
+    }
+
+    private static bool ProbeWritable(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        string probe = Path.Combine(directory, $".write-probe-{Guid.NewGuid():N}");
+        File.WriteAllText(probe, "ok");
+        File.Delete(probe);
+        return true;
     }
 
     public void RecordServerFrame(double captureDurationMs, double encodeDurationMs, int width, int height)
@@ -116,25 +174,42 @@ public sealed class PerformanceMetricsCollector
                 memoryMb);
         }
 
-        if (!string.IsNullOrWhiteSpace(_options.MetricsLogDirectory))
+        if (!string.IsNullOrWhiteSpace(_metricsLogDirectory))
         {
-            Directory.CreateDirectory(_options.MetricsLogDirectory);
-            string safeSessionId = string.Concat(sessionId.Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'));
-            if (string.IsNullOrWhiteSpace(safeSessionId))
-            {
-                safeSessionId = "default";
-            }
-
-            string filePath = Path.Combine(_options.MetricsLogDirectory, $"metrics-{safeSessionId}.jsonl");
-            string line = JsonSerializer.Serialize(snapshot, JsonOptions) + Environment.NewLine;
-            await _fileWriteLock.WaitAsync(ct).ConfigureAwait(false);
+            // Log de metricas e best-effort: NUNCA deixa uma falha de I/O
+            // derrubar a sessao remota (a excecao nao tratada anterior matava o
+            // handler de WebSocket inteiro quando a pasta era somente leitura).
             try
             {
-                await File.AppendAllTextAsync(filePath, line, ct).ConfigureAwait(false);
+                string safeSessionId = string.Concat(sessionId.Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'));
+                if (string.IsNullOrWhiteSpace(safeSessionId))
+                {
+                    safeSessionId = "default";
+                }
+
+                string filePath = Path.Combine(_metricsLogDirectory, $"metrics-{safeSessionId}.jsonl");
+                string line = JsonSerializer.Serialize(snapshot, JsonOptions) + Environment.NewLine;
+                await _fileWriteLock.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    await File.AppendAllTextAsync(filePath, line, ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _fileWriteLock.Release();
+                }
             }
-            finally
+            catch (OperationCanceledException)
             {
-                _fileWriteLock.Release();
+                throw; // cancelamento de sessao/dispositivo e fluxo normal
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                if (!_metricsWriteWarningEmitted)
+                {
+                    _metricsWriteWarningEmitted = true;
+                    Console.Error.WriteLine($"[metrics] falha ao gravar snapshot de metricas: {ex.Message}");
+                }
             }
         }
 
