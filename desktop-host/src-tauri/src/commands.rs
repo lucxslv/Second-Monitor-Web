@@ -227,8 +227,19 @@ pub struct StatusPayload {
 
 /// Estado consolidado do host: agente, PIN, driver, túnel e autostart
 /// (polling da interface a cada 2s).
+///
+/// ASSÍNCRONO DE PROPÓSITO: no Tauri v2, comandos síncronos rodam na thread
+/// principal — HTTP ao agente (até 900ms), enumeração FFI de adaptadores e
+/// probes de porta travariam a janela inteira (congelamento ao parar/iniciar
+/// o servidor). Com spawn_blocking, nada pesado toca a main thread.
 #[tauri::command]
-pub fn get_status(app: AppHandle) -> StatusPayload {
+pub async fn get_status(app: AppHandle) -> Result<StatusPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || get_status_blocking(app))
+        .await
+        .map_err(|e| format!("join: {e}"))
+}
+
+fn get_status_blocking(app: AppHandle) -> StatusPayload {
     let running = agent_supervisor::is_agent_running();
     let port = agent_supervisor::get_agent_port();
     let health = fetch_health();
@@ -265,26 +276,34 @@ pub fn get_agent_logs() -> Vec<String> {
     agent_supervisor::get_agent_logs()
 }
 
-/// Copia o PIN atual para a área de transferência.
+/// Copia o PIN atual para a área de transferência (assíncrono: o clipboard do
+/// Windows pode reter o lock por outro app, e o fetch do PIN é HTTP).
 #[tauri::command]
-pub fn copy_pin() -> Result<String, String> {
-    let pin = fetch_pin()
-        .pin
-        .ok_or("PIN indisponível — o servidor está parado")?;
-    set_clipboard(&pin)?;
-    Ok(pin)
+pub async fn copy_pin() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let pin = fetch_pin()
+            .pin
+            .ok_or("PIN indisponível — o servidor está parado")?;
+        set_clipboard(&pin).map(|_| pin)
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))?
 }
 
-/// Copia texto arbitrário (links de conexão etc).
+/// Copia texto arbitrário (links de conexão etc) — assíncrono pelo mesmo motivo.
 #[tauri::command]
-pub fn copy_text(text: String) -> Result<(), String> {
-    set_clipboard(&text)
+pub async fn copy_text(text: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || set_clipboard(&text))
+        .await
+        .map_err(|e| format!("join: {e}"))?
 }
 
-/// Lista de endereços IPv4 locais da máquina.
+/// Lista de endereços IPv4 locais da máquina (FFI — fora da main thread).
 #[tauri::command]
-pub fn get_network_addresses() -> Vec<String> {
-    local_ipv4s()
+pub async fn get_network_addresses() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(local_ipv4s)
+        .await
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------

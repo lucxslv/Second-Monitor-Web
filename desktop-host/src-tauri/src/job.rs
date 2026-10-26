@@ -114,10 +114,25 @@ impl TrackedChild {
         self.child.try_wait().map(|o| o.is_none()).unwrap_or(false)
     }
 
-    /// Encerra a arvore inteira do job e espera o filho morrer.
+    /// Encerra a arvore inteira do job e espera o filho morrer — com limite.
+    ///
+    /// Nunca espera indefinidamente: após 3s devolve o controle (o Drop do
+    /// TrackedChild fecha o handle do job e o KILL_ON_JOB_CLOSE do kernel
+    /// finaliza qualquer remanescente).
     pub fn terminate_tree(&mut self) {
         self.job.terminate();
-        let _ = self.child.wait();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self
+            .child
+            .try_wait()
+            .map(|status| status.is_none())
+            .unwrap_or(false)
+        {
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Fecha o handle do job, disparando o kill automatico do kernel.
@@ -173,16 +188,27 @@ pub fn spawn_with_job_object(
     Ok(TrackedChild { child, job })
 }
 
+/// Timeout máximo de cada tentativa de conexão TCP (loopback). Um socket em
+/// desmontagem (processo sendo morto) aceita o SYN e nunca responde — a
+/// conexão padrão trava ~21s; com isso, no máximo 300ms.
+const TCP_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
+
+/// Conecta em 127.0.0.1:port com timeout curto.
+fn try_connect(port: u16) -> std::io::Result<std::net::TcpStream> {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, TCP_PROBE_TIMEOUT)
+}
+
 /// `true` se nada esta escutando na porta em loopback (porta disponivel).
 pub fn is_port_available(port: u16) -> bool {
-    std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
+    try_connect(port).is_err()
 }
 
 /// Espera ate algum processo aceitar conexoes na porta, com timeout.
 pub fn wait_for_port(port: u16, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        if try_connect(port).is_ok() {
             return true;
         }
         if Instant::now() >= deadline {
@@ -202,7 +228,7 @@ pub fn wait_port_free(port: u16, timeout: Duration) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
