@@ -42,12 +42,12 @@
 **Interfaces:**
 - Produces: Estrutura inicial do Tauri v2 com janela configurada (480x640), System Tray habilitado e bundle targets definidos para `nsis` e `msi`.
 
-- [ ] **Step 1: Criar a estrutura do `Cargo.toml` com dependências do Tauri v2 e crates Windows**
-- [ ] **Step 2: Configurar o `tauri.conf.json` com identificador `com.secondmonitor.host`, janela 480x640, tray icon e sidecar definitions**
-- [ ] **Step 3: Criar esqueleto do `src/main.rs` inicializando a aplicação Tauri**
-- [ ] **Step 4: Criar UI HTML/CSS/JS inicial com layout dark mode Fluent**
-- [ ] **Step 5: Executar `cargo check` em `desktop-host/src-tauri/` para validar a compilação do scaffolding**
-- [ ] **Step 6: Commit**
+- [x] **Step 1: Criar a estrutura do `Cargo.toml` com dependências do Tauri v2 e crates Windows**
+- [x] **Step 2: Configurar o `tauri.conf.json` com identificador `com.secondmonitor.host`, janela 480x640, tray icon e sidecar definitions**
+- [x] **Step 3: Criar esqueleto do `src/main.rs` inicializando a aplicação Tauri**
+- [x] **Step 4: Criar UI HTML/CSS/JS inicial com layout dark mode Fluent**
+- [x] **Step 5: Executar `cargo check` em `desktop-host/src-tauri/` para validar a compilação do scaffolding**
+- [x] **Step 6: Commit**
 
 ---
 
@@ -66,12 +66,12 @@
   - `pub fn is_agent_running() -> bool`
   - `pub fn get_agent_port() -> u16`
 
-- [ ] **Step 1: Escrever teste de ciclo de vida do processo filho e validação do Job Object em `agent_supervisor_tests.rs`**
-- [ ] **Step 2: Executar teste e validar falha inicial (TDD)**
-- [ ] **Step 3: Implementar `agent_supervisor.rs` com Win32 `CreateJobObjectW`, `SetInformationJobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), e criação com `CREATE_NO_WINDOW`**
-- [ ] **Step 4: Implementar captura assíncrona de logs de stdout/stderr para buffer circular em memória**
-- [ ] **Step 5: Executar testes de integração via `cargo test --test agent_supervisor_tests` e garantir PASS**
-- [ ] **Step 6: Commit**
+- [x] **Step 1: Escrever teste de ciclo de vida do processo filho e validação do Job Object em `agent_supervisor_tests.rs`**
+- [x] **Step 2: Executar teste e validar falha inicial (TDD)**
+- [x] **Step 3: Implementar `agent_supervisor.rs` com Win32 `CreateJobObjectW`, `SetInformationJobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), e criação com `CREATE_NO_WINDOW`**
+- [x] **Step 4: Implementar captura assíncrona de logs de stdout/stderr para buffer circular em memória**
+- [x] **Step 5: Executar testes de integração via `cargo test --test agent_supervisor_tests` e garantir PASS**
+- [x] **Step 6: Commit**
 
 ---
 
@@ -88,11 +88,11 @@
   - `pub fn stop_remote_tunnel() -> Result<(), String>`
   - `pub fn get_remote_tunnel_url() -> Option<String>`
 
-- [ ] **Step 1: Escrever teste unitário para parsing e validação de URL de túnel reverso em `tunnel_manager_tests.rs`**
-- [ ] **Step 2: Executar teste para verificar falha inicial (TDD)**
-- [ ] **Step 3: Implementar `tunnel_manager.rs` com suporte a Cloudflare Quick Tunnel (`cloudflared tunnel --url https://localhost:5001`), extração regex da URL `.trycloudflare.com` e encerramento limpo**
-- [ ] **Step 4: Executar testes em `desktop-host/src-tauri/` e garantir aprovação**
-- [ ] **Step 5: Commit**
+- [x] **Step 1: Escrever teste unitário para parsing e validação de URL de túnel reverso em `tunnel_manager_tests.rs`**
+- [x] **Step 2: Executar teste para verificar falha inicial (TDD)**
+- [x] **Step 3: Implementar `tunnel_manager.rs` com suporte a Cloudflare Quick Tunnel (`cloudflared tunnel --url https://localhost:5001`), extração regex da URL `.trycloudflare.com` e encerramento limpo**
+- [x] **Step 4: Executar testes em `desktop-host/src-tauri/` e garantir aprovação**
+- [x] **Step 5: Commit**
 
 ---
 
@@ -110,12 +110,12 @@
 - Consumes: Comandos Tauri IPC de `commands.rs` vinculados a `agent_supervisor` e `tunnel_manager`.
 - Produces: Painel desktop interativo completo com QR Code, System Tray com menu de contexto e minimização para bandeja ao fechar.
 
-- [ ] **Step 1: Implementar os comandos IPC em `commands.rs` (`get_status`, `copy_pin`, `get_network_addresses`, `toggle_tunnel`, `install_driver`, `toggle_autostart`)**
-- [ ] **Step 2: Configurar o System Tray nativo com ícone do Second Monitor e menu com *Abrir*, *Copiar PIN*, *Reiniciar*, *Sair***
-- [ ] **Step 3: Implementar o interceptador do evento fechar janela (`tauri::WindowEvent::CloseRequested`) para ocultar a janela para a bandeja em vez de fechar**
-- [ ] **Step 4: Adicionar renderizador local de QR Code (`qrcode.min.js`) e sincronização de dados via polling com `/api/health`, `/api/pin` e `/api/metrics`**
-- [ ] **Step 5: Testar interatividade do painel, cópia de PIN e alternância de abas Local/Remoto**
-- [ ] **Step 6: Commit**
+- [x] **Step 1: Implementar os comandos IPC em `commands.rs` (`get_status`, `copy_pin`, `get_network_addresses`, `toggle_tunnel`, `install_driver`, `toggle_autostart`)**
+- [x] **Step 2: Configurar o System Tray nativo com ícone do Second Monitor e menu com *Abrir*, *Copiar PIN*, *Reiniciar*, *Sair***
+- [x] **Step 3: Implementar o interceptador do evento fechar janela (`tauri::WindowEvent::CloseRequested`) para ocultar a janela para a bandeja em vez de fechar**
+- [x] **Step 4: Adicionar renderizador local de QR Code (`qrcode.min.js`) e sincronização de dados via polling com `/api/health`, `/api/pin` e `/api/metrics`**
+- [x] **Step 5: Testar interatividade do painel, cópia de PIN e alternância de abas Local/Remoto**
+- [x] **Step 6: Commit**
 
 ---
 
@@ -130,8 +130,8 @@
 - Consumes: Agente C# em `windows-agent/SecondMonitor.Agent`, `web-client`, scripts de driver e código Rust em `desktop-host/`.
 - Produces: Arquivo `dist/installer/SecondMonitor-Setup.exe` (Instalador oficial NSIS) pronto para distribuição.
 
-- [ ] **Step 1: Criar o script `scripts/build-installer.ps1` que automatiza a publicação do .NET 8 em Release, copia os recursos para a pasta do sidecar e executa `cargo tauri build`**
-- [ ] **Step 2: Executar o script `build-installer.ps1` gerando o instalador `.exe` em `dist/installer/`**
-- [ ] **Step 3: Validar a integridade do instalador gerado (verificar tamanho, estrutura e metadados de versão)**
-- [ ] **Step 4: Executar suítes de testes completas (.NET 166 testes e Node.js 11 testes) para garantir regressão zero**
-- [ ] **Step 5: Commit**
+- [x] **Step 1: Criar o script `scripts/build-installer.ps1` que automatiza a publicação do .NET 8 em Release, copia os recursos para a pasta do sidecar e executa `cargo tauri build`**
+- [x] **Step 2: Executar o script `build-installer.ps1` gerando o instalador `.exe` em `dist/installer/`**
+- [x] **Step 3: Validar a integridade do instalador gerado (verificar tamanho, estrutura e metadados de versão)**
+- [x] **Step 4: Executar suítes de testes completas (.NET 166 testes e Node.js 11 testes) para garantir regressão zero**
+- [x] **Step 5: Commit**

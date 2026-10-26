@@ -3,9 +3,9 @@
     Pipeline automatizado do Second Monitor: agente .NET + sidecars + app Tauri + instalador Windows.
 .DESCRIPTION
     1. Publica o SecondMonitor.Agent (.NET 8, Release, win-x64) direto em desktop-host/src-tauri/sidecars
-    2. Copia o web-client (o próprio agente serve a interface estaticamente)
+    2. Copia o web-client (o proprio agente serve a interface estaticamente)
     3. Copia os scripts/driver de tela virtual (virtual-display)
-    4. Copia (ou baixa) o cloudflared.exe para o túnel remoto zero-config
+    4. Copia (ou baixa) o cloudflared.exe para o tunel remoto zero-config
     5. Executa o Tauri Build (alvos nsis/msi)
     6. Valida o pacote e publica em dist/installer/SecondMonitor-Setup.exe
 .PARAMETER Configuration
@@ -21,7 +21,7 @@
 [CmdletBinding()]
 param(
     [string]$Configuration = "Release",
-    [ValidateSet("nsis", "msi", "nsis,msis", "nsis,msi", "all")]
+    [ValidateSet("nsis", "msi", "nsis,msi", "all")]
     [string]$Targets = "nsis,msi",
     [switch]$FrameworkDependent = $false
 )
@@ -103,7 +103,7 @@ if ($cloudflaredFonte) {
     Copy-Item $cloudflaredFonte $cloudflaredDest -Force
     Write-Host "cloudflared copiado de: $cloudflaredFonte"
 } else {
-    Write-Warning "cloudflared nao encontrado localmente — baixando do GitHub releases..."
+    Write-Warning "cloudflared nao encontrado localmente - baixando do GitHub releases..."
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         Invoke-WebRequest `
@@ -119,7 +119,15 @@ if ($cloudflaredFonte) {
 # ---------------------------------------------------------------------------
 Write-Etapa "[5/6] Tauri Build (targets: $Targets)"
 # ---------------------------------------------------------------------------
-$tauriArgs = @("build", "--targets", $Targets)
+# O repositorio fica dentro do OneDrive: o driver de sincronizacao trava a copia
+# do WebView2Loader.dll para <target> com "os error 32". Compilar com o target
+# fora da pasta sincronizada elimina o problema (e acelera o build).
+if (-not $env:CARGO_TARGET_DIR) {
+    $env:CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA "SecondMonitor-tauri-target"
+}
+Write-Host "CARGO_TARGET_DIR: $env:CARGO_TARGET_DIR"
+
+$tauriArgs = @("build", "--bundles", $Targets)
 
 $tauriCmd = $null
 if (Get-Command tauri -ErrorAction SilentlyContinue) {
@@ -146,7 +154,9 @@ try {
 # ---------------------------------------------------------------------------
 Write-Etapa "[6/6] Validando e publicando o instalador em dist/installer"
 # ---------------------------------------------------------------------------
-$bundleDir = Join-Path $srcTauri "target\release\bundle"
+$targetDir = $env:CARGO_TARGET_DIR
+if (-not $targetDir) { $targetDir = Join-Path $srcTauri "target" }
+$bundleDir = Join-Path $targetDir "release\bundle"
 $outDir = Join-Path $repoRoot "dist\installer"
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 

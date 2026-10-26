@@ -14,12 +14,14 @@ Solução modular para transformar um Chromebook (ou qualquer dispositivo com na
   - [2026-10-16-m3-m4-virtual-display-design.md](docs/superpowers/specs/2026-10-16-m3-m4-virtual-display-design.md)
   - [2026-10-16-m5-network-optimization-design.md](docs/superpowers/specs/2026-10-16-m5-network-optimization-design.md)
   - [2026-10-16-m6-distribution-user-experience-design.md](docs/superpowers/specs/2026-10-16-m6-distribution-user-experience-design.md)
+  - [2026-10-18-tauri-desktop-host-installer-design.md](docs/superpowers/specs/2026-10-18-tauri-desktop-host-installer-design.md)
 - Planos de implementação:
   - [2026-10-16-m1-video-streaming.md](docs/superpowers/plans/2026-10-16-m1-video-streaming.md)
   - [2026-10-16-m2-remote-interaction.md](docs/superpowers/plans/2026-10-16-m2-remote-interaction.md)
   - [2026-10-16-m3-m4-virtual-display.md](docs/superpowers/plans/2026-10-16-m3-m4-virtual-display.md)
   - [2026-10-16-m5-network-optimization.md](docs/superpowers/plans/2026-10-16-m5-network-optimization.md)
   - [2026-10-16-m6-distribution-user-experience.md](docs/superpowers/plans/2026-10-16-m6-distribution-user-experience.md)
+  - [2026-10-18-tauri-desktop-host-installer.md](docs/superpowers/plans/2026-10-18-tauri-desktop-host-installer.md)
 2. **Agente Windows (`windows-agent/SecondMonitor.Agent`):**
    - Captura de tela modular (`IScreenCaptureSource`, `DxgiScreenCapture` / `GdiScreenCapture`) com `ArrayPool<byte>`, enumeração real de monitores e renderização do cursor.
    - Disciplina estrita de ociosidade: nenhuma rotina de captura ou codificação é executada fora dos estados `Negotiating`, `Connected` ou `Recovering`.
@@ -101,6 +103,43 @@ Solução modular para transformar um Chromebook (ou qualquer dispositivo com na
    - Script de empacotamento completo `scripts/publish-agent.ps1` gerando `dist/SecondMonitor-Windows-x64/`.
    - Script de configuração em 1 clique `scripts/setup.ps1` com firewall, inicialização automática e atalho na Área de Trabalho.
    - Guia completo do usuário em português em [docs/MANUAL_USUARIO.md](docs/MANUAL_USUARIO.md).
+
+---
+
+## Aplicativo Desktop Nativo (Tauri v2) — Host & Instalador Windows
+
+O `desktop-host/` contém o painel desktop nativo que substitui o console do Agente (sem janela preta de CMD):
+
+- **Painel de controle** (480x640, dark mode Fluent): PIN de pareamento com expiração, QR Code, URLs Wi-Fi locais, túnel remoto, status do driver de tela virtual e logs.
+- **System Tray**: fechar `[X]` minimiza para a bandeja (com notificação na primeira vez); menu *Abrir / Copiar PIN / Copiar link / Reiniciar / Sair*.
+- **Acesso fora de casa (WAN)**: Cloudflare Quick Tunnel zero-config (`cloudflared`) — URL HTTPS pública, sem port forwarding, funciona sob CGNAT.
+- **Blindagem anti-órfãos**: o `SecondMonitor.Agent.exe` roda invisível (`CREATE_NO_WINDOW`) dentro de um Win32 Job Object com `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` — se o app for morto no Gerenciador de Tarefas, o kernel encerra o agente e libera a porta 5000.
+- **"Iniciar com o Windows"** (registro Run) e **instalação do driver virtual com UAC** sem congelar a interface.
+
+### Gerar o instalador oficial (NSIS `.exe` + MSI)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
+
+Gera `dist/installer/SecondMonitor-Setup.exe` (e `.msi`) empacotando o agente .NET 8 **self-contained**, a interface web, o driver virtual e o `cloudflared` — pronto para qualquer Windows 10/11 x64, sem pré-requisitos.
+
+### Desenvolvimento do desktop-host
+
+```powershell
+cd desktop-host\src-tauri
+cargo test   # 14 testes de integração (Job Object, túnel, ring buffer, portas)
+cargo run    # painel em modo dev (usa o agente de dist/SecondMonitor-Windows-x64)
+```
+
+### Testes automatizados completos
+
+```powershell
+$env:DOTNET_ROOT="$env:USERPROFILE\.dotnet"; $env:PATH="$env:USERPROFILE\.dotnet;$env:PATH"
+dotnet test SecondMonitor.sln                                # 166 testes (.NET)
+node --test web-client/tests/client-unit.test.mjs            # 12 testes (Node)
+cargo test --manifest-path desktop-host\src-tauri\Cargo.toml # 14 testes (Rust)
+```
 
 ---
 
