@@ -237,7 +237,18 @@ html, body {
   border: 1px dashed var(--border);
   border-radius: 10px;
 }
-#qrCanvas { border-radius: 8px; background: #fff; padding: 6px; }
+/* a lib qrcodejs anexa o proprio <canvas> ao container */
+#qrBox {
+  background: #fff;
+  padding: 6px;
+  border-radius: 8px;
+  min-height: 212px;
+  min-width: 212px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#qrBox canvas { display: block; }
 
 /* ---------- Ferramentas ---------- */
 .tool-row {

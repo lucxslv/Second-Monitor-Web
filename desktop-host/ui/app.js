@@ -18,7 +18,7 @@
     tunnelState: document.getElementById("tunnelState"),
     tunnelUrl: document.getElementById("tunnelUrl"),
     copyTunnelBtn: document.getElementById("copyTunnelBtn"),
-    qrCanvas: document.getElementById("qrCanvas"),
+    qrBox: document.getElementById("qrBox"),
     qrHint: document.getElementById("qrHint"),
     driverStatus: document.getElementById("driverStatus"),
     installDriverBtn: document.getElementById("installDriverBtn"),
@@ -69,12 +69,17 @@
   });
 
   // ---------- QR Code ----------
+  var qrInstancia = null;
+  var qrTextoAtual = null;
+
   function renderQr(texto) {
-    var canvas = els.qrCanvas;
-    var ctx = canvas.getContext("2d");
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    canvas.innerHTML = "";
+    var box = els.qrBox;
     if (!texto) {
+      if (qrInstancia) {
+        box.innerHTML = "";
+        qrInstancia = null;
+        qrTextoAtual = null;
+      }
       els.qrHint.textContent = "Nenhuma URL disponível ainda";
       return;
     }
@@ -82,12 +87,21 @@
       els.qrHint.textContent = "Biblioteca de QR Code não carregada";
       return;
     }
-    new QRCode(canvas, {
-      text: texto,
-      width: 200,
-      height: 200,
-      correctLevel: QRCode.CorrectLevel.M,
-    });
+    if (texto === qrTextoAtual && qrInstancia) {
+      return; // mesma URL: nada a refazer no polling
+    }
+    if (!qrInstancia) {
+      box.innerHTML = "";
+      qrInstancia = new QRCode(box, {
+        text: texto,
+        width: 200,
+        height: 200,
+        correctLevel: QRCode.CorrectLevel.M,
+      });
+    } else {
+      qrInstancia.makeCode(texto);
+    }
+    qrTextoAtual = texto;
     els.qrHint.textContent = "Aponte a câmera do Chromebook para conectar";
   }
 
