@@ -60,6 +60,8 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
     private volatile int _currentTargetFps = 30;
     private volatile int _currentTargetBitrateKbps = 3500;
     private volatile bool _forceKeyFrameRequested;
+    private volatile bool _bitrateUpdatePending;
+    private volatile int _pendingBitrateKbps;
     private EncodedSampleDelegate? _encodedSampleHandler;
 
     public event Action<IceCandidateDto>? OnLocalIceCandidate;
@@ -287,7 +289,16 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
     {
         _currentTargetBitrateKbps = Math.Clamp(bitrateKbps, 4000, 30000);
         _currentTargetFps = Math.Clamp(fps, 10, 60);
-        UpdateEncoderBitrate(_currentTargetBitrateKbps);
+        // NUNCA toca o encoder nativo aqui. Este metodo roda na thread do
+        // WebSocket; a config do libvpx nao e thread-safe contra encode
+        // concorrente — a chamada direta corrompia memoria nativa e derrubava
+        // o processo (AccessViolationException fatal em set_RcTargetBitrate,
+        // disparado pelo AdaptiveQualityController quando o RTT do cliente
+        // remoto piorava). O loop de encode aplica o valor pendente entre
+        // frames, na unica thread que possui o contexto nativo — mesmo padrao
+        // ja usado por _forceKeyFrameRequested.
+        _pendingBitrateKbps = _currentTargetBitrateKbps;
+        _bitrateUpdatePending = true;
         return Task.CompletedTask;
     }
 
@@ -601,6 +612,15 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
 
                 // Streaming estilo DeskRT: SEM rajadas periódicas de Keyframes.
                 // Keyframes só são gerados sob demanda (arranque, resize, perda de pacotes ou stall reportado pelo cliente).
+                //
+                // Bitrate pendente é aplicado AQUI, na thread do encode — única
+                // dona do contexto nativo do libvpx (ver SetTargetQualityAsync).
+                if (_bitrateUpdatePending)
+                {
+                    _bitrateUpdatePending = false;
+                    UpdateEncoderBitrate(_pendingBitrateKbps);
+                }
+
                 if (_forceKeyFrameRequested)
                 {
                     _forceKeyFrameRequested = false;
