@@ -149,12 +149,19 @@
       box.innerHTML = '<div class="hint">Nenhum endereço IPv4 local detectado.</div>';
       return;
     }
-    s.local_urls.forEach(function (url) {
+    s.local_urls.forEach(function (url, idx) {
       var item = document.createElement("div");
       item.className = "url-item";
       var link = document.createElement("div");
       link.className = "url";
       link.textContent = url;
+      item.appendChild(link);
+      if (idx === 0) {
+        var tag = document.createElement("span");
+        tag.className = "tag-principal";
+        tag.textContent = "principal";
+        item.appendChild(tag);
+      }
       var btn = document.createElement("button");
       btn.className = "copy-mini";
       btn.type = "button";

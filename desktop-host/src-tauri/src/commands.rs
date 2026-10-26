@@ -87,21 +87,103 @@ fn fetch_health() -> HealthPayload {
 // Endereços locais
 // ---------------------------------------------------------------------------
 
-/// IPs IPv4 não-loopback da máquina.
-pub fn local_ipv4s() -> Vec<String> {
-    match local_ip_address::list_afinet_netifas() {
-        Ok(list) => list
-            .into_iter()
-            .filter_map(|(_iface, ip)| match ip {
-                std::net::IpAddr::V4(v4) if !v4.is_loopback() => Some(v4.to_string()),
-                _ => None,
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    }
+/// Endereço IPv4 local com classificação de alcançabilidade.
+#[derive(serde::Serialize, Clone)]
+pub struct LocalAddress {
+    pub ip: String,
+    /// `true` = adaptador com gateway padrão (rede real: Wi-Fi/Ethernet,
+    /// alcançável de outras máquinas). VirtualBox/WSL/host-only ficam `false`.
+    pub primary: bool,
 }
 
-/// URLs LAN (`http://<ip>:<porta>`) para conectar no Wi-Fi local.
+/// Enumera adaptadores via `GetAdaptersAddresses` e coleta os IPv4 de cada
+/// um, marcando quem tem gateway padrão (rede real) — adaptadores virtuais
+/// (VirtualBox host-only, WSL, Hyper-V) não têm gateway.
+fn adapter_ipv4s() -> Vec<LocalAddress> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_UNICAST_ADDRESS_LH,
+    };
+    use windows_sys::Win32::Networking::WinSock::SOCKADDR_IN;
+
+    const AF_INET: u32 = 2;
+    const GAA_FLAGS: u32 =
+        0x02 | 0x04 | 0x08 | 0x80; // SKIP_ANYCAST | SKIP_MULTICAST | SKIP_DNS_SERVER | INCLUDE_GATEWAYS
+    const ERROR_BUFFER_OVERFLOW: u32 = 111;
+    const IF_OPER_STATUS_UP: i32 = 1;
+    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+
+    let mut size: u32 = 16 * 1024;
+    let mut buffer: Vec<u8> = vec![0u8; size as usize];
+    loop {
+        let rc = unsafe {
+            GetAdaptersAddresses(
+                AF_INET,
+                GAA_FLAGS,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                &mut size,
+            )
+        };
+        if rc == ERROR_BUFFER_OVERFLOW {
+            buffer = vec![0u8; size as usize];
+            continue;
+        }
+        if rc != 0 {
+            return Vec::new(); // sem adaptadores utilizáveis
+        }
+        break;
+    }
+
+    let mut out = Vec::new();
+    let mut adapter = buffer.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+    while !adapter.is_null() {
+        let a = unsafe { &*adapter };
+        adapter = a.Next;
+
+        if a.IfType == IF_TYPE_SOFTWARE_LOOPBACK || a.OperStatus != IF_OPER_STATUS_UP {
+            continue;
+        }
+        let has_gateway = !a.FirstGatewayAddress.is_null();
+
+        let mut unicast = a.FirstUnicastAddress as *const IP_ADAPTER_UNICAST_ADDRESS_LH;
+        while !unicast.is_null() {
+            let ua = unsafe { &*unicast };
+            unicast = ua.Next;
+            let sockaddr = ua.Address.lpSockaddr as *const SOCKADDR_IN;
+            if sockaddr.is_null() {
+                continue;
+            }
+            let sin = unsafe { &*sockaddr };
+            if sin.sin_family != AF_INET as u16 {
+                continue;
+            }
+            // Endianness-proof: lê os 4 octetos na ordem da rede.
+            let octets = unsafe {
+                std::slice::from_raw_parts(&sin.sin_addr as *const _ as *const u8, 4)
+            };
+            out.push(LocalAddress {
+                ip: format!("{}.{}.{}.{}", octets[0], octets[1], octets[2], octets[3]),
+                primary: has_gateway,
+            });
+        }
+    }
+    out
+}
+
+/// IPs IPv4 ordenados por alcançabilidade na LAN: gateway primeiro, APIPA fora.
+///
+/// APIPA (`169.254.*`) nunca é roteável para outra máquina; adaptadores com
+/// gateway (Wi-Fi/Ethernet reais) vêm primeiro — é o endereço que o QR Code
+/// e o topo da lista usam.
+pub fn local_ipv4s() -> Vec<String> {
+    let mut list = adapter_ipv4s();
+    list.retain(|a| !a.ip.starts_with("169.254."));
+    list.sort_by_key(|a| !a.primary);
+    list.into_iter().map(|a| a.ip).collect()
+}
+
+/// URLs LAN (`http://<ip>:<porta>`) para conectar no Wi-Fi local,
+/// com a rede principal primeiro.
 pub fn local_urls() -> Vec<String> {
     let port = agent_supervisor::get_agent_port();
     local_ipv4s()
