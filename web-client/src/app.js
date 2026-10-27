@@ -421,27 +421,41 @@ function startMetricsReporting() {
       if (stateMachine.state === SessionStates.Connected && prevStatsSample) {
         const packetsAreMoving = (payload.packetsReceived || 0) > (prevStatsSample.packetsReceived || 0);
         const decoderStuck = payload.renderedFps === 0 && payload.framesDecoded === prevStatsSample.framesDecoded;
-        if (decoderStuck && packetsAreMoving) {
-          consecutiveStallTicks += 1;
-          if (consecutiveStallTicks >= 5) {
-            console.warn('[WebRTC] Decoder stuck detected, requesting keyframe');
-            consecutiveStallTicks = 0;
-            signaling.send({
-              type: 'request_keyframe',
-              sessionToken
-            });
-          }
-        } else if (!packetsAreMoving) {
-          // Link morto: pacotes pararam de chegar. Sem TURN, o caminho P2P
-          // pela internet morre assim — tela congela sem nenhuma explicacao.
+
+        // Recuperacao de congelamento — cobre as duas patologias:
+        // (a) link morto: pacotes param de chegar; (b) decoder morto: pacotes
+        // chegam mas nada decodifica (18 drops em producao congelaram 9 min).
+        // Nivel 1 (~5s): banner explicativo. Nivel 2 (~15s): reinicio nuclear
+        // — recarrega a pagina; com dispositivo pareado a reconexao e imediata.
+        if (decoderStuck || !packetsAreMoving) {
           linkStallTicks += 1;
-          if (linkStallTicks >= 5 && !avisoStallExibido) {
+
+          if (decoderStuck && packetsAreMoving) {
+            consecutiveStallTicks += 1;
+            if (consecutiveStallTicks >= 5) {
+              console.warn('[WebRTC] Decoder stuck detected, requesting keyframe');
+              consecutiveStallTicks = 0;
+              signaling.send({
+                type: 'request_keyframe',
+                sessionToken
+              });
+            }
+          }
+
+          if (linkStallTicks === 5 && !avisoStallExibido) {
             avisoStallExibido = true;
             mostrarAvisoRtc(
-              'Sem v\u00eddeo h\u00e1 ~5 s \u2014 o link com o host travou. Pela internet, configure o TURN Cloudflare ' +
-              'no host (painel \u2192 aba Remoto). Tentando reconectar automaticamente\u2026',
+              'Sem v\u00eddeo \u2014 o link/decoder travou (o host segue transmitindo). Tentando recuperar sozinho\u2026',
               'erro'
             );
+          }
+
+          if (linkStallTicks === 15) {
+            mostrarAvisoRtc(
+              'Congelado por ~15 s \u2014 reiniciando a conex\u00e3o automaticamente\u2026',
+              'erro'
+            );
+            setTimeout(() => location.reload(), 1500);
           }
         } else {
           consecutiveStallTicks = 0;

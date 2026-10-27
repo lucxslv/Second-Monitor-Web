@@ -854,9 +854,35 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         };
     }
 
+    private readonly object _keyframeEscalationLock = new();
+    private readonly Queue<DateTimeOffset> _keyframeRequestTimes = new();
+
     private SignalingResponseEnvelope HandleRequestKeyFrame()
     {
         _activeStreamSession?.RequestKeyFrame();
+
+        // Escalada de decoder morto: patologia vista em producao (sessao
+        // congelada 9 min, 18 quadros dropados) — o keyframe sozinho nao
+        // ressuscitou o decoder do cliente. Tres pedidos em <=10s indicam
+        // cliente preso de verdade: ICE restart completo (nuclear), que
+        // reestabelece o transporte e forca ressincronizacao.
+        lock (_keyframeEscalationLock)
+        {
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            while (_keyframeRequestTimes.Count > 0 && now - _keyframeRequestTimes.Peek() > TimeSpan.FromSeconds(10))
+            {
+                _keyframeRequestTimes.Dequeue();
+            }
+
+            _keyframeRequestTimes.Enqueue(now);
+            if (_keyframeRequestTimes.Count >= 3)
+            {
+                _keyframeRequestTimes.Clear();
+                Console.Error.WriteLine("[handler] 3+ pedidos de keyframe em 10s — escalando para ICE restart completo");
+                _ = HandleIceRestartOfferRequiredAsync(false, CancellationToken.None);
+            }
+        }
+
         return new SignalingResponseEnvelope { Type = "keyframe_ack", Success = true };
     }
 

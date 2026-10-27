@@ -316,6 +316,52 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         if (_videoEncoderEndPoint is null) return;
         try
         {
+            if (GetVpxEncodeContext() is { } ctx)
+            {
+                uint kbps = (uint)Math.Clamp(bitrateKbps > 0 ? bitrateKbps : 14000, 4000, 30000);
+                var cfg = ctx.config.Enc;
+                cfg.RcTargetBitrate = kbps;
+                cfg.GThreads = (uint)Math.Clamp(Environment.ProcessorCount, 2, 8);
+                cfg.RcMinQuantizer = 2;
+                cfg.RcMaxQuantizer = 24; // Hard clamp against macroblocking (sharp text and clean graphics)
+                cfg.RcDropframeThresh = 0; // Prevent encoder from dropping frames
+                cfg.RcEndUsage = vpxmd.VpxRcMode.VPX_CBR; // Constant Bitrate: stable transmission and low latency
+                cfg.KfMode = vpxmd.VpxKfMode.VPX_KF_DISABLED; // Disable automatic keyframes; only send keyframes on explicit request
+                cfg.RcBufInitialSz = 300;
+                cfg.RcBufOptimalSz = 400;
+                cfg.RcBufSz = 600;
+                cfg.RcUndershootPct = 95;
+                cfg.RcOvershootPct = 105;
+                _ = vpxmd.vpx_encoder.VpxCodecEncConfigSet(ctx, cfg);
+
+                // Otimizações cruciais de tempo real para VP8 atingir 60 FPS com < 1ms por quadro:
+                // 1. CPUUSED = -8 ativa instruções SIMD SSE2/AVX2 e poda busca de subpixel
+                _ = NativeVpx.vpx_codec_control_int(ctx.__Instance, (int)vpxmd.Vp8eEncControlId.VP8E_SET_CPUUSED, -8);
+                // 2. STATIC_THRESHOLD = 100 pula macroblocos estáticos sem alteração de tela
+                _ = NativeVpx.vpx_codec_control_uint(ctx.__Instance, (int)vpxmd.Vp8eEncControlId.VP8E_SET_STATIC_THRESHOLD, 100u);
+                // 3. TOKEN_PARTITIONS = 3 (8 partições) distribui entropia e quantização entre os núcleos da CPU
+                _ = NativeVpx.vpx_codec_control_int(ctx.__Instance, (int)vpxmd.Vp8eEncControlId.VP8E_SET_TOKEN_PARTITIONS, 3);
+            }
+        }
+        catch
+        {
+            // Silently ignore if reflection is unavailable
+        }
+    }
+
+    /// <summary>
+    /// Contexto nativo do encoder VP8, via reflection (VideoEncoderEndPoint ->
+    /// VpxVideoEncoder -> _vp8Encoder -> _vpxEncodeCtx). Nulo se indisponível.
+    /// </summary>
+    private vpxmd.VpxCodecCtx? GetVpxEncodeContext()
+    {
+        try
+        {
+            if (_videoEncoderEndPoint is null)
+            {
+                return null;
+            }
+
             var vpxField = typeof(VideoEncoderEndPoint).GetField("_videoEncoder", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
             if (vpxField?.GetValue(_videoEncoderEndPoint) is VpxVideoEncoder vpx)
             {
@@ -325,37 +371,17 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                     var ctxField = vp8.GetType().GetField("_vpxEncodeCtx", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
                     if (ctxField?.GetValue(vp8) is vpxmd.VpxCodecCtx ctx && ctx.__Instance != IntPtr.Zero)
                     {
-                        uint kbps = (uint)Math.Clamp(bitrateKbps > 0 ? bitrateKbps : 14000, 4000, 30000);
-                        var cfg = ctx.config.Enc;
-                        cfg.RcTargetBitrate = kbps;
-                        cfg.GThreads = (uint)Math.Clamp(Environment.ProcessorCount, 2, 8);
-                        cfg.RcMinQuantizer = 2;
-                        cfg.RcMaxQuantizer = 24; // Hard clamp against macroblocking (sharp text and clean graphics)
-                        cfg.RcDropframeThresh = 0; // Prevent encoder from dropping frames
-                        cfg.RcEndUsage = vpxmd.VpxRcMode.VPX_CBR; // Constant Bitrate: stable transmission and low latency
-                        cfg.KfMode = vpxmd.VpxKfMode.VPX_KF_DISABLED; // Disable automatic keyframes; only send keyframes on explicit request
-                        cfg.RcBufInitialSz = 300;
-                        cfg.RcBufOptimalSz = 400;
-                        cfg.RcBufSz = 600;
-                        cfg.RcUndershootPct = 95;
-                        cfg.RcOvershootPct = 105;
-                        _ = vpxmd.vpx_encoder.VpxCodecEncConfigSet(ctx, cfg);
-
-                        // Otimizações cruciais de tempo real para VP8 atingir 60 FPS com < 1ms por quadro:
-                        // 1. CPUUSED = -8 ativa instruções SIMD SSE2/AVX2 e poda busca de subpixel
-                        _ = NativeVpx.vpx_codec_control_int(ctx.__Instance, (int)vpxmd.Vp8eEncControlId.VP8E_SET_CPUUSED, -8);
-                        // 2. STATIC_THRESHOLD = 100 pula macroblocos estáticos sem alteração de tela
-                        _ = NativeVpx.vpx_codec_control_uint(ctx.__Instance, (int)vpxmd.Vp8eEncControlId.VP8E_SET_STATIC_THRESHOLD, 100u);
-                        // 3. TOKEN_PARTITIONS = 3 (8 partições) distribui entropia e quantização entre os núcleos da CPU
-                        _ = NativeVpx.vpx_codec_control_int(ctx.__Instance, (int)vpxmd.Vp8eEncControlId.VP8E_SET_TOKEN_PARTITIONS, 3);
+                        return ctx;
                     }
                 }
             }
         }
         catch
         {
-            // Silently ignore if reflection is unavailable
+            // reflexao indisponivel (dispose em andamento etc.)
         }
+
+        return null;
     }
 
     public static unsafe void FastBgrToI420(
@@ -627,12 +653,19 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                 if (_forceKeyFrameRequested)
                 {
                     _forceKeyFrameRequested = false;
+                    // Cadeia auditada (SIPSorcery 8.0.7): VideoEncoderEndPoint.ForceKeyFrame
+                    // -> VpxVideoEncoder._forceKeyFrame -> Vp8Codec.Encode com
+                    // VPX_EFLAG_FORCE_KF no vpx_codec_encode. Log para verificação
+                    // em produção — a sessao congelada por 9 min (metricas 0a94b8e2)
+                    // recebeu pedidos por 2 caminhos sem NENHUM keyframe visível.
                     try
                     {
                         _videoEncoderEndPoint.ForceKeyFrame();
+                        Console.Error.WriteLine("[session] keyframe forcado (SIPSorcery chain)");
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        Console.Error.WriteLine($"[session] falha ao forcar keyframe: {ex.Message}");
                     }
                 }
 
