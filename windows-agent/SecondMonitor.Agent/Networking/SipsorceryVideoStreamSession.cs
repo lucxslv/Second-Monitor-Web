@@ -299,6 +299,7 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         // ja usado por _forceKeyFrameRequested.
         _pendingBitrateKbps = _currentTargetBitrateKbps;
         _bitrateUpdatePending = true;
+        Console.Error.WriteLine($"[session] qualidade alvo: {bitrateKbps} kbps @ {fps} fps (aplicado so o bitrate no encoder)");
         return Task.CompletedTask;
     }
 
@@ -346,6 +347,34 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         catch
         {
             // Silently ignore if reflection is unavailable
+        }
+    }
+
+    /// <summary>
+    /// Ajuste de bitrate MID-STREAM: altera APENAS RcTargetBitrate no encoder.
+    /// Reescrever a config inteira durante o stream (UpdateEncoderBitrate)
+    /// corrompia o encoder — toda sessao congelava com loss=0 logo apos o
+    /// primeiro step do AdaptiveQualityController (metricas de producao:
+    /// decodificador descartava todos os quadros, ate keyframes forcados).
+    /// RcTargetBitrate e o unico campo classicamente seguro de mudar em voo.
+    /// </summary>
+    private void ApplyBitrateOnly(int bitrateKbps)
+    {
+        if (_videoEncoderEndPoint is null) return;
+        try
+        {
+            if (GetVpxEncodeContext() is { } ctx)
+            {
+                uint kbps = (uint)Math.Clamp(bitrateKbps > 0 ? bitrateKbps : 14000, 4000, 30000);
+                var cfg = ctx.config.Enc;
+                cfg.RcTargetBitrate = kbps;
+                var res = vpxmd.vpx_encoder.VpxCodecEncConfigSet(ctx, cfg);
+                Console.Error.WriteLine($"[session] bitrate mid-stream: {kbps} kbps (rc={res})");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[session] falha no ajuste mid-stream de bitrate: {ex.Message}");
         }
     }
 
@@ -647,7 +676,13 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                 if (_bitrateUpdatePending)
                 {
                     _bitrateUpdatePending = false;
-                    UpdateEncoderBitrate(_pendingBitrateKbps);
+                    // Mid-stream: SOMENTE o bitrate muda (RcTargetBitrate). A
+                    // config completa (threads/buffers/kf/quantizadores) re-
+                    // escrita no meio do stream corrompia o encoder — provado
+                    // por metricas: sessoes congelando com loss=0 e jitter=0
+                    // logo apos o primeiro step do controller adaptativo,
+                    // decodificador descartando TUDO dali em diante.
+                    ApplyBitrateOnly(_pendingBitrateKbps);
                 }
 
                 if (_forceKeyFrameRequested)

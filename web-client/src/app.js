@@ -418,7 +418,13 @@ function startMetricsReporting() {
       const report = await pc.getStats();
       const { payload, nextSample } = parseWebRtcStatsReport(report.values(), prevStatsSample, Date.now());
 
-      if (stateMachine.state === SessionStates.Connected && prevStatsSample) {
+      // Vigilancia ativa em Connected E Recovering: durante Recovering
+      // (transport flapeou, ICE restart em andamento) o detector anterior
+      // ficava DESARMADO — era exatamente quando mais precisava (sessao
+      // congelada em producao com o contador parado no estado errado).
+      const streamLive = stateMachine.state === SessionStates.Connected
+        || stateMachine.state === SessionStates.Recovering;
+      if (streamLive && prevStatsSample) {
         const packetsAreMoving = (payload.packetsReceived || 0) > (prevStatsSample.packetsReceived || 0);
         const decoderStuck = payload.renderedFps === 0 && payload.framesDecoded === prevStatsSample.framesDecoded;
 
@@ -450,7 +456,7 @@ function startMetricsReporting() {
             );
           }
 
-          if (linkStallTicks === 15) {
+          if (linkStallTicks >= 15) {
             mostrarAvisoRtc(
               'Congelado por ~15 s \u2014 reiniciando a conex\u00e3o automaticamente\u2026',
               'erro'
