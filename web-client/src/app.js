@@ -55,6 +55,8 @@ let iceTransportPolicy = 'all';
 let statsTimer = null;
 let prevStatsSample = null;
 let consecutiveStallTicks = 0;
+let linkStallTicks = 0;
+let avisoStallExibido = false;
 
 // Banner persistente de estado do caminho de video (P2P x TURN).
 // Nao confundir com showError (toast transitório): este aviso fica ate o
@@ -407,6 +409,8 @@ function startMetricsReporting() {
   stopMetricsReporting();
   prevStatsSample = null;
   consecutiveStallTicks = 0;
+  linkStallTicks = 0;
+  avisoStallExibido = false;
   statsTimer = setInterval(async () => {
     const pc = receiver.peerConnection;
     if (!pc || !sessionToken) return;
@@ -427,8 +431,25 @@ function startMetricsReporting() {
               sessionToken
             });
           }
+        } else if (!packetsAreMoving) {
+          // Link morto: pacotes pararam de chegar. Sem TURN, o caminho P2P
+          // pela internet morre assim — tela congela sem nenhuma explicacao.
+          linkStallTicks += 1;
+          if (linkStallTicks >= 5 && !avisoStallExibido) {
+            avisoStallExibido = true;
+            mostrarAvisoRtc(
+              'Sem v\u00eddeo h\u00e1 ~5 s \u2014 o link com o host travou. Pela internet, configure o TURN Cloudflare ' +
+              'no host (painel \u2192 aba Remoto). Tentando reconectar automaticamente\u2026',
+              'erro'
+            );
+          }
         } else {
           consecutiveStallTicks = 0;
+          linkStallTicks = 0;
+          if (avisoStallExibido) {
+            avisoStallExibido = false;
+            esconderAvisoRtc();
+          }
         }
       }
 

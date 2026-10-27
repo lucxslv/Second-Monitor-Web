@@ -570,12 +570,15 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         _forceKeyFrameRequested = true;
 
         long nextFrameTimestamp = 0;
+        int falhasConsecutivas = 0;
 
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                int currentFps = _currentTargetFps;
+                try
+                {
+                    int currentFps = _currentTargetFps;
                 double targetFrameDurationMs = 1000.0 / Math.Max(1, currentFps);
                 uint frameDurationMs = (uint)Math.Max(1, (int)Math.Round(targetFrameDurationMs));
                 long ticksPerFrame = (long)(Stopwatch.Frequency / (double)currentFps);
@@ -653,6 +656,7 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                     encodeDurationMs,
                     encodeWidth,
                     encodeHeight);
+                falhasConsecutivas = 0; // quadro encodado com sucesso: contador de falhas zera
 
                 // Pacing de alta resolução com Timer do Kernel Windows (< 0.2ms de desvio, zero CPU spin)
                 long now = Stopwatch.GetTimestamp();
@@ -690,6 +694,39 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                     if (now - nextFrameTimestamp > ticksPerFrame)
                     {
                         nextFrameTimestamp = now;
+                    }
+                }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw; // encerramento normal da sessao propaga
+                }
+                catch (Exception ex)
+                {
+                    // Uma falha TRANSITORIA (captura mudando de resolucao quando
+                    // o monitor virtual assenta a topologia, encoder reciclando
+                    // em ICE restart, etc.) NUNCA pode matar o loop: antes deste
+                    // catch por-iteracao, qualquer excecao encerrava o loop de
+                    // encode em silencio — a tela congelava no ultimo quadro com
+                    // a sessao "Connected" e ZERO diagnostico.
+                    falhasConsecutivas++;
+                    Console.Error.WriteLine(
+                        $"[encode-loop] falha transitoria ({falhasConsecutivas}): {ex.GetType().Name}: {ex.Message}");
+
+                    if (falhasConsecutivas >= 30)
+                    {
+                        Console.Error.WriteLine(
+                            "[encode-loop] 30 falhas consecutivas — desistindo; o cliente vera a queda de conexao");
+                        break;
+                    }
+
+                    try
+                    {
+                        await Task.Delay(15, ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
                     }
                 }
             }
