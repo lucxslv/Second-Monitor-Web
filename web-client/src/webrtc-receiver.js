@@ -46,15 +46,28 @@ export function applyZeroPlayoutDelay(receiver, targetSeconds = 0) {
 //
 // Sobrescrita em runtime via URL: ?playout=<ms> ou ?playout=auto
 // (ex.: http://192.168.0.190:5000/?playout=0 testa a latência mínima no CrOS).
-function resolvePlayoutTarget() {
+export function resolvePlayoutTarget() {
   const param = new URLSearchParams(window.location.search).get('playout');
   if (param !== null) {
     if (param.trim().toLowerCase() === 'auto') return null;
     const ms = Number(param);
     if (Number.isFinite(ms) && ms >= 0) return ms / 1000;
   }
-  const isChromebook = /CrOS/.test(navigator.userAgent);
-  return isChromebook ? 0.03 : 0;
+
+  // PADRAO: AUTO (null) — o jitter buffer adaptativo do Chrome gerencia sozinho.
+  //
+  // Historico: o padrao anterior forçava playoutDelayHint ~0 (desktop) / 0.03
+  // (Chromebook) — buffer quase sem folga. Em rede perfeita (loopback/cabo)
+  // rendia latencia minima; em Wi-Fi real, TODO soluço de RTT virava flush de
+  // quadros (metricas de producao: RTT 449ms -> drop:18) e o pipeline de
+  // decodificacao travava PERMANENTEMENTE — recebendo keyframes inteiros
+  // (bursts de kbps 5000) sem nunca mais decodificar. Toda sessao morria em
+  // 2-7 segundos no Chromebook por Wi-Fi.
+  //
+  // Para afinar latencia manualmente: ?playout=40 (ms) na URL; ?playout=auto
+  // e explicito. Sem o parametro, o Chrome adaptativo e a melhor relacao
+  // confiabilidade/latencia para um monitor secundario.
+  return null;
 }
 
 export class WebRtcReceiver {
