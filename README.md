@@ -113,6 +113,10 @@ O `desktop-host/` contém o painel desktop nativo que substitui o console do Age
 - **Painel de controle** (480x640, dark mode Fluent): PIN de pareamento com expiração, QR Code, URLs Wi-Fi locais, túnel remoto, status do driver de tela virtual e logs.
 - **System Tray**: fechar `[X]` minimiza para a bandeja (com notificação na primeira vez); menu *Abrir / Copiar PIN / Copiar link / Reiniciar / Sair*.
 - **Acesso fora de casa (WAN)**: Cloudflare Quick Tunnel zero-config (`cloudflared`) — URL HTTPS pública, sem port forwarding, funciona sob CGNAT.
+- **Vídeo pela internet (TURN Cloudflare)**: o túnel só carrega a sinalização (PIN/pareamento/métricas); a mídia WebRTC é UDP ponto-a-ponto e **não passa pelo túnel**. Para atravessar NATs cruzados, configure um TURN:
+  1. Conta gratuita em [dash.cloudflare.com](https://dash.cloudflare.com) → **Realtime → TURN → Create key** (grátis até 1.000 GB/mês).
+  2. No painel do host, aba **Remoto** → cole **Key ID** e **API token** → *Salvar TURN* (o agente reinicia com a config aplicada).
+  3. Sem TURN, o cliente web mostra explicitamente que o P2P falhou em vez de uma tela preta; com TURN ativo, o vídeo chega via relay (latência um pouco maior que P2P direto).
 - **Blindagem anti-órfãos**: o `SecondMonitor.Agent.exe` roda invisível (`CREATE_NO_WINDOW`) dentro de um Win32 Job Object com `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` — se o app for morto no Gerenciador de Tarefas, o kernel encerra o agente e libera a porta 5000.
 - **"Iniciar com o Windows"** (registro Run) e **instalação do driver virtual com UAC** sem congelar a interface.
 
