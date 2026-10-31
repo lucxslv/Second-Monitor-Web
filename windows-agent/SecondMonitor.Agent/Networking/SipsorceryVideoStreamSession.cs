@@ -60,8 +60,9 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
     private volatile int _currentTargetFps = 30;
     private volatile int _currentTargetBitrateKbps = 3500;
     private volatile bool _forceKeyFrameRequested;
-    private volatile bool _bitrateUpdatePending;
-    private volatile int _pendingBitrateKbps;
+        private volatile bool _bitrateUpdatePending;
+        private volatile int _pendingBitrateKbps;
+        private DateTimeOffset _lastForcedKeyframeUtc = DateTimeOffset.MinValue;
     private EncodedSampleDelegate? _encodedSampleHandler;
 
     public event Action<IceCandidateDto>? OnLocalIceCandidate;
@@ -685,7 +686,17 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                     ApplyBitrateOnly(_pendingBitrateKbps);
                 }
 
-                if (_forceKeyFrameRequested)
+                // Keyframe periódico forçado: essencial para Chromebook/decoders
+                        // que perdem sincronia sem keyframe regular. A cada 2s força
+                        // um keyframe (VPX_EFLAG_FORCE_KF) — evita congelamento do
+                        // decoder após minutos de stream (pathology: dec para, enc continua).
+                        if (DateTimeOffset.UtcNow - _lastForcedKeyframeUtc >= TimeSpan.FromSeconds(2))
+                        {
+                            _lastForcedKeyframeUtc = DateTimeOffset.UtcNow;
+                            _forceKeyFrameRequested = true;
+                        }
+
+        if (_forceKeyFrameRequested)
                 {
                     _forceKeyFrameRequested = false;
                     // Cadeia auditada (SIPSorcery 8.0.7): VideoEncoderEndPoint.ForceKeyFrame
