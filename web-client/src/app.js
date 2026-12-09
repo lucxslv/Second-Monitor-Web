@@ -46,8 +46,167 @@ const els = {
   mDecode: document.getElementById('m-decode'),
   mRender: document.getElementById('m-render'),
   mInput: document.getElementById('m-input'),
-  mAgent: document.getElementById('m-agent')
+  mAgent: document.getElementById('m-agent'),
+  pairingForm: document.getElementById('pairing-form'),
+  configPanel: document.getElementById('config-panel'),
+  configCancelBtn: document.getElementById('config-cancel-btn'),
+  metricsBtn: document.getElementById('metrics-btn'),
+  metricsHud: document.getElementById('metrics-hud'),
+  topbar: document.getElementById('topbar'),
+  topbarHandle: document.getElementById('topbar-handle'),
+  placementField: document.getElementById('placement-field'),
+  placementHint: document.getElementById('placement-hint'),
+  resolutionHint: document.getElementById('resolution-hint'),
+  placementSlots: document.querySelectorAll('.arrangement .slot'),
+  fpsSegs: document.querySelectorAll('.segmented .seg')
 };
+
+// ---------- Fases da interface ----------
+// pairing: painel do PIN | setup: escolha de modo/resolução | streaming: só o vídeo.
+// "Ajustes" reabre o painel de configuração por cima do vídeo.
+let fase = 'pairing';
+let ajustesAbertos = false;
+
+function aplicarLayout() {
+  document.body.dataset.phase = fase;
+  if (els.pairingBar) els.pairingBar.hidden = fase !== 'pairing';
+  if (els.sessionControls) els.sessionControls.hidden = fase === 'pairing';
+  if (els.configPanel) {
+    els.configPanel.hidden = !(fase === 'setup' || (fase === 'streaming' && ajustesAbertos));
+  }
+  if (els.settingsToggleBtn) {
+    els.settingsToggleBtn.setAttribute('aria-expanded', String(ajustesAbertos));
+  }
+  if (els.startStreamBtn) {
+    els.startStreamBtn.textContent = fase === 'streaming' ? 'Aplicar' : 'Iniciar transmissão';
+  }
+  if (els.metricsHud) {
+    els.metricsHud.hidden = !(fase === 'streaming' && metricasVisiveis && !ajustesAbertos);
+  }
+}
+
+// ---------- Barra recolhível durante a transmissão ----------
+let barraTimer = null;
+let mouseNaBarra = false;
+
+function mostrarBarra(ms = 2500) {
+  document.body.classList.add('toolbar-visible');
+  clearTimeout(barraTimer);
+  barraTimer = setTimeout(recolherBarra, ms);
+}
+
+function recolherBarra() {
+  if (fase !== 'streaming') return;
+  // Fica visível enquanto o mouse está nela, os ajustes estão abertos ou a
+  // conexão ainda não estabilizou (o estado precisa ficar à vista).
+  if (mouseNaBarra || ajustesAbertos || stateMachine.state !== SessionStates.Connected) {
+    barraTimer = setTimeout(recolherBarra, 1000);
+    return;
+  }
+  document.body.classList.remove('toolbar-visible');
+}
+
+window.addEventListener('mousemove', (ev) => {
+  if (fase === 'streaming' && ev.clientY < 56 && !document.pointerLockElement) {
+    mostrarBarra();
+  }
+});
+if (els.topbar) {
+  els.topbar.addEventListener('mouseenter', () => { mouseNaBarra = true; });
+  els.topbar.addEventListener('mouseleave', () => { mouseNaBarra = false; });
+}
+if (els.topbarHandle) {
+  els.topbarHandle.addEventListener('pointerdown', (ev) => {
+    ev.stopPropagation();
+    mostrarBarra(4000);
+  });
+}
+
+// ---------- Métricas (ocultas por padrão; preferência salva) ----------
+let metricasVisiveis = localStorage.getItem('sm.metricas') === '1';
+function atualizarBotaoMetricas() {
+  if (els.metricsBtn) els.metricsBtn.setAttribute('aria-pressed', String(metricasVisiveis));
+}
+atualizarBotaoMetricas();
+if (els.metricsBtn) {
+  els.metricsBtn.addEventListener('click', () => {
+    metricasVisiveis = !metricasVisiveis;
+    localStorage.setItem('sm.metricas', metricasVisiveis ? '1' : '0');
+    atualizarBotaoMetricas();
+    aplicarLayout();
+  });
+}
+
+// ---------- Posição (diagrama) e FPS (segmentado) ----------
+// Os <select> continuam sendo a fonte da verdade lida pelo start_session;
+// os controles visuais só escrevem neles.
+const DICAS_POSICAO = {
+  Right: 'O mouse passa para esta tela pela borda direita do PC.',
+  Left: 'O mouse passa para esta tela pela borda esquerda do PC.',
+  Above: 'O mouse passa para esta tela pela borda de cima do PC.',
+  Below: 'O mouse passa para esta tela pela borda de baixo do PC.'
+};
+
+function sincronizarPosicao() {
+  const valor = els.placementSelect ? els.placementSelect.value : 'Right';
+  els.placementSlots.forEach((slot) => {
+    slot.setAttribute('aria-checked', String(slot.dataset.placement === valor));
+    slot.tabIndex = slot.dataset.placement === valor ? 0 : -1;
+  });
+  if (els.placementHint) els.placementHint.textContent = DICAS_POSICAO[valor] || '';
+}
+
+els.placementSlots.forEach((slot) => {
+  slot.addEventListener('click', () => {
+    if (els.placementSelect) els.placementSelect.value = slot.dataset.placement;
+    sincronizarPosicao();
+  });
+});
+
+function sincronizarFps() {
+  const valor = els.fpsSelect ? els.fpsSelect.value : '60';
+  els.fpsSegs.forEach((seg) => {
+    seg.setAttribute('aria-checked', String(seg.dataset.fps === valor));
+  });
+}
+
+els.fpsSegs.forEach((seg) => {
+  seg.addEventListener('click', () => {
+    if (els.fpsSelect) els.fpsSelect.value = seg.dataset.fps;
+    sincronizarFps();
+  });
+});
+
+sincronizarPosicao();
+sincronizarFps();
+
+// ---------- Textos de estado e erro em português ----------
+const ROTULOS_ESTADO = {
+  Disconnected: 'Desconectado',
+  Authenticating: 'Conectando…',
+  Authorized: 'Pareado',
+  Negotiating: 'Abrindo vídeo…',
+  Connected: 'Transmitindo',
+  Recovering: 'Reconectando…',
+  Revoked: 'Acesso revogado',
+  Expired: 'Sessão expirada',
+  Failed: 'Falhou'
+};
+
+function mensagemDeAuth(msg) {
+  const espera = Math.ceil(Number(msg.retryAfterSeconds) || 0);
+  const aguarde = espera > 0 ? ` Tente de novo em ${espera} s.` : '';
+  switch (msg.errorCode) {
+    case 'INVALID_PIN':
+      return 'PIN incorreto ou expirado. Confira o PIN no painel do PC.' + aguarde;
+    case 'RATE_LIMITED':
+      return 'Muitas tentativas seguidas.' + (aguarde || ' Aguarde um pouco e tente de novo.');
+    case 'UNAUTHORIZED':
+      return 'A chave salva deste Chromebook não vale mais. Digite o PIN para parear de novo.';
+    default:
+      return `${msg.message || 'Não foi possível parear.'}${aguarde}`;
+  }
+}
 
 let sessionToken = null;
 let iceServers = [];
@@ -80,15 +239,17 @@ function setStreamingUi(isStreaming) {
   }
   if (els.sessionControls) {
     els.sessionControls.dataset.streaming = isStreaming ? 'true' : 'false';
-    if (!isStreaming) {
-      els.sessionControls.classList.remove('show-settings');
-      if (els.settingsToggleBtn) {
-        els.settingsToggleBtn.textContent = '⚙ Ajustar';
-      }
-      if (els.startStreamBtn) {
-        els.startStreamBtn.textContent = 'Iniciar Transmissão';
-      }
-    }
+  }
+  const entrando = isStreaming && fase !== 'streaming';
+  if (isStreaming) {
+    fase = 'streaming';
+  } else if (fase === 'streaming') {
+    fase = 'setup';
+  }
+  ajustesAbertos = false;
+  aplicarLayout();
+  if (entrando) {
+    mostrarBarra(3500); // mostra uma vez onde ficam os controles
   }
 }
 
@@ -103,16 +264,17 @@ function updateInputUi(enabled, stats = null) {
   }
 
   if (els.toggleInputBtn) {
-    els.toggleInputBtn.textContent = enabled ? 'Controle: Ativo' : 'Controle: Visualização';
+    els.toggleInputBtn.textContent = enabled ? 'Controle ligado' : 'Só visualizar';
     els.toggleInputBtn.dataset.enabled = String(enabled);
+    els.toggleInputBtn.setAttribute('aria-pressed', String(enabled));
   }
   if (els.mInput) {
     if (!enabled) {
-      els.mInput.textContent = 'Somente Visualização (bloqueado)';
+      els.mInput.textContent = 'Só visualização';
     } else if (stats) {
-      els.mInput.textContent = `${stats.transport} | RTT: ${stats.rttMs ?? '-'} ms | Injeção: ${stats.processDurationMs ?? '-'} ms`;
+      els.mInput.textContent = `${stats.transport} · RTT ${stats.rttMs ?? '–'} ms · injeção ${stats.processDurationMs ?? '–'} ms`;
     } else {
-      els.mInput.textContent = `Ativo (${inputController.transportName})`;
+      els.mInput.textContent = `Ativo · ${inputController.transportName}`;
     }
   }
 }
@@ -164,7 +326,10 @@ const receiver = new WebRtcReceiver(els.video, {
         if (typeof receiver?.getSelectedCandidateType === 'function') {
           receiver.getSelectedCandidateType().then((tipo) => {
             if (stateMachine.state === SessionStates.Connected && tipo === 'relay') {
-              mostrarAvisoRtc('V\u00eddeo chegando via TURN (relay Cloudflare) \u2014 lat\u00eancia um pouco maior que P2P direto.', 'ok');
+              mostrarAvisoRtc('O vídeo está passando pelo relay TURN da Cloudflare. Funciona, com um pouco mais de atraso que a conexão direta.', 'ok');
+              setTimeout(() => {
+                if (els.rtcWarning && els.rtcWarning.classList.contains('ok')) esconderAvisoRtc();
+              }, 8000);
             }
           }).catch(() => {});
         }
@@ -178,8 +343,8 @@ const receiver = new WebRtcReceiver(els.video, {
       // Antes deste aviso, a tela ficava simplesmente preta — "sem sinal de
       // vida". Agora o motivo e o caminho ficam claros para quem usa.
       mostrarAvisoRtc(
-        'A conex\u00e3o de v\u00eddeo (P2P) falhou: n\u00e3o h\u00e1 caminho direto entre este dispositivo e o host pela internet. ' +
-        'No host, abra o painel \u2192 aba Remoto \u2192 configure o TURN Cloudflare (gr\u00e1tis at\u00e9 1.000 GB/m\u00eas) e reconecte.',
+        'O vídeo não encontrou caminho direto entre este aparelho e o PC pela internet. ' +
+        'No PC, abra o painel do Second Monitor › Internet › Relay de vídeo (TURN), configure e conecte de novo.',
         'erro'
       );
     }
@@ -195,15 +360,19 @@ const receiver = new WebRtcReceiver(els.video, {
 });
 
 stateMachine.onChange((newState, _prev, reason) => {
-  els.stateBadge.textContent = newState;
+  els.stateBadge.textContent = ROTULOS_ESTADO[newState] || newState;
   els.stateBadge.dataset.state = newState;
-  if (reason && (newState === SessionStates.Failed || newState === SessionStates.Revoked)) {
-    showError(`${newState}: ${reason}`);
+  els.stateBadge.title = reason || '';
+  if (newState === SessionStates.Failed) {
+    showError('A conexão com o PC caiu. Encerre e conecte de novo.');
+  } else if (newState === SessionStates.Revoked) {
+    showError('O PC encerrou o acesso deste aparelho. Digite um novo PIN para parear.');
   }
   if (els.offlineBanner) {
-    const isOffline = newState === SessionStates.Recovering;
-    els.offlineBanner.hidden = !isOffline;
-    els.offlineBanner.style.display = isOffline ? 'block' : 'none';
+    els.offlineBanner.hidden = newState !== SessionStates.Recovering;
+  }
+  if (newState !== SessionStates.Connected && fase === 'streaming') {
+    mostrarBarra(); // estado instável: a barra aparece e fica até estabilizar
   }
 });
 
@@ -211,7 +380,6 @@ function showError(msg) {
   if (els.errorBanner) {
     els.errorBanner.textContent = msg;
     els.errorBanner.hidden = !msg;
-    els.errorBanner.style.display = msg ? 'block' : 'none';
   }
 }
 
@@ -221,15 +389,14 @@ signaling.on('auth_response', (msg) => {
       clearPairedToken();
       if (els.pinInput) {
         els.pinInput.value = '';
-        els.pinInput.placeholder = 'PIN (6 dígitos)';
+        els.pinInput.placeholder = '000000';
       }
-      if (els.pairingBar) {
-        els.pairingBar.hidden = false;
-        els.pairingBar.style.display = 'flex';
-      }
+      fase = 'pairing';
+      aplicarLayout();
     }
     stateMachine.transitionTo(SessionStates.Disconnected, msg.message);
-    showError(`${msg.errorCode || 'AUTH_ERROR'}: ${msg.message} (aguarde ${msg.retryAfterSeconds || 0}s)`);
+    showError(mensagemDeAuth(msg));
+    if (els.pinInput) els.pinInput.focus();
     return;
   }
 
@@ -242,36 +409,42 @@ signaling.on('auth_response', (msg) => {
     savePairedToken(msg.pairedToken);
   }
 
-  if (els.pairingBar) {
-    els.pairingBar.hidden = true;
-    els.pairingBar.style.display = 'none';
-  }
   if (els.offlineBanner) {
     els.offlineBanner.hidden = true;
-    els.offlineBanner.style.display = 'none';
   }
 
   if (typeof msg.inputEnabled === 'boolean') {
     inputController.setEnabled(msg.inputEnabled, false);
   }
 
+  // Estender (monitor virtual) x duplicar um monitor que já existe no PC.
   els.displaySelect.innerHTML = '';
   if (msg.virtualDisplaySupported) {
+    const grupoEstender = document.createElement('optgroup');
+    grupoEstender.label = 'Estender a área de trabalho';
     const vOpt = document.createElement('option');
     vOpt.value = 'virtual';
-    vOpt.textContent = `➕ Monitor Virtual Estendido (${msg.virtualDisplayDriverName || 'IDD'})`;
+    vOpt.textContent = 'Novo monitor ao lado do PC';
+    vOpt.title = `Driver: ${msg.virtualDisplayDriverName || 'IDD'}`;
     vOpt.selected = true;
-    els.displaySelect.appendChild(vOpt);
+    grupoEstender.appendChild(vOpt);
+    els.displaySelect.appendChild(grupoEstender);
   }
 
+  const grupoDuplicar = document.createElement('optgroup');
+  grupoDuplicar.label = 'Duplicar um monitor do PC';
   for (const d of msg.displays || []) {
     const opt = document.createElement('option');
     opt.value = String(d.index);
-    opt.textContent = `${d.name} (${d.width}×${d.height})${d.isPrimary ? ' [Principal]' : ''}`;
+    const nome = String(d.name || `Monitor ${d.index + 1}`).replace(/^\\\\\.\\/, '');
+    opt.textContent = `${nome} · ${d.width} × ${d.height}${d.isPrimary ? ' · principal' : ''}`;
     if (!msg.virtualDisplaySupported && d.isPrimary) {
       opt.selected = true;
     }
-    els.displaySelect.appendChild(opt);
+    grupoDuplicar.appendChild(opt);
+  }
+  if (grupoDuplicar.children.length) {
+    els.displaySelect.appendChild(grupoDuplicar);
   }
 
   // Auto-detect client screen resolution: default to comfortable 1366x768 for Chromebooks/laptops
@@ -279,6 +452,9 @@ signaling.on('auth_response', (msg) => {
     const isChromebook = navigator.userAgent.includes('CrOS') || /Chromebook/i.test(navigator.userAgent);
     const screenWidth = window.screen ? Math.round(window.screen.width * (window.devicePixelRatio || 1)) : 1366;
     const screenHeight = window.screen ? Math.round(window.screen.height * (window.devicePixelRatio || 1)) : 768;
+    if (els.resolutionHint) {
+      els.resolutionHint.textContent = `A tela deste aparelho tem ${screenWidth} × ${screenHeight} pixels.`;
+    }
 
     if (isChromebook || screenWidth <= 1500 || screenHeight <= 850) {
       els.resolutionSelect.value = '1366x768';
@@ -293,19 +469,19 @@ signaling.on('auth_response', (msg) => {
   if (els.fpsSelect) {
     els.fpsSelect.value = '60';
   }
+  sincronizarFps();
+  sincronizarPosicao();
 
+  fase = 'setup';
   setStreamingUi(false);
   updatePlacementVisibility();
-  if (els.sessionControls) {
-    els.sessionControls.hidden = false;
-    els.sessionControls.style.display = 'flex';
-  }
   stateMachine.transitionTo(SessionStates.Authorized, 'Session authorized');
 });
 
 function updatePlacementVisibility() {
-  if (els.placementSelect) {
-    els.placementSelect.hidden = els.displaySelect.value !== 'virtual';
+  // A posição só existe para o monitor virtual (estender); duplicar não tem lado.
+  if (els.placementField) {
+    els.placementField.hidden = els.displaySelect.value !== 'virtual';
   }
 }
 
@@ -327,7 +503,7 @@ signaling.on('webrtc_offer', async (msg) => {
         els.mInput.title = `Monitor Virtual Estendido Ativo: Display #${msg.activeDisplayIndex}`;
       }
     } else if (msg.virtualDisplayStatusMessage) {
-      showError(`Info: ${msg.virtualDisplayStatusMessage}`);
+      showError(msg.virtualDisplayStatusMessage);
     }
     const activeTransportPolicy = determineIceTransportPolicy(msg, iceTransportPolicy);
     const answerSdp = await receiver.handleOfferAndCreateAnswer(msg.sdp, iceServers, activeTransportPolicy, isRestart);
@@ -369,12 +545,12 @@ signaling.on('input_mode_changed', (msg) => {
 signaling.on('server_metrics', (msg) => {
   const m = msg.metrics;
   if (!m) return;
-  els.mCapture.textContent = `${m.captureDurationMs?.toFixed(2) ?? '-'} ms (${m.width}×${m.height})`;
-  els.mEncode.textContent = `${m.encodeDurationMs?.toFixed(2) ?? '-'} ms (${m.encodedFps ?? 0} FPS)`;
-  els.mTransport.textContent = `RTT: ${m.rttMs ?? '-'} ms | Jitter: ${m.jitterMs ?? '-'} ms | Loss: ${m.packetsLost ?? 0} | ${m.bitrateKbps ?? 0} kbps`;
-  els.mDecode.textContent = `Média: ${m.avgDecodeTimeMs ?? '-'} ms/quadro (${m.framesDecoded ?? 0} quadros)`;
-  els.mRender.textContent = `${m.renderedFps ?? '-'} FPS (Drops: ${m.framesDropped ?? 0})`;
-  els.mAgent.textContent = `CPU: ${m.agentCpuPercent ?? 0}% | RAM: ${m.agentMemoryMb ?? 0} MB`;
+  els.mCapture.textContent = `${m.captureDurationMs?.toFixed(2) ?? '–'} ms · ${m.width} × ${m.height}`;
+  els.mEncode.textContent = `${m.encodeDurationMs?.toFixed(2) ?? '–'} ms · ${m.encodedFps ?? 0} fps`;
+  els.mTransport.textContent = `RTT ${m.rttMs ?? '–'} ms · jitter ${m.jitterMs ?? '–'} ms · perdas ${m.packetsLost ?? 0} · ${m.bitrateKbps ?? 0} kbps`;
+  els.mDecode.textContent = `${m.avgDecodeTimeMs ?? '–'} ms/quadro · ${m.framesDecoded ?? 0} quadros`;
+  els.mRender.textContent = `${m.renderedFps ?? '–'} fps · ${m.framesDropped ?? 0} descartados`;
+  els.mAgent.textContent = `CPU ${m.agentCpuPercent ?? 0}% · ${m.agentMemoryMb ?? 0} MB`;
 });
 
 signaling.on('session_state', (msg) => {
@@ -384,16 +560,12 @@ signaling.on('session_state', (msg) => {
 });
 
 signaling.on('error', (msg) => {
-  showError(`${msg.errorCode}: ${msg.message}`);
+  showError(msg.message || 'O PC recusou o comando.');
   if (msg.errorCode === 'UNAUTHORIZED') {
     clearPairedToken();
     if (els.pinInput) {
       els.pinInput.value = '';
-      els.pinInput.placeholder = 'PIN (6 dígitos)';
-    }
-    if (els.pairingBar) {
-      els.pairingBar.hidden = false;
-      els.pairingBar.style.display = 'flex';
+      els.pinInput.placeholder = '000000';
     }
     teardownClient(SessionStates.Revoked, msg.message);
   }
@@ -445,14 +617,14 @@ function startMetricsReporting() {
           if (linkStallTicks === 5 && !avisoStallExibido) {
             avisoStallExibido = true;
             mostrarAvisoRtc(
-              'Sem v\u00eddeo \u2014 o link/decoder travou (o host segue transmitindo). Tentando recuperar sozinho\u2026',
+              'O vídeo parou de chegar. O PC continua transmitindo; tentando recuperar…',
               'erro'
             );
           }
 
           if (linkStallTicks === 15) {
             mostrarAvisoRtc(
-              'Congelado por ~15 s \u2014 reiniciando a conex\u00e3o automaticamente\u2026',
+              'Sem imagem há 15 segundos. Reiniciando a conexão…',
               'erro'
             );
             setTimeout(() => location.reload(), 1500);
@@ -490,14 +662,10 @@ function teardownClient(targetState, reason) {
   receiver.close();
   signaling.close();
   sessionToken = null;
-  if (els.sessionControls) {
-    els.sessionControls.hidden = true;
-    els.sessionControls.style.display = 'none';
-  }
-  if (els.pairingBar) {
-    els.pairingBar.hidden = false;
-    els.pairingBar.style.display = 'flex';
-  }
+  fase = 'pairing';
+  ajustesAbertos = false;
+  aplicarLayout();
+  document.body.classList.remove('toolbar-visible');
   stateMachine.transitionTo(targetState, reason);
 }
 
@@ -513,14 +681,15 @@ async function performAuthentication({ pin, pairedToken, rememberDevice }) {
     signaling.send(authPayload);
   } catch {
     stateMachine.transitionTo(SessionStates.Disconnected, 'Failed to open WebSocket');
-    showError('Não foi possível conectar ao Agente Windows.');
+    showError('Não foi possível falar com o PC. Confira se o Second Monitor está aberto no Windows e se os dois aparelhos estão na mesma rede.');
   }
 }
 
 els.connectBtn.addEventListener('click', async () => {
   const pin = els.pinInput.value.trim();
-  if (pin.length !== 6) {
-    showError('Informe o PIN de 6 dígitos exibido no Agente Windows.');
+  if (!/^\d{6}$/.test(pin)) {
+    showError('O PIN tem 6 dígitos. Ele aparece no painel do Second Monitor, no PC.');
+    if (els.pinInput) els.pinInput.focus();
     return;
   }
   const remember = els.rememberCheckbox ? els.rememberCheckbox.checked : false;
@@ -530,12 +699,6 @@ els.connectBtn.addEventListener('click', async () => {
 els.startStreamBtn.addEventListener('click', () => {
   if (!sessionToken) return;
 
-  if (els.sessionControls) {
-    els.sessionControls.classList.remove('show-settings');
-    if (els.settingsToggleBtn) {
-      els.settingsToggleBtn.textContent = '⚙ Ajustar';
-    }
-  }
   setStreamingUi(true);
 
   const payload = buildStartSessionPayload({
@@ -552,13 +715,29 @@ els.startStreamBtn.addEventListener('click', () => {
 
 if (els.settingsToggleBtn) {
   els.settingsToggleBtn.addEventListener('click', () => {
-    if (els.sessionControls) {
-      const isExpanded = els.sessionControls.classList.toggle('show-settings');
-      els.settingsToggleBtn.textContent = isExpanded ? '✕ Fechar Ajustes' : '⚙ Ajustar';
-      if (els.startStreamBtn) {
-        els.startStreamBtn.textContent = isExpanded ? 'Aplicar Mudanças' : 'Iniciar Transmissão';
-      }
-    }
+    ajustesAbertos = !ajustesAbertos;
+    aplicarLayout();
+    if (!ajustesAbertos) mostrarBarra();
+  });
+}
+
+if (els.configCancelBtn) {
+  els.configCancelBtn.addEventListener('click', () => {
+    ajustesAbertos = false;
+    aplicarLayout();
+    mostrarBarra();
+  });
+}
+
+// O Enter no campo do PIN dispara o clique do botão Parear; o envio do
+// formulário em si nunca deve recarregar a página.
+if (els.pairingForm) {
+  els.pairingForm.addEventListener('submit', (ev) => ev.preventDefault());
+}
+if (els.pinInput) {
+  els.pinInput.addEventListener('input', () => {
+    const digitos = els.pinInput.value.replace(/\D/g, '').slice(0, 6);
+    if (digitos !== els.pinInput.value) els.pinInput.value = digitos;
   });
 }
 
@@ -577,9 +756,11 @@ els.endSessionBtn.addEventListener('click', () => {
 });
 
 function toggleFullscreen() {
+  // Tela cheia na página inteira (não só no <video>): a barra de controles
+  // continua acessível pelo topo.
   if (!document.fullscreenElement) {
-    if (els.video.requestFullscreen) {
-      els.video.requestFullscreen().catch(() => {});
+    if (document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen().catch(() => {});
     }
   } else {
     if (document.exitFullscreen) {
@@ -593,16 +774,13 @@ els.fullscreenBtn.addEventListener('click', toggleFullscreen);
 function openShortcutsModal() {
   if (els.shortcutsModal) {
     els.shortcutsModal.hidden = false;
-    els.shortcutsModal.classList.remove('hidden');
-    els.shortcutsModal.style.display = 'flex';
+    if (els.closeShortcutsBtn) els.closeShortcutsBtn.focus();
   }
 }
 
 function closeShortcutsModal() {
   if (els.shortcutsModal) {
     els.shortcutsModal.hidden = true;
-    els.shortcutsModal.classList.add('hidden');
-    els.shortcutsModal.style.display = 'none';
   }
 }
 
@@ -633,7 +811,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'F4') {
     e.preventDefault();
     toggleFullscreen();
-  } else if (e.key === 'Escape' && els.shortcutsModal && (!els.shortcutsModal.hidden || els.shortcutsModal.style.display !== 'none')) {
+  } else if (e.key === 'Escape' && els.shortcutsModal && !els.shortcutsModal.hidden) {
     closeShortcutsModal();
   }
 });
@@ -642,7 +820,12 @@ window.addEventListener('keydown', (e) => {
 const savedToken = loadPairedToken();
 if (savedToken) {
   if (els.pinInput) {
-    els.pinInput.placeholder = 'Reconectando com chave salva...';
+    els.pinInput.placeholder = '······';
   }
   performAuthentication({ pairedToken: savedToken, rememberDevice: true });
+}
+
+aplicarLayout();
+if (!savedToken && els.pinInput) {
+  els.pinInput.focus();
 }
