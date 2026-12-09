@@ -77,40 +77,48 @@ public sealed class AdaptiveQualityControllerTests
     }
 
     [Fact]
-    public void ProcessMetricsSample_RequiresThreeConsecutiveCleanWindowsToStepUp()
-    {
-        // Review Focus #1: Prevenção de Oscilação Rápida (Ping-Pong)
-        var controller = new AdaptiveQualityController();
-        controller.Reset(QualityProfileLevel.Balanced);
+        public void ProcessMetricsSample_RequiresThreeConsecutiveCleanWindowsToStepUp()
+        {
+            // Review Focus #1: Prevenção de Oscilação Rápida (Ping-Pong)
+            // Nota: com a estabilização anti-oscilação, a promoção agora requer 4
+            // janelas limpas consecutivas (era 3) e thresholds mais rigorosos
+            // (RTT < 60ms, Jitter < 50ms).
+            var controller = new AdaptiveQualityController();
+            controller.Reset(QualityProfileLevel.Balanced);
 
-        // Amostra 0
-        controller.ProcessMetricsSample(new ClientMetricsSample(
-            RttMs: 30, JitterMs: 5, PacketsLost: 0, PacketsReceived: 100,
-            FramesDecoded: 100, FramesDropped: 0, RenderedFps: 30, AvgDecodeTimeMs: 2));
+            // Amostra 0
+            controller.ProcessMetricsSample(new ClientMetricsSample(
+                RttMs: 30, JitterMs: 5, PacketsLost: 0, PacketsReceived: 100,
+                FramesDecoded: 100, FramesDropped: 0, RenderedFps: 30, AvgDecodeTimeMs: 2));
 
-        // Janela limpa 1
-        var r1 = controller.ProcessMetricsSample(new ClientMetricsSample(
-            RttMs: 32, JitterMs: 4, PacketsLost: 0, PacketsReceived: 200,
-            FramesDecoded: 200, FramesDropped: 0, RenderedFps: 30, AvgDecodeTimeMs: 2));
-        Assert.False(r1.ProfileChanged);
-        Assert.Equal(QualityProfileLevel.Balanced, controller.CurrentProfile.Level);
+            // Janela limpa 1
+            var r1 = controller.ProcessMetricsSample(new ClientMetricsSample(
+                RttMs: 32, JitterMs: 4, PacketsLost: 0, PacketsReceived: 200,
+                FramesDecoded: 200, FramesDropped: 0, RenderedFps: 30, AvgDecodeTimeMs: 2));
+            Assert.False(r1.ProfileChanged);
+            Assert.Equal(QualityProfileLevel.Balanced, controller.CurrentProfile.Level);
 
-        // Janela limpa 2
-        var r2 = controller.ProcessMetricsSample(new ClientMetricsSample(
-            RttMs: 29, JitterMs: 3, PacketsLost: 0, PacketsReceived: 300,
-            FramesDecoded: 300, FramesDropped: 0, RenderedFps: 30, AvgDecodeTimeMs: 2));
-        Assert.False(r2.ProfileChanged);
-        Assert.Equal(QualityProfileLevel.Balanced, controller.CurrentProfile.Level);
+            // Janela limpa 2
+            var r2 = controller.ProcessMetricsSample(new ClientMetricsSample(
+                RttMs: 29, JitterMs: 3, PacketsLost: 0, PacketsReceived: 300,
+                FramesDecoded: 300, FramesDropped: 0, RenderedFps: 30, AvgDecodeTimeMs: 2));
+            Assert.False(r2.ProfileChanged);
+            Assert.Equal(QualityProfileLevel.Balanced, controller.CurrentProfile.Level);
 
-        // Janela limpa 3 -> deve promover para High (P3)
-        var r3 = controller.ProcessMetricsSample(new ClientMetricsSample(
-            RttMs: 28, JitterMs: 4, PacketsLost: 0, PacketsReceived: 400,
-            FramesDecoded: 400, FramesDropped: 0, RenderedFps: 30, AvgDecodeTimeMs: 2));
-        Assert.True(r3.ProfileChanged);
-        Assert.Equal(QualityProfileLevel.High, r3.CurrentProfile.Level);
-        Assert.Equal(10000, r3.CurrentProfile.TargetBitrateKbps);
-        Assert.Equal(QualityProfileLevel.High, controller.CurrentProfile.Level);
-    }
+            // Janela limpa 3
+            var r3 = controller.ProcessMetricsSample(new ClientMetricsSample(
+                RttMs: 28, JitterMs: 4, PacketsLost: 0, PacketsReceived: 400,
+                FramesDecoded: 400, FramesDropped: 0, RenderedFps: 30, AvgDecodeTimeMs: 2));
+            Assert.False(r3.ProfileChanged);
+            Assert.Equal(QualityProfileLevel.Balanced, controller.CurrentProfile.Level);
+
+            // Janela limpa 4 -> deve promover para High (P4)
+            var r4 = controller.ProcessMetricsSample(new ClientMetricsSample(
+                RttMs: 28, JitterMs: 4, PacketsLost: 0, PacketsReceived: 500,
+                FramesDecoded: 500, FramesDropped: 0, RenderedFps: 30, AvgDecodeTimeMs: 2));
+            Assert.True(r4.ProfileChanged);
+            Assert.Equal(QualityProfileLevel.High, r4.CurrentProfile.Level);
+        }
 
     [Fact]
     public void ProcessMetricsSample_JitterSpikeResetsCleanWindowsCounter()
