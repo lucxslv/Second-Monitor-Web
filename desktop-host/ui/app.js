@@ -10,6 +10,7 @@
   var els = {
     statusDot: document.getElementById("statusDot"),
     statusText: document.getElementById("statusText"),
+    statusDetail: document.getElementById("statusDetail"),
     pinValue: document.getElementById("pinValue"),
     pinHint: document.getElementById("pinHint"),
     copyPinBtn: document.getElementById("copyPinBtn"),
@@ -21,6 +22,7 @@
     turnState: document.getElementById("turnState"),
     tunnelState: document.getElementById("tunnelState"),
     tunnelUrl: document.getElementById("tunnelUrl"),
+    tunnelUrlRow: document.getElementById("tunnelUrlRow"),
     copyTunnelBtn: document.getElementById("copyTunnelBtn"),
     qrBox: document.getElementById("qrBox"),
     qrHint: document.getElementById("qrHint"),
@@ -61,6 +63,7 @@
     aba = name;
     tabButtons.forEach(function (btn) {
       btn.classList.toggle("active", btn.dataset.tab === name);
+      btn.setAttribute("aria-selected", btn.dataset.tab === name ? "true" : "false");
     });
     tabLocal.classList.toggle("hidden", name !== "local");
     tabRemote.classList.toggle("hidden", name !== "remote");
@@ -76,6 +79,18 @@
   var qrInstancia = null;
   var qrTextoAtual = null;
 
+  // Texto de apoio sob o PIN, conforme a aba e a disponibilidade da URL.
+  function qrDica(temUrl) {
+    if (aba === "local") {
+      return temUrl
+        ? "Escaneie com a câmera do Chromebook ou digite um dos endereços abaixo."
+        : "Nenhum endereço de rede local detectado.";
+    }
+    return temUrl
+      ? "Escaneie para abrir a URL pública. Funciona fora da rede local."
+      : "Ative o túnel abaixo para gerar o código de acesso remoto.";
+  }
+
   function renderQr(texto) {
     var box = els.qrBox;
     if (!texto) {
@@ -84,7 +99,7 @@
         qrInstancia = null;
         qrTextoAtual = null;
       }
-      els.qrHint.textContent = "Nenhuma URL disponível ainda";
+      els.qrHint.textContent = qrDica(false);
       return;
     }
     if (typeof QRCode === "undefined") {
@@ -98,15 +113,15 @@
       box.innerHTML = "";
       qrInstancia = new QRCode(box, {
         text: texto,
-        width: 200,
-        height: 200,
+        width: 288, // 2x do tamanho exibido (144px): nítido em telas com escala
+        height: 288,
         correctLevel: QRCode.CorrectLevel.M,
       });
     } else {
       qrInstancia.makeCode(texto);
     }
     qrTextoAtual = texto;
-    els.qrHint.textContent = "Aponte a câmera do Chromebook para conectar";
+    els.qrHint.textContent = qrDica(true);
   }
 
   function renderQrByTab() {
@@ -121,44 +136,74 @@
   // ---------- Renderização de status ----------
   function renderStatus(s) {
     els.statusDot.className = "dot";
+    els.statusDetail.classList.remove("error");
     if (!s.agent_running) {
       els.statusDot.classList.add("err");
-      els.statusText.textContent = s.port_conflict ? "Conflito de porta" : "Parado";
+      if (s.port_conflict) {
+        els.statusText.textContent = "Porta " + s.port + " ocupada";
+        els.statusDetail.textContent = s.port_conflict;
+        els.statusDetail.classList.add("error");
+      } else {
+        els.statusText.textContent = "Servidor parado";
+        els.statusDetail.textContent = "Nenhum dispositivo consegue conectar";
+      }
     } else if (s.session_state === "Connected") {
       els.statusDot.classList.add("warn");
-      els.statusText.textContent = "Conectado (cliente ativo)";
+      els.statusText.textContent = "Dispositivo conectado";
+      els.statusDetail.textContent =
+        "Transmitindo na porta " + s.port +
+        (s.virtual_display_active ? " · tela virtual ativa" : "");
     } else {
       els.statusDot.classList.add("ok");
-      els.statusText.textContent = "Online";
+      els.statusText.textContent = "Pronto para conectar";
+      els.statusDetail.textContent = "Servidor na porta " + s.port + " · aguardando dispositivo";
     }
   }
 
   function renderPin(s) {
     els.pinValue.textContent = s.pin || "——————";
+    els.pinValue.classList.toggle("empty", !s.pin);
+    els.copyPinBtn.disabled = !s.pin;
+    els.pinHint.classList.remove("expired");
     if (s.pin && s.pin_expires_at_utc) {
       var seg = Math.floor((new Date(s.pin_expires_at_utc).getTime() - Date.now()) / 1000);
-      els.pinHint.textContent =
-        seg > 0
-          ? "PIN de uso único — expira em " + Math.ceil(seg / 60) + " min"
-          : "PIN expirado — um novo será gerado";
+      if (seg > 0) {
+        els.pinHint.textContent = "Uso único · expira em " + Math.ceil(seg / 60) + " min";
+      } else {
+        els.pinHint.textContent = "Expirado · um novo será gerado";
+        els.pinHint.classList.add("expired");
+      }
+    } else if (s.pin) {
+      els.pinHint.textContent = "Uso único";
     } else {
-      els.pinHint.textContent = "PIN de uso único gerado pelo servidor";
+      els.pinHint.textContent = s.agent_running ? "Aguardando o servidor" : "Servidor parado";
     }
   }
 
+  var urlsRenderizadas = null;
   function renderLocal(s) {
+    // Só refaz a lista quando os endereços mudam: o polling de 2s não deve
+    // roubar o foco nem piscar o hover dos botões.
+    var chave = s.local_urls.join("|");
+    if (chave === urlsRenderizadas) return;
+    urlsRenderizadas = chave;
+
     var box = els.localUrls;
     box.innerHTML = "";
     if (!s.local_urls.length) {
-      box.innerHTML = '<div class="hint">Nenhum endereço IPv4 local detectado.</div>';
+      var vazio = document.createElement("li");
+      vazio.className = "url-item empty";
+      vazio.textContent = "Nenhum endereço IPv4 local detectado.";
+      box.appendChild(vazio);
       return;
     }
     s.local_urls.forEach(function (url, idx) {
-      var item = document.createElement("div");
+      var item = document.createElement("li");
       item.className = "url-item";
       var link = document.createElement("div");
       link.className = "url";
       link.textContent = url;
+      link.title = url;
       item.appendChild(link);
       if (idx === 0) {
         var tag = document.createElement("span");
@@ -167,43 +212,46 @@
         item.appendChild(tag);
       }
       var btn = document.createElement("button");
-      btn.className = "copy-mini";
+      btn.className = "btn btn-sm";
       btn.type = "button";
-      btn.textContent = "copiar";
+      btn.textContent = "Copiar";
       btn.addEventListener("click", function () {
         invoke("copy_text", { text: url })
           .then(function () { showToast("Link copiado: " + url); })
           .catch(function (e) { showToast("Erro ao copiar: " + e, 4000); });
       });
-      item.appendChild(link);
       item.appendChild(btn);
       box.appendChild(item);
     });
   }
 
+  function mostrarUrlTunel(url) {
+    els.tunnelUrl.textContent = url || "";
+    els.tunnelUrl.title = url || "";
+    els.tunnelUrlRow.classList.toggle("hidden", !url);
+    els.copyTunnelBtn.classList.toggle("hidden", !url);
+  }
+
   function renderTunnel(t) {
     var st = els.tunnelState;
-    st.classList.remove("active", "error");
+    st.classList.remove("ok", "error");
+    st.title = "";
     if (t.active) {
-      st.textContent = "Ativo";
-      st.classList.add("active");
-      els.tunnelUrl.textContent = t.url || "";
-      els.tunnelUrl.classList.remove("hidden");
-      els.copyTunnelBtn.classList.remove("hidden");
+      st.textContent = "Ativo · URL pública disponível";
+      st.classList.add("ok");
+      mostrarUrlTunel(t.url);
     } else if (t.starting) {
       st.textContent = "Conectando ao Cloudflare…";
-      els.tunnelUrl.classList.add("hidden");
-      els.copyTunnelBtn.classList.add("hidden");
+      mostrarUrlTunel(null);
     } else if (erroTunel) {
       // Review Focus 3: erro de conexão claro, com nova tentativa pelo interruptor.
-      st.textContent = "Erro de conexão — tente novamente";
+      st.textContent = "Erro de conexão · tente novamente";
+      st.title = erroTunel;
       st.classList.add("error");
-      els.tunnelUrl.classList.add("hidden");
-      els.copyTunnelBtn.classList.add("hidden");
+      mostrarUrlTunel(null);
     } else {
       st.textContent = "Desativado";
-      els.tunnelUrl.classList.add("hidden");
-      els.copyTunnelBtn.classList.add("hidden");
+      mostrarUrlTunel(null);
     }
     if (!els.tunnelToggle.disabled) {
       els.tunnelToggle.checked = t.active || t.starting;
@@ -211,16 +259,19 @@
   }
 
   function renderTools(s) {
-    var badge = els.driverStatus;
+    var estado = els.driverStatus;
     if (s.driver_installed === true) {
-      badge.textContent = s.driver_name ? "Instalado (" + s.driver_name + ")" : "Instalado";
-      badge.className = "badge ok";
+      estado.textContent = s.driver_name ? "Instalado · " + s.driver_name : "Instalado";
+      estado.className = "row-sub ok";
+      els.installDriverBtn.textContent = "Reinstalar";
     } else if (s.driver_installed === false) {
-      badge.textContent = "Não instalado";
-      badge.className = "badge warn";
+      estado.textContent = "Não instalado · necessário para estender a tela";
+      estado.className = "row-sub warn";
+      els.installDriverBtn.textContent = "Instalar";
     } else {
-      badge.textContent = "—";
-      badge.className = "badge";
+      estado.textContent = s.agent_running ? "Verificando…" : "Estado indisponível com o servidor parado";
+      estado.className = "row-sub";
+      els.installDriverBtn.textContent = "Instalar";
     }
     els.autostartToggle.checked = s.autostart_enabled;
     els.toggleServerBtn.textContent = s.agent_running ? "Parar" : "Iniciar";
@@ -253,6 +304,7 @@
   els.tunnelToggle.addEventListener("change", function () {
     var enable = els.tunnelToggle.checked;
     els.tunnelToggle.disabled = true;
+    els.tunnelState.classList.remove("ok", "error");
     els.tunnelState.textContent = enable ? "Conectando ao Cloudflare…" : "Desativando…";
     invoke("toggle_tunnel", { enable: enable })
       .then(function (t) {
@@ -266,6 +318,7 @@
       })
       .then(function () {
         els.tunnelToggle.disabled = false;
+        refresh(); // reflete o novo estado já, sem esperar o próximo polling
       });
   });
 
@@ -281,9 +334,9 @@
   function atualizarTurnUi(cfg) {
     var ativo = !!(cfg && cfg.cfTurnKeyId);
     els.turnState.textContent = ativo
-      ? "TURN ativo — vídeo atravessa NATs via Cloudflare (grátis até 1.000 GB/mês)"
-      : "TURN desativado — fora de casa conecta, mas a tela fica preta";
-    els.turnState.style.color = ativo ? "#86efac" : "";
+      ? "Configurado · o vídeo passa por redes diferentes"
+      : "Não configurado · fora de casa a tela fica preta";
+    els.turnState.className = "row-sub " + (ativo ? "ok" : "warn");
   }
 
   invoke("get_turn_config")
@@ -306,6 +359,7 @@
       return;
     }
     els.saveTurnBtn.disabled = true;
+    els.turnState.className = "row-sub";
     els.turnState.textContent = "Salvando e reiniciando o agente…";
     invoke("set_turn_config", { keyId: keyId, apiToken: apiToken })
       .then(function (msg) {
@@ -314,7 +368,7 @@
       })
       .catch(function (e) {
         showToast("Falha ao salvar TURN: " + e, 5000);
-        els.turnState.textContent = "TURN desativado";
+        atualizarTurnUi(null);
       })
       .then(function () { els.saveTurnBtn.disabled = false; });
   });
@@ -341,7 +395,7 @@
         showToast(running ? "Servidor reiniciado" : "Servidor parado");
       })
       .catch(function (e) { showToast(String(e), 4000); })
-      .then(function () { els.restartBtn.disabled = false; });
+      .then(function () { els.restartBtn.disabled = false; refresh(); });
   });
 
   els.toggleServerBtn.addEventListener("click", function () {
@@ -352,7 +406,7 @@
         showToast(running ? "Servidor iniciado" : "Servidor parado");
       })
       .catch(function (e) { showToast(String(e), 4500); })
-      .then(function () { els.toggleServerBtn.disabled = false; });
+      .then(function () { els.toggleServerBtn.disabled = false; refresh(); });
   });
 
   // ---------- Painel de logs (polling enquanto aberto) ----------

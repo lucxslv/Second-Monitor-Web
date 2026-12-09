@@ -3,94 +3,166 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Segundo Monitor Virtual — Chromebook Web Client (M1 + M2)</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <meta name="color-scheme" content="dark" />
+  <title>Second Monitor</title>
+  <link rel="stylesheet" href="/styles.css?v=20261209a" />
 </head>
-<body>
-  <header class="topbar">
+<body data-phase="pairing">
+  <!-- Barra superior: fixa antes da transmissão; flutuante e recolhível durante -->
+  <header class="topbar" id="topbar">
     <div class="brand">
-      <strong>Segundo Monitor Virtual</strong>
-      <span id="state-badge" class="badge" data-state="Disconnected">Disconnected</span>
-      <div id="rtc-warning" class="rtc-warning" style="display:none"></div>
+      <span class="wordmark">Second Monitor</span>
+      <span id="state-badge" class="badge" data-state="Disconnected">Desconectado</span>
     </div>
 
-    <div class="pairing-bar">
-      <input id="pin-input" type="text" maxlength="6" pattern="[0-9]{6}" placeholder="PIN (6 dígitos)" autocomplete="off" />
-      <label class="remember-label" title="Salva uma chave segura para reconectar sem digitar o PIN novamente">
-        <input id="remember-device-checkbox" type="checkbox" checked /> Lembrar este Chromebook
-      </label>
-      <button id="connect-btn" type="button">Parear Dispositivo</button>
-      <button id="shortcuts-btn" type="button" class="help-btn" title="Atalhos e Dicas do Chromebook">?</button>
-      <a href="/latency-stamp.html" target="_blank" class="stamp-link">Marcador de Latência</a>
-    </div>
-
-    <div id="session-controls" class="session-controls" hidden style="display: none;">
-      <div id="config-group" class="config-group">
-        <select id="display-select" aria-label="Monitor"></select>
-        <select id="placement-select" aria-label="Posição do Monitor Virtual" hidden>
-          <option value="Right" selected>À Direita (Monitor 2)</option>
-          <option value="Left">À Esquerda (Monitor 2)</option>
-          <option value="Above">Em Cima / Acima (Monitor 2)</option>
-          <option value="Below">Em Baixo / Abaixo (Monitor 2)</option>
-        </select>
-        <select id="resolution-select" aria-label="Resolução">
-          <option value="1366x768" selected>1366 × 768 (Chromebook Padrão - Confortável & Nítido)</option>
-          <option value="1280x720">1280 × 720 (HD - Alta Fluidez & Texto Grande)</option>
-          <option value="1600x900">1600 × 900 (HD+ - Mais Espaço)</option>
-          <option value="1920x1080">1920 × 1080 (FHD - Alta Densidade)</option>
-        </select>
-        <select id="fps-select" aria-label="Taxa de Quadros">
-          <option value="30">30 FPS</option>
-          <option value="60" selected>60 FPS (Máxima Fluidez)</option>
-        </select>
-        <button id="start-stream-btn" type="button" class="primary">Iniciar Transmissão</button>
-      </div>
+    <div id="session-controls" class="session-controls" hidden>
       <div id="active-stream-group" class="active-stream-group">
-        <button id="settings-toggle-btn" type="button" title="Ajustar configurações de exibição">⚙ Ajustar</button>
-        <button id="toggle-input-btn" type="button" data-enabled="true">Controle: Ativo</button>
-        <button id="fullscreen-btn" type="button">Tela Cheia (F4)</button>
-        <button id="end-session-btn" type="button" class="danger">Encerrar Sessão</button>
+        <button id="settings-toggle-btn" type="button" class="tool" aria-expanded="false">Ajustes</button>
+        <button id="toggle-input-btn" type="button" class="tool" data-enabled="true" aria-pressed="true"
+          title="Quando desligado, a tela só mostra o PC: cliques e teclas não são enviados">Controle ligado</button>
+        <button id="metrics-btn" type="button" class="tool" aria-pressed="false">Métricas</button>
+        <button id="fullscreen-btn" type="button" class="tool" title="Tela cheia (F4)">Tela cheia</button>
+        <span class="tool-sep" aria-hidden="true"></span>
+        <button id="end-session-btn" type="button" class="tool tool-danger">Encerrar</button>
       </div>
     </div>
+
+    <nav class="topbar-links">
+      <button id="shortcuts-btn" type="button" class="link">Atalhos</button>
+      <a href="/latency-stamp.html" target="_blank" rel="noopener" class="link stamp-link">Marcador de latência</a>
+    </nav>
   </header>
 
-  <div id="offline-banner" class="offline-banner" hidden style="display: none;">
-    O Agente Windows está indisponível ou suspenso. Tentando reconectar automaticamente...
-  </div>
-
-  <div id="error-banner" class="error-banner" hidden style="display: none;"></div>
-
-  <div id="shortcuts-modal" class="modal-overlay" hidden style="display: none;">
-    <div class="modal-content">
-      <h3>Dicas e Atalhos para Chromebook</h3>
-      <ul>
-        <li><strong>Tela Cheia:</strong> Pressione <kbd>F4</kbd> (ou o botão <em>Tela Cheia</em>) para imersão total como monitor nativo.</li>
-        <li><strong>Captura de Mouse:</strong> Clique sobre o vídeo para travar o cursor dentro do Windows (Pointer Lock).</li>
-        <li><strong>Liberar Mouse:</strong> Pressione <kbd>Esc</kbd> prolongado para soltar o cursor.</li>
-        <li><strong>Área de Transferência:</strong> Utilize <kbd>Ctrl+C</kbd> e <kbd>Ctrl+V</kbd> normalmente dentro do desktop remoto.</li>
-        <li><strong>Fixar Aba:</strong> Clique com o botão direito na aba do navegador e selecione <em>Fixar aba</em> para deixá-la sempre ativa.</li>
-      </ul>
-      <button id="close-shortcuts-btn" type="button" class="primary" style="width: 100%;">Entendi</button>
+  <!-- Avisos: sobrepostos ao palco, sem empurrar o vídeo -->
+  <div class="notices" aria-live="polite">
+    <div id="offline-banner" class="notice notice-warn" hidden>
+      O PC parou de responder. Tentando reconectar…
     </div>
+    <div id="error-banner" class="notice notice-error" hidden></div>
+    <div id="rtc-warning" class="notice rtc-warning" style="display:none"></div>
   </div>
 
   <main class="stage">
-    <video id="remote-video" autoplay playsinline muted tabindex="0" disablepictureinpicture controlslist="nodownload nofullscreen noremoteplayback noplaybackrate"></video>
+    <video id="remote-video" autoplay playsinline muted tabindex="0" disablepictureinpicture
+      controlslist="nodownload nofullscreen noremoteplayback noplaybackrate"></video>
 
-    <aside class="metrics-hud" aria-label="Métricas por Estágio">
-      <h3>Métricas Estagiadas (M1 + M2)</h3>
+    <!-- 1. Pareamento -->
+    <section class="panel pairing-bar" id="pairing-panel" aria-labelledby="pairing-title">
+      <h1 class="panel-title" id="pairing-title">Conectar ao PC</h1>
+      <p class="panel-lead">
+        Digite o PIN que aparece no painel do Second Monitor, no Windows.
+      </p>
+      <form class="pairing-form" id="pairing-form" autocomplete="off">
+        <label class="sr-only" for="pin-input">PIN de pareamento</label>
+        <input id="pin-input" class="pin-input" type="text" inputmode="numeric" maxlength="6"
+          pattern="[0-9]{6}" placeholder="000000" autocomplete="one-time-code" spellcheck="false" />
+        <label class="check" title="Guarda uma chave neste navegador para reconectar sem PIN">
+          <input id="remember-device-checkbox" type="checkbox" checked />
+          <span>Lembrar este Chromebook</span>
+        </label>
+        <button id="connect-btn" type="submit" class="btn btn-primary btn-block">Parear</button>
+      </form>
+    </section>
+
+    <!-- 2. Configuração da tela (antes de transmitir, ou aberta por "Ajustes") -->
+    <section class="panel config-panel" id="config-panel" aria-labelledby="config-title" hidden>
+      <h2 class="panel-title" id="config-title">Como usar esta tela</h2>
+
+      <div id="config-group" class="config-group">
+        <div class="config-col">
+        <div class="field">
+          <label class="field-label" for="display-select">Modo</label>
+          <select id="display-select" class="select"></select>
+        </div>
+
+        <div class="field" id="placement-field">
+          <span class="field-label" id="placement-label">Posição em relação ao PC</span>
+          <div class="arrangement" role="radiogroup" aria-labelledby="placement-label">
+            <button type="button" class="slot slot-above" role="radio" data-placement="Above" aria-label="Acima do PC"></button>
+            <button type="button" class="slot slot-left" role="radio" data-placement="Left" aria-label="À esquerda do PC"></button>
+            <div class="slot-pc" aria-hidden="true">PC</div>
+            <button type="button" class="slot slot-right" role="radio" data-placement="Right" aria-label="À direita do PC"></button>
+            <button type="button" class="slot slot-below" role="radio" data-placement="Below" aria-label="Abaixo do PC"></button>
+          </div>
+          <select id="placement-select" class="sr-only" tabindex="-1" aria-hidden="true">
+            <option value="Right" selected>Direita</option>
+            <option value="Left">Esquerda</option>
+            <option value="Above">Acima</option>
+            <option value="Below">Abaixo</option>
+          </select>
+          <p class="field-hint" id="placement-hint">O mouse passa para esta tela pela borda direita do PC.</p>
+        </div>
+        </div>
+
+        <div class="config-col">
+
+        <div class="field">
+          <label class="field-label" for="resolution-select">Resolução</label>
+          <select id="resolution-select" class="select">
+            <option value="1366x768" selected>1366 × 768 · padrão do Chromebook</option>
+            <option value="1280x720">1280 × 720 · texto maior</option>
+            <option value="1600x900">1600 × 900 · mais espaço</option>
+            <option value="1920x1080">1920 × 1080 · mais nitidez</option>
+          </select>
+          <p class="field-hint" id="resolution-hint"></p>
+        </div>
+
+        <div class="field">
+          <span class="field-label" id="fps-label">Quadros por segundo</span>
+          <div class="segmented" role="radiogroup" aria-labelledby="fps-label">
+            <button type="button" class="seg" role="radio" data-fps="30">30</button>
+            <button type="button" class="seg" role="radio" data-fps="60">60</button>
+          </div>
+          <select id="fps-select" class="sr-only" tabindex="-1" aria-hidden="true">
+            <option value="30">30</option>
+            <option value="60" selected>60</option>
+          </select>
+          <p class="field-hint">60 deixa o mouse mais suave; 30 pesa menos na rede.</p>
+        </div>
+        </div>
+      </div>
+
+      <div class="panel-actions">
+        <button id="config-cancel-btn" type="button" class="btn">Cancelar</button>
+        <button id="start-stream-btn" type="button" class="btn btn-primary">Iniciar transmissão</button>
+      </div>
+    </section>
+
+    <aside class="metrics-hud" id="metrics-hud" aria-label="Métricas da transmissão" hidden>
       <dl>
-        <dt>Captura (Agente):</dt><dd id="m-capture">-</dd>
-        <dt>Codificação (VP8):</dt><dd id="m-encode">-</dd>
-        <dt>Transporte (WebRTC):</dt><dd id="m-transport">-</dd>
-        <dt>Decodificação:</dt><dd id="m-decode">-</dd>
-        <dt>Renderização:</dt><dd id="m-render">-</dd>
-        <dt>Canal de Controle:</dt><dd id="m-input">Ativo</dd>
-        <dt>Recursos Agente:</dt><dd id="m-agent">-</dd>
+        <dt>Captura</dt><dd id="m-capture">–</dd>
+        <dt>Codificação</dt><dd id="m-encode">–</dd>
+        <dt>Rede</dt><dd id="m-transport">–</dd>
+        <dt>Decodificação</dt><dd id="m-decode">–</dd>
+        <dt>Exibição</dt><dd id="m-render">–</dd>
+        <dt>Controle</dt><dd id="m-input">Ativo</dd>
+        <dt>Agente</dt><dd id="m-agent">–</dd>
       </dl>
     </aside>
+
+    <!-- Alça que revela a barra durante a transmissão -->
+    <div class="topbar-handle" id="topbar-handle" aria-hidden="true"></div>
   </main>
 
-  <script type="module" src="/src/app.js?v=20261018c"></script>
+  <div id="shortcuts-modal" class="modal-overlay" hidden>
+    <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
+      <h2 class="panel-title" id="shortcuts-title">Atalhos</h2>
+      <dl class="shortcut-list">
+        <dt><kbd>F4</kbd></dt>
+        <dd>Entra e sai da tela cheia.</dd>
+        <dt>Clique no vídeo</dt>
+        <dd>Prende o cursor no PC. Segure <kbd>Esc</kbd> para soltá-lo.</dd>
+        <dt>Topo da tela</dt>
+        <dd>Com o cursor solto, leve o mouse até o topo para ver a barra de controles.</dd>
+        <dt><kbd>Ctrl</kbd> <kbd>C</kbd> / <kbd>V</kbd></dt>
+        <dd>Copiam e colam dentro do PC, como no teclado dele.</dd>
+        <dt>Fixar aba</dt>
+        <dd>Clique com o botão direito na aba do navegador e escolha “Fixar” para ela não fechar por engano.</dd>
+      </dl>
+      <button id="close-shortcuts-btn" type="button" class="btn btn-block">Fechar</button>
+    </div>
+  </div>
+
+  <script type="module" src="/src/app.js?v=20261209a"></script>
 </body>
 </html>
