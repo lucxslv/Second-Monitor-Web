@@ -71,6 +71,7 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
     // O Chrome repete o PLI a cada ~200 ms enquanto espera; sem limite cada
     // repeticao viraria outro keyframe de 60-90 KB em sequencia.
     private const double MinKeyFrameIntervalMs = 250;
+    private const double PeriodicKeyFrameIntervalMs = 2000;
 
     public event Action<IceCandidateDto>? OnLocalIceCandidate;
     public event Action<string>? OnConnectionStateChanged;
@@ -382,6 +383,7 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         // ja usado por _forceKeyFrameRequested.
         _pendingBitrateKbps = _currentTargetBitrateKbps;
         _bitrateUpdatePending = true;
+        Console.Error.WriteLine($"[session] qualidade alvo: {bitrateKbps} kbps @ {fps} fps (aplicado so o bitrate no encoder)");
         return Task.CompletedTask;
     }
 
@@ -656,8 +658,9 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                     FastBgrToI420(frame.Buffer, i420Buffer, frame.Width, frame.Height, encodeWidth, encodeHeight, frame.Stride);
                 }
 
-                // Streaming estilo DeskRT: SEM rajadas periódicas de Keyframes.
-                // Keyframes só são gerados sob demanda (arranque, resize, perda de pacotes ou stall reportado pelo cliente).
+                // Keyframes: sob demanda (arranque, PLI/FIR do Chrome, stall reportado
+                // pelo cliente) e um periodico de seguranca a cada 2 s, com tamanho
+                // limitado pelo Vp8EncoderTuner para nao virar rajada na rede.
                 //
                 // Bitrate pendente é aplicado AQUI, na thread do encode — única
                 // dona do contexto nativo do libvpx (ver SetTargetQualityAsync).
@@ -665,6 +668,18 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                 {
                     _bitrateUpdatePending = false;
                     _encoderTuner.ApplyBitrate(_videoEncoderEndPoint, _pendingBitrateKbps);
+                }
+
+                // Keyframe periodico de seguranca: decoders do Chromebook perdiam
+                // a sincronia depois de minutos sem keyframe e nao pediam outro
+                // (decoder para, encoder continua). Conta a partir do ULTIMO
+                // keyframe forcado, de qualquer causa: um PLI recente adia este.
+                bool periodicKeyFrame = false;
+                if (!_forceKeyFrameRequested &&
+                    Stopwatch.GetElapsedTime(lastForcedKeyFrameTimestamp).TotalMilliseconds >= PeriodicKeyFrameIntervalMs)
+                {
+                    _forceKeyFrameRequested = true;
+                    periodicKeyFrame = true;
                 }
 
                 // Pedido dentro da janela minima fica pendente (nao e perdido): sai
@@ -682,7 +697,10 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                     try
                     {
                         _videoEncoderEndPoint.ForceKeyFrame();
-                        Console.Error.WriteLine("[session] keyframe forcado (SIPSorcery chain)");
+                        if (!periodicKeyFrame)
+                        {
+                            Console.Error.WriteLine("[session] keyframe forcado (SIPSorcery chain)");
+                        }
                     }
                     catch (Exception ex)
                     {

@@ -111,8 +111,11 @@ public sealed class Vp8EncoderTuner
             return;
         }
 
+        // So o RcTargetBitrate muda em voo: reescrever a config inteira no meio
+        // do stream deixava o libvpx emitindo quadros indecodificaveis.
         cfg.RcTargetBitrate = ClampBitrate(bitrateKbps);
-        _ = vpxmd.vpx_encoder.VpxCodecEncConfigSet(ctx, cfg);
+        var result = vpxmd.vpx_encoder.VpxCodecEncConfigSet(ctx, cfg);
+        Console.Error.WriteLine($"[encoder] bitrate em voo: {cfg.RcTargetBitrate} kbps (rc={result})");
     }
 
     private bool Reinitialize(vpxmd.VpxCodecCtx ctx, int width, int height, int fps, int bitrateKbps)

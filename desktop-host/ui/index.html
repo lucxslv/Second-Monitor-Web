@@ -3,125 +3,148 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
   <title>Second Monitor</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div id="app">
-    <header class="header">
-      <div class="brand">
-        <div class="logo" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2" y="3" width="13" height="12" rx="1.5"></rect>
-            <path d="M5.5 18h6"></path>
-            <rect x="12" y="9" width="10" height="12" rx="1.5"></rect>
-          </svg>
-        </div>
-        <div class="brand-text">
-          <h1>Second Monitor</h1>
-          <span class="subtitle">Host para Windows</span>
-        </div>
+    <!-- Estado do servidor + controles do agente -->
+    <header class="statusbar" id="statusPill">
+      <span class="dot" id="statusDot" aria-hidden="true"></span>
+      <div class="status-text">
+        <div class="status-title" id="statusText">Iniciando&hellip;</div>
+        <div class="status-detail" id="statusDetail">Consultando o servidor</div>
       </div>
-      <div class="status-pill" id="statusPill">
-        <span class="dot" id="statusDot"></span>
-        <span id="statusText">Iniciando&hellip;</span>
+      <div class="status-actions">
+        <button class="btn" id="restartBtn" type="button">Reiniciar</button>
+        <button class="btn" id="toggleServerBtn" type="button">Parar</button>
       </div>
     </header>
 
     <main class="content">
-      <!-- PIN de pareamento -->
-      <section class="card" id="pinCard">
-        <div class="card-title">PIN de pareamento</div>
-        <div class="pin-row">
-          <div class="pin" id="pinValue">&bull;&bull;&bull;&bull;&bull;&bull;</div>
-          <button class="btn primary" id="copyPinBtn" type="button">Copiar</button>
+      <!-- Conexão: QR Code, PIN e endereços -->
+      <section class="section" aria-labelledby="connTitle">
+        <div class="section-head">
+          <h2 class="section-title" id="connTitle">Conectar um dispositivo</h2>
+          <div class="segmented" role="tablist" aria-label="Tipo de conexão">
+            <button class="tab active" id="tabBtnLocal" data-tab="local" type="button" role="tab" aria-selected="true">Rede local</button>
+            <button class="tab" id="tabBtnRemote" data-tab="remote" type="button" role="tab" aria-selected="false">Internet</button>
+          </div>
         </div>
-        <div class="hint" id="pinHint">PIN de uso &uacute;nico &mdash; expira em 5 minutos</div>
+
+        <div class="pairing">
+          <div class="qr-tile">
+            <div id="qrBox" aria-label="QR Code de conex&atilde;o"></div>
+          </div>
+          <div class="pin-block" id="pinCard">
+            <div class="label">PIN de pareamento</div>
+            <div class="pin" id="pinValue">&mdash;&mdash;&mdash;&mdash;&mdash;&mdash;</div>
+            <div class="meta" id="pinHint">Uso &uacute;nico</div>
+            <button class="btn" id="copyPinBtn" type="button">Copiar PIN</button>
+            <p class="meta qr-hint" id="qrHint">Escaneie o c&oacute;digo com a c&acirc;mera do Chromebook.</p>
+          </div>
+        </div>
+
+        <div class="tab-body" id="tabBodyLocal" role="tabpanel">
+          <div class="label">Endere&ccedil;os nesta rede</div>
+          <ul class="url-list" id="localUrls"></ul>
+        </div>
+
+        <div class="tab-body hidden" id="tabBodyRemote" role="tabpanel">
+          <div class="group">
+            <div class="row">
+              <div class="row-text">
+                <div class="row-title">T&uacute;nel Cloudflare</div>
+                <div class="row-sub" id="tunnelState">Desativado</div>
+              </div>
+              <label class="switch" title="Ligar ou desligar o t&uacute;nel">
+                <input type="checkbox" id="tunnelToggle" />
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="row url-row hidden" id="tunnelUrlRow">
+              <div class="url" id="tunnelUrl"></div>
+              <button class="btn btn-sm hidden" id="copyTunnelBtn" type="button">Copiar</button>
+            </div>
+          </div>
+          <p class="meta">
+            Gera uma URL HTTPS p&uacute;blica para usar fora de casa (4G, outra rede),
+            sem abrir portas no roteador.
+          </p>
+
+          <details class="group turn" id="turnDetails">
+            <summary class="row">
+              <div class="row-text">
+                <div class="row-title">Relay de v&iacute;deo (TURN)</div>
+                <div class="row-sub" id="turnState">Desativado</div>
+              </div>
+              <svg class="chevron" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </summary>
+            <div class="turn-body">
+              <p class="meta" id="turnWhy">
+                O t&uacute;nel transporta o pareamento, mas o v&iacute;deo vai direto entre os
+                aparelhos. Em redes diferentes ele s&oacute; passa por um relay TURN; sem ele a
+                conex&atilde;o abre com a tela preta. O Cloudflare oferece 1.000&nbsp;GB/m&ecirc;s
+                sem custo.
+              </p>
+              <label class="field">
+                <span class="field-label">Key ID</span>
+                <input type="text" class="input" id="cfTurnKeyId" autocomplete="off" spellcheck="false" />
+              </label>
+              <label class="field">
+                <span class="field-label">API token</span>
+                <input type="password" class="input" id="cfTurnApiToken" autocomplete="off" spellcheck="false" />
+              </label>
+              <div class="turn-actions">
+                <p class="meta">
+                  dash.cloudflare.com &rsaquo; Realtime &rsaquo; TURN &rsaquo; Create key
+                </p>
+                <button class="btn btn-primary" id="saveTurnBtn" type="button">Salvar</button>
+              </div>
+            </div>
+          </details>
+        </div>
       </section>
 
-      <!-- Conex&atilde;o -->
-      <section class="card">
-        <div class="tabs" role="tablist">
-          <button class="tab active" id="tabBtnLocal" data-tab="local" type="button" role="tab">Wi-Fi local</button>
-          <button class="tab" id="tabBtnRemote" data-tab="remote" type="button" role="tab">Remoto</button>
-        </div>
-
-        <div class="tab-body" id="tabBodyLocal">
-          <div class="hint">Abra no navegador do Chromebook / tablet:</div>
-          <div class="url-list" id="localUrls"></div>
-        </div>
-
-        <div class="tab-body hidden" id="tabBodyRemote">
-          <div class="switch-row">
-            <span>Acesso fora de casa (t&uacute;nel seguro)</span>
-            <label class="switch">
-              <input type="checkbox" id="tunnelToggle" />
+      <!-- Sistema -->
+      <section class="section" aria-labelledby="sysTitle">
+        <h2 class="section-title" id="sysTitle">Sistema</h2>
+        <div class="group">
+          <div class="row">
+            <div class="row-text">
+              <div class="row-title">Tela virtual (Parsec VDD)</div>
+              <div class="row-sub" id="driverStatus">&mdash;</div>
+            </div>
+            <button class="btn btn-sm" id="installDriverBtn" type="button">Instalar</button>
+          </div>
+          <div class="row">
+            <div class="row-text">
+              <div class="row-title">Iniciar com o Windows</div>
+              <div class="row-sub">Sobe o servidor ao entrar no Windows</div>
+            </div>
+            <label class="switch" title="Iniciar com o Windows">
+              <input type="checkbox" id="autostartToggle" />
               <span class="slider"></span>
             </label>
           </div>
-          <div class="tunnel-state" id="tunnelState">Desativado</div>
-          <div class="url mono hidden" id="tunnelUrl"></div>
-          <button class="btn ghost hidden" id="copyTunnelBtn" type="button">Copiar link</button>
-          <div class="hint">URL p&uacute;blica HTTPS &mdash; funciona em 4G/5G e redes externas, sem abrir portas.</div>
-
-          <div class="turn-divider"></div>
-          <div class="switch-row">
-            <span><strong>V&iacute;deo pela internet (TURN)</strong></span>
-          </div>
-          <div class="hint" id="turnWhy">
-            O t&uacute;nel leva o pareamento e o PIN, mas o v&iacute;deo &eacute; P2P &mdash; fora de casa ele s&oacute;
-            atravessa com um relay TURN. Sem isso, conecta mas a tela fica preta.
-            Gr&aacute;tis at&eacute; 1.000&nbsp;GB/m&ecirc;s no Cloudflare.
-          </div>
-          <input type="text" class="turn-input" id="cfTurnKeyId" placeholder="Cloudflare TURN Key ID" autocomplete="off" spellcheck="false" />
-          <input type="password" class="turn-input" id="cfTurnApiToken" placeholder="Cloudflare API Token" autocomplete="off" spellcheck="false" />
-          <button class="btn" id="saveTurnBtn" type="button">Salvar TURN</button>
-          <div class="hint" id="turnState">TURN desativado</div>
-          <div class="hint">
-            Como obter: dash.cloudflare.com &rarr; Realtime &rarr; TURN &rarr; Create&nbsp;key
-            (conta gratuita) &mdash; copie o Key&nbsp;ID e o API&nbsp;token.
-          </div>
-        </div>
-
-        <div class="qr-wrap">
-          <div id="qrBox" aria-label="QR Code de conex&atilde;o"></div>
-          <div class="hint" id="qrHint">Aponte a c&acirc;mera do Chromebook para conectar</div>
-        </div>
-      </section>
-
-      <!-- Ferramentas -->
-      <section class="card">
-        <div class="card-title">Ferramentas</div>
-        <div class="tool-row">
-          <span>Driver de tela virtual (Parsec VDD)</span>
-          <span class="badge" id="driverStatus">&mdash;</span>
-        </div>
-        <button class="btn" id="installDriverBtn" type="button">Instalar driver de tela virtual</button>
-        <div class="tool-row">
-          <span>Iniciar com o Windows</span>
-          <label class="switch">
-            <input type="checkbox" id="autostartToggle" />
-            <span class="slider"></span>
-          </label>
-        </div>
-        <div class="actions">
-          <button class="btn" id="restartBtn" type="button">Reiniciar servidor</button>
-          <button class="btn danger" id="toggleServerBtn" type="button">Parar</button>
         </div>
       </section>
     </main>
 
     <footer class="footer">
-      <button class="link" id="logsBtn" type="button">Ver logs do agente</button>
+      <button class="link" id="logsBtn" type="button">Logs do agente</button>
       <span class="version" id="versionLabel">v1.0.0</span>
     </footer>
 
-    <div class="toast hidden" id="toast" role="status"></div>
+    <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
-    <div class="logs hidden" id="logsPanel">
+    <div class="logs hidden" id="logsPanel" role="dialog" aria-label="Logs do agente">
       <div class="logs-head">
-        <span>Logs do agente</span>
-        <button class="icon-btn" id="closeLogsBtn" type="button">&times;</button>
+        <span class="logs-title">Logs do agente</span>
+        <button class="btn btn-sm" id="closeLogsBtn" type="button">Fechar</button>
       </div>
       <pre id="logsContent"></pre>
     </div>

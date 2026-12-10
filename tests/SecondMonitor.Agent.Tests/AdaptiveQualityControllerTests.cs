@@ -77,9 +77,12 @@ public sealed class AdaptiveQualityControllerTests
     }
 
     [Fact]
-    public void ProcessMetricsSample_RequiresThreeConsecutiveCleanWindowsToStepUp()
+    public void ProcessMetricsSample_RequiresFourConsecutiveCleanWindowsToStepUp()
     {
         // Review Focus #1: Prevenção de Oscilação Rápida (Ping-Pong)
+        // Nota: com a estabilização anti-oscilação, a promoção agora requer 4
+        // janelas limpas consecutivas (era 3) e thresholds mais rigorosos
+        // (RTT < 60ms, Jitter < 50ms).
         var controller = new AdaptiveQualityController();
         controller.Reset(QualityProfileLevel.Balanced);
 
@@ -102,14 +105,19 @@ public sealed class AdaptiveQualityControllerTests
         Assert.False(r2.ProfileChanged);
         Assert.Equal(QualityProfileLevel.Balanced, controller.CurrentProfile.Level);
 
-        // Janela limpa 3 -> deve promover para High (P3)
+        // Janela limpa 3
         var r3 = controller.ProcessMetricsSample(new ClientMetricsSample(
             RttMs: 28, JitterMs: 4, PacketsLost: 0, PacketsReceived: 400,
             FramesDecoded: 400, FramesDropped: 0, RenderedFps: 30, AvgDecodeTimeMs: 2));
-        Assert.True(r3.ProfileChanged);
-        Assert.Equal(QualityProfileLevel.High, r3.CurrentProfile.Level);
-        Assert.Equal(10000, r3.CurrentProfile.TargetBitrateKbps);
-        Assert.Equal(QualityProfileLevel.High, controller.CurrentProfile.Level);
+        Assert.False(r3.ProfileChanged);
+        Assert.Equal(QualityProfileLevel.Balanced, controller.CurrentProfile.Level);
+
+        // Janela limpa 4 -> deve promover para High (P4)
+        var r4 = controller.ProcessMetricsSample(new ClientMetricsSample(
+            RttMs: 28, JitterMs: 4, PacketsLost: 0, PacketsReceived: 500,
+            FramesDecoded: 500, FramesDropped: 0, RenderedFps: 30, AvgDecodeTimeMs: 2));
+        Assert.True(r4.ProfileChanged);
+        Assert.Equal(QualityProfileLevel.High, r4.CurrentProfile.Level);
     }
 
     [Fact]
@@ -221,6 +229,62 @@ public sealed class AdaptiveQualityControllerTests
         Assert.Equal(0, secondsAtUltraInLastMinute);
         Assert.True(controller.CurrentProfile.Level >= QualityProfileLevel.Balanced,
             $"nao deveria despencar alem de 1-2 degraus: {controller.CurrentProfile.Level}");
+    }
+
+    [Fact]
+    public void ALossBurstSpanningTwoWindows_DropsOnlyOneLevel()
+    {
+        var controller = new AdaptiveQualityController();
+        controller.Reset(QualityProfileLevel.Ultra);
+        var feed = new SampleFeed();
+        controller.ProcessMetricsSample(feed.Next());
+
+        Assert.True(controller.ProcessMetricsSample(feed.Next(newlyLost: 150)).ProfileChanged);
+        Assert.False(controller.ProcessMetricsSample(feed.Next(newlyLost: 120)).ProfileChanged);
+        Assert.Equal(QualityProfileLevel.High, controller.CurrentProfile.Level);
+
+        // Perda que continua depois da janela de espera e outro problema: desce de novo.
+        for (int i = 2; i < AdaptiveQualityController.WindowsBetweenStepDowns; i++)
+        {
+            controller.ProcessMetricsSample(feed.Next());
+        }
+        Assert.True(controller.ProcessMetricsSample(feed.Next(newlyLost: 150)).ProfileChanged);
+        Assert.Equal(QualityProfileLevel.Balanced, controller.CurrentProfile.Level);
+    }
+
+    [Fact]
+    public void ALevelThatLosesPacketsRightAfterAPromotion_IsDroppedImmediately()
+    {
+        var controller = new AdaptiveQualityController();
+        controller.Reset(QualityProfileLevel.Balanced);
+        var feed = new SampleFeed();
+        controller.ProcessMetricsSample(feed.Next());
+        for (int i = 0; i < AdaptiveQualityController.CleanWindowsToStepUp; i++)
+        {
+            controller.ProcessMetricsSample(feed.Next());
+        }
+        Assert.Equal(QualityProfileLevel.High, controller.CurrentProfile.Level);
+
+        Assert.True(controller.ProcessMetricsSample(feed.Next(newlyLost: 150)).ProfileChanged);
+        Assert.Equal(QualityProfileLevel.Balanced, controller.CurrentProfile.Level);
+    }
+
+    [Fact]
+    public void ConsecutivePromotions_AreSpacedByTheMinimumInterval()
+    {
+        var controller = new AdaptiveQualityController();
+        controller.Reset(QualityProfileLevel.Low);
+        var feed = new SampleFeed();
+        controller.ProcessMetricsSample(feed.Next());
+
+        var changesAt = new List<int>();
+        for (int window = 1; window <= 40; window++)
+        {
+            if (controller.ProcessMetricsSample(feed.Next()).ProfileChanged) changesAt.Add(window);
+        }
+
+        Assert.Equal(new[] { 4, 14, 24 }, changesAt);
+        Assert.Equal(QualityProfileLevel.Ultra, controller.CurrentProfile.Level);
     }
 
     [Fact]
