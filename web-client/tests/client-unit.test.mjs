@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ClientStateMachine, SessionStates } from '../src/state-machine.js';
 import { PendingIceQueue } from '../src/ice-queue.js';
-import { parseWebRtcStatsReport } from '../src/metrics-collector.js';
+import { classifyStreamHealth, parseWebRtcStatsReport } from '../src/metrics-collector.js';
 import { computeNormalizedVideoCoordinates } from '../src/input-coordinates.js';
 import { RemoteInputController } from '../src/input-controller.js';
 import { normalizeIceCandidate, applyZeroPlayoutDelay } from '../src/webrtc-receiver.js';
@@ -485,3 +485,176 @@ test('RemoteInputController touch gestures: tap produces clean click, drag relea
 
 
 
+
+test('classifyStreamHealth flags a stuck decoder even when Chrome omits framesPerSecond', () => {
+  // Chrome drops framesPerSecond from inbound-rtp when nothing decoded in the
+  // last second; the stats parser then reports renderedFps = null.
+  const stats = [{ type: 'inbound-rtp', kind: 'video', packetsReceived: 3000, framesDecoded: 599, bytesReceived: 9e6 }];
+  const prev = { timestampMs: 1000, bytesReceived: 8e6, packetsReceived: 2900, framesDecoded: 599, totalDecodeTime: 1 };
+  const { payload, nextSample } = parseWebRtcStatsReport(stats, prev, 2000);
+
+  assert.equal(payload.renderedFps, null);
+  assert.equal(nextSample.packetsReceived, 3000);
+  assert.deepEqual(classifyStreamHealth(payload, prev), { packetsAreMoving: true, decoderStuck: true });
+});
+
+test('classifyStreamHealth detects a dead link once packetsReceived is carried between samples', () => {
+  const prev = { packetsReceived: 2900, framesDecoded: 599 };
+  assert.deepEqual(
+    classifyStreamHealth({ packetsReceived: 2900, framesDecoded: 599 }, prev),
+    { packetsAreMoving: false, decoderStuck: true }
+  );
+  assert.deepEqual(
+    classifyStreamHealth({ packetsReceived: 2960, framesDecoded: 659 }, prev),
+    { packetsAreMoving: true, decoderStuck: false }
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Toque e teclado: harness com video de 1000x1000 (coordenada normalizada = px/1000)
+function createTouchHarness() {
+  const sent = [];
+  const controller = new RemoteInputController({
+    getSessionToken: () => 'token-test',
+    isSessionConnected: () => true,
+    signaling: { send: (msg) => sent.push(msg) }
+  });
+  const listeners = {};
+  const video = {
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 1000 }),
+    videoWidth: 1000,
+    videoHeight: 1000,
+    addEventListener: (event, handler) => { listeners[event] = handler; },
+    focus: () => {}
+  };
+  const win = { addEventListener: (event, handler) => { listeners['win_' + event] = handler; } };
+  const doc = { addEventListener: (event, handler) => { listeners['doc_' + event] = handler; } };
+  controller.attachToDom(video, win, doc);
+  const touch = (type, pointerId, clientX, clientY) =>
+    listeners[type]({ preventDefault: () => {}, pointerId, pointerType: 'touch', clientX, clientY, target: video });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  return { sent, listeners, video, touch, sleep, controller };
+}
+
+test('touch drag presses the button where the finger landed, not where the slop ended', () => {
+  const { sent, touch } = createTouchHarness();
+  touch('pointerdown', 1, 200, 200);
+  touch('pointermove', 1, 260, 230);
+  touch('pointerup', 1, 260, 230);
+
+  const down = sent.find((m) => m.action === 'mouse_down');
+  assert.equal(down.button, 'left');
+  assert.equal(down.normX, 0.2);
+  assert.equal(down.normY, 0.2);
+  const moveAfterDown = sent.slice(sent.indexOf(down)).find((m) => m.action === 'mouse_move');
+  assert.equal(moveAfterDown.normX, 0.26);
+  const up = sent.find((m) => m.action === 'mouse_up');
+  assert.equal(up.normX, 0.26);
+});
+
+test('a second tap close to the first reuses its exact position so Windows sees a double click', async () => {
+  const { sent, touch, sleep } = createTouchHarness();
+  touch('pointerdown', 1, 500, 500);
+  touch('pointerup', 1, 501, 502);
+  await sleep(40);
+  touch('pointerdown', 2, 511, 507);
+  touch('pointerup', 2, 512, 508);
+  await sleep(40);
+
+  const downs = sent.filter((m) => m.action === 'mouse_down');
+  assert.equal(downs.length, 2);
+  assert.deepEqual([downs[1].normX, downs[1].normY], [downs[0].normX, downs[0].normY]);
+  assert.deepEqual([downs[0].normX, downs[0].normY], [0.5, 0.5]);
+});
+
+test('a tap sends exactly one mouse_up even though the release bubbles to the window', async () => {
+  const { sent, touch, listeners, video, sleep } = createTouchHarness();
+  touch('pointerdown', 1, 400, 400);
+  touch('pointerup', 1, 400, 400);
+  listeners.win_pointerup({ pointerId: 1, target: video });
+  listeners.win_touchend({ target: video });
+  await sleep(50);
+  assert.equal(sent.filter((m) => m.action === 'mouse_up').length, 1);
+});
+
+test('held keys keep repeating because Windows never auto-repeats injected keys', () => {
+  const { sent, listeners } = createTouchHarness();
+  const key = (repeat) => listeners.win_keydown({ code: 'Backspace', repeat, preventDefault: () => {}, target: {} });
+  key(false);
+  key(true);
+  key(true);
+  assert.equal(sent.filter((m) => m.action === 'key_down' && m.code === 'Backspace').length, 3);
+});
+
+test('pinch zooms with Ctrl+wheel anchored at the pinch center and always releases Ctrl', () => {
+  const { sent, touch } = createTouchHarness();
+  touch('pointerdown', 1, 400, 500);
+  touch('pointerdown', 2, 600, 500);
+  touch('pointermove', 1, 340, 500); // dedos se afastam: 200 -> 260 px, centro parado
+  touch('pointermove', 2, 680, 500);
+  touch('pointerup', 2, 680, 500);
+  touch('pointerup', 1, 340, 500);
+
+  const ctrlDown = sent.findIndex((m) => m.action === 'key_down' && m.code === 'ControlLeft');
+  const ctrlUp = sent.findIndex((m) => m.action === 'key_up' && m.code === 'ControlLeft');
+  assert.ok(ctrlDown >= 0 && ctrlUp > ctrlDown, 'Ctrl pressionado e solto');
+  const anchor = sent[ctrlDown - 1];
+  assert.equal(anchor.action, 'mouse_move');
+  assert.equal(anchor.normX, 0.5);
+  const zoom = sent.slice(ctrlDown, ctrlUp).filter((m) => m.action === 'mouse_wheel');
+  assert.ok(zoom.length > 0 && zoom.every((m) => m.deltaY > 0), 'afastar os dedos = zoom in');
+  assert.equal(sent.filter((m) => m.action === 'mouse_down').length, 0);
+});
+
+test('the finger left on screen after a two-finger scroll never turns into a drag', async () => {
+  const { sent, touch, sleep } = createTouchHarness();
+  touch('pointerdown', 1, 300, 300);
+  touch('pointerdown', 2, 360, 300);
+  touch('pointermove', 1, 300, 360);
+  touch('pointerup', 2, 360, 300);
+  await sleep(20);
+  touch('pointermove', 1, 300, 500);
+  await sleep(20);
+  touch('pointermove', 1, 300, 600);
+  touch('pointerup', 1, 300, 600);
+
+  assert.ok(sent.some((m) => m.action === 'mouse_wheel'));
+  assert.equal(sent.filter((m) => m.action === 'mouse_down' || m.action === 'mouse_up').length, 0);
+});
+
+test('a fast two-finger swipe keeps scrolling by inertia after the fingers lift, and a new touch stops it', async () => {
+  const { sent, touch, sleep } = createTouchHarness();
+  touch('pointerdown', 1, 300, 600);
+  touch('pointerdown', 2, 360, 600);
+  for (let i = 1; i <= 4; i++) {
+    await sleep(17);
+    touch('pointermove', 1, 300, 600 - i * 30);
+    touch('pointermove', 2, 360, 600 - i * 30);
+  }
+  touch('pointerup', 1, 300, 480);
+  touch('pointerup', 2, 360, 480);
+  const wheelsAtLift = sent.filter((m) => m.action === 'mouse_wheel').length;
+
+  await sleep(120);
+  const wheelsAfter = sent.filter((m) => m.action === 'mouse_wheel');
+  assert.ok(wheelsAfter.length > wheelsAtLift + 2, 'rolagem continua sozinha');
+  assert.ok(wheelsAfter.slice(wheelsAtLift).every((m) => m.deltaY < 0), 'mesma direcao do gesto');
+
+  touch('pointerdown', 3, 100, 100);
+  const stoppedAt = sent.filter((m) => m.action === 'mouse_wheel').length;
+  await sleep(80);
+  assert.equal(sent.filter((m) => m.action === 'mouse_wheel').length, stoppedAt);
+});
+
+test('mouse moves inside the pacing window are not lost: the last position is sent at the end of it', async () => {
+  const { sent, listeners, video, sleep } = createTouchHarness();
+  const move = (x) => listeners.pointermove({ preventDefault: () => {}, pointerId: 9, pointerType: 'mouse', clientX: x, clientY: 100, target: video });
+  move(100);
+  move(110);
+  move(120);
+  assert.equal(sent.filter((m) => m.action === 'mouse_move').length, 1);
+  await sleep(30);
+  const moves = sent.filter((m) => m.action === 'mouse_move');
+  assert.equal(moves.length, 2);
+  assert.equal(moves[1].normX, 0.12);
+});

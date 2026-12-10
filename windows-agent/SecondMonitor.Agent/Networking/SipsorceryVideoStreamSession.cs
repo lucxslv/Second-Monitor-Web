@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -63,6 +65,12 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
     private volatile bool _bitrateUpdatePending;
     private volatile int _pendingBitrateKbps;
     private EncodedSampleDelegate? _encodedSampleHandler;
+    private RtpIceChannel? _rtpChannel;
+    private readonly Vp8EncoderTuner _encoderTuner = new();
+
+    // O Chrome repete o PLI a cada ~200 ms enquanto espera; sem limite cada
+    // repeticao viraria outro keyframe de 60-90 KB em sequencia.
+    private const double MinKeyFrameIntervalMs = 250;
 
     public event Action<IceCandidateDto>? OnLocalIceCandidate;
     public event Action<string>? OnConnectionStateChanged;
@@ -111,12 +119,18 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         _currentTargetFps = Math.Clamp(fps, 10, 60);
         int baseBitrate = (width >= 1920) ? 9000 : (width >= 1600 ? 7500 : 6000);
         _currentTargetBitrateKbps = fps >= 60 ? (int)(baseBitrate * 1.25) : baseBitrate;
-        UpdateEncoderBitrate(_currentTargetBitrateKbps);
 
         var videoTrack = new MediaStreamTrack(
             _videoEncoderEndPoint.GetVideoSourceFormats(),
             MediaStreamStatusEnum.SendOnly);
         _peerConnection.addTrack(videoTrack);
+
+        // Sem isto os PLIs do Chrome nunca chegam ao encoder (ver HandleRawTransportPacket).
+        _rtpChannel = _peerConnection.GetRtpChannel();
+        if (_rtpChannel is not null)
+        {
+            _rtpChannel.OnRTPDataReceived += HandleRawTransportPacket;
+        }
 
         _controlDataChannel = await _peerConnection.createDataChannel(
             "control",
@@ -169,27 +183,96 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
             OnConnectionStateChanged?.Invoke(normalized);
         };
 
-        _peerConnection.OnReceiveReport += (ep, mediaType, compoundPacket) =>
-        {
-            if (mediaType == SDPMediaTypesEnum.video && compoundPacket?.Feedback != null)
-            {
-                var fbType = compoundPacket.Feedback.Header.PayloadFeedbackMessageType;
-                if (fbType == PSFBFeedbackTypesEnum.PLI || fbType == PSFBFeedbackTypesEnum.FIR)
-                {
-                    RequestKeyFrame();
-                }
-            }
-        };
-
         await _captureSource.StartAsync(displayIndex, width, height, ct).ConfigureAwait(false);
 
         var offer = _peerConnection.createOffer(null);
         await _peerConnection.setLocalDescription(offer).ConfigureAwait(false);
 
         _captureLoopCts = new CancellationTokenSource();
-        _captureLoopTask = Task.Run(() => RunCaptureAndEncodeLoopAsync(width, height, fps, _captureLoopCts.Token), CancellationToken.None);
+        // Thread dedicada: com Task.Run o loop saltava para threads comuns do pool
+        // no primeiro Task.Delay (ainda antes da conexao) e a prioridade elevada
+        // ficava numa thread que nem rodava mais o encode.
+        var loopCt = _captureLoopCts.Token;
+        _captureLoopTask = Task.Factory.StartNew(
+            () => RunCaptureAndEncodeLoop(width, height, fps, loopCt),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
 
         return offer.sdp;
+    }
+
+    /// <summary>
+    /// Pedidos de keyframe (PLI/FIR) do navegador, lidos direto do pacote RTCP.
+    ///
+    /// Causa raiz da tela congelada "para sempre": o caminho antigo
+    /// (RTCPeerConnection.OnReceiveReport) NUNCA entregava um PLI, por dois
+    /// defeitos do SIPSorcery 8.0.23 que se somam:
+    ///  1. Nosso video e sendonly, entao o Chrome manda os RTCP com SSRC 1, que
+    ///     nao pertence a nenhum track; o RTPSession casa o pacote composto so pelo
+    ///     SSRC do RR e, sem casamento, descarta tudo em silencio.
+    ///  2. Mesmo casando, RTCPCompoundPacket guarda UM unico campo Feedback; o
+    ///     Chrome poe o REMB (PSFB/AFB) depois do PLI no mesmo pacote e o REMB
+    ///     sobrescreve o PLI.
+    /// Resultado: qualquer quadro perdido/descartado deixava o decoder do Chrome
+    /// pedindo keyframe ~5x/s (pliCount subindo) sem o agente jamais saber —
+    /// pacotes chegando, zero perda, nada decodificado (metricas de producao).
+    ///
+    /// Este handler fica inscrito no MESMO evento do canal que o RTCPeerConnection
+    /// usa, depois dele; o SIPSorcery descriptografa o SRTCP no proprio buffer
+    /// (validado: RR + REMB legiveis aqui), entao basta percorrer os subpacotes.
+    /// Se um dia o buffer chegar cifrado, o primeiro subpacote (RR, cabecalho em
+    /// claro pela RFC 3711) ainda passa e o resto simplesmente nao casa — o
+    /// detector de decoder travado do cliente continua como rede de seguranca.
+    /// </summary>
+    private void HandleRawTransportPacket(int localPort, IPEndPoint remoteEndPoint, byte[] buffer)
+    {
+        if (buffer is not null && ContainsKeyFrameRequest(buffer))
+        {
+            RequestKeyFrame();
+        }
+    }
+
+    /// <summary>
+    /// True se o pacote RTCP (composto) contem PLI (PSFB FMT 1) ou FIR (PSFB FMT 4).
+    /// Para no primeiro cabecalho invalido — o trailer SRTCP (indice + tag de
+    /// autenticacao) que segue o ultimo subpacote nao e confundido com RTCP.
+    /// </summary>
+    public static bool ContainsKeyFrameRequest(ReadOnlySpan<byte> packet)
+    {
+        const byte PayloadSpecificFeedback = 206;
+        const int FmtPli = 1;
+        const int FmtFir = 4;
+
+        int offset = 0;
+        while (offset + 4 <= packet.Length)
+        {
+            byte first = packet[offset];
+            byte packetType = packet[offset + 1];
+
+            // Versao 2 e PT na faixa RTCP (RFC 5761 §4); RTP, STUN e DTLS que
+            // dividem o socket (BUNDLE + rtcp-mux) param aqui no primeiro byte.
+            if ((first >> 6) != 2 || packetType < 192 || packetType > 223)
+            {
+                break;
+            }
+
+            int length = (BinaryPrimitives.ReadUInt16BigEndian(packet.Slice(offset + 2, 2)) + 1) * 4;
+            if (offset + length > packet.Length)
+            {
+                break;
+            }
+
+            int fmt = first & 0x1F;
+            if (packetType == PayloadSpecificFeedback && (fmt == FmtPli || fmt == FmtFir))
+            {
+                return true;
+            }
+
+            offset += length;
+        }
+
+        return false;
     }
 
     public async Task<string> CreateIceRestartOfferAsync(bool forceRelay, CancellationToken ct)
@@ -300,88 +383,6 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         _pendingBitrateKbps = _currentTargetBitrateKbps;
         _bitrateUpdatePending = true;
         return Task.CompletedTask;
-    }
-
-    internal static class NativeVpx
-    {
-        [DllImport("vpxmd.dll", EntryPoint = "vpx_codec_control_", CallingConvention = CallingConvention.Cdecl)]
-        public static extern int vpx_codec_control_int(IntPtr ctx, int ctrl_id, int val);
-
-        [DllImport("vpxmd.dll", EntryPoint = "vpx_codec_control_", CallingConvention = CallingConvention.Cdecl)]
-        public static extern int vpx_codec_control_uint(IntPtr ctx, int ctrl_id, uint val);
-    }
-
-    private void UpdateEncoderBitrate(int bitrateKbps)
-    {
-        if (_videoEncoderEndPoint is null) return;
-        try
-        {
-            if (GetVpxEncodeContext() is { } ctx)
-            {
-                uint kbps = (uint)Math.Clamp(bitrateKbps > 0 ? bitrateKbps : 14000, 4000, 30000);
-                var cfg = ctx.config.Enc;
-                cfg.RcTargetBitrate = kbps;
-                cfg.GThreads = (uint)Math.Clamp(Environment.ProcessorCount, 2, 8);
-                cfg.RcMinQuantizer = 2;
-                cfg.RcMaxQuantizer = 24; // Hard clamp against macroblocking (sharp text and clean graphics)
-                cfg.RcDropframeThresh = 0; // Prevent encoder from dropping frames
-                cfg.RcEndUsage = vpxmd.VpxRcMode.VPX_CBR; // Constant Bitrate: stable transmission and low latency
-                cfg.KfMode = vpxmd.VpxKfMode.VPX_KF_DISABLED; // Disable automatic keyframes; only send keyframes on explicit request
-                cfg.RcBufInitialSz = 300;
-                cfg.RcBufOptimalSz = 400;
-                cfg.RcBufSz = 600;
-                cfg.RcUndershootPct = 95;
-                cfg.RcOvershootPct = 105;
-                _ = vpxmd.vpx_encoder.VpxCodecEncConfigSet(ctx, cfg);
-
-                // Otimizações cruciais de tempo real para VP8 atingir 60 FPS com < 1ms por quadro:
-                // 1. CPUUSED = -8 ativa instruções SIMD SSE2/AVX2 e poda busca de subpixel
-                _ = NativeVpx.vpx_codec_control_int(ctx.__Instance, (int)vpxmd.Vp8eEncControlId.VP8E_SET_CPUUSED, -8);
-                // 2. STATIC_THRESHOLD = 100 pula macroblocos estáticos sem alteração de tela
-                _ = NativeVpx.vpx_codec_control_uint(ctx.__Instance, (int)vpxmd.Vp8eEncControlId.VP8E_SET_STATIC_THRESHOLD, 100u);
-                // 3. TOKEN_PARTITIONS = 3 (8 partições) distribui entropia e quantização entre os núcleos da CPU
-                _ = NativeVpx.vpx_codec_control_int(ctx.__Instance, (int)vpxmd.Vp8eEncControlId.VP8E_SET_TOKEN_PARTITIONS, 3);
-            }
-        }
-        catch
-        {
-            // Silently ignore if reflection is unavailable
-        }
-    }
-
-    /// <summary>
-    /// Contexto nativo do encoder VP8, via reflection (VideoEncoderEndPoint ->
-    /// VpxVideoEncoder -> _vp8Encoder -> _vpxEncodeCtx). Nulo se indisponível.
-    /// </summary>
-    private vpxmd.VpxCodecCtx? GetVpxEncodeContext()
-    {
-        try
-        {
-            if (_videoEncoderEndPoint is null)
-            {
-                return null;
-            }
-
-            var vpxField = typeof(VideoEncoderEndPoint).GetField("_videoEncoder", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-            if (vpxField?.GetValue(_videoEncoderEndPoint) is VpxVideoEncoder vpx)
-            {
-                var vp8Field = vpx.GetType().GetField("_vp8Encoder", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-                if (vp8Field?.GetValue(vpx) is { } vp8)
-                {
-                    var ctxField = vp8.GetType().GetField("_vpxEncodeCtx", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-                    if (ctxField?.GetValue(vp8) is vpxmd.VpxCodecCtx ctx && ctx.__Instance != IntPtr.Zero)
-                    {
-                        return ctx;
-                    }
-                }
-            }
-        }
-        catch
-        {
-            // reflexao indisponivel (dispose em andamento etc.)
-        }
-
-        return null;
     }
 
     public static unsafe void FastBgrToI420(
@@ -549,13 +550,26 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
     private const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x00000002;
     private const uint TIMER_ALL_ACCESS = 0x1F0003;
 
-    private async Task RunCaptureAndEncodeLoopAsync(int width, int height, int fps, CancellationToken ct)
+    /// <summary>
+    /// Espera sincrona que acorda no cancelamento: mantem o loop na sua thread
+    /// dedicada (um await de Task.Delay o levaria para o pool).
+    /// </summary>
+    private static void SleepOrThrowIfCancelled(int milliseconds, CancellationToken ct)
+    {
+        ct.WaitHandle.WaitOne(milliseconds);
+        ct.ThrowIfCancellationRequested();
+    }
+
+    private void RunCaptureAndEncodeLoop(int width, int height, int fps, CancellationToken ct)
     {
         _currentTargetFps = Math.Clamp(fps, 1, 60);
 
         try
         {
-            Thread.CurrentThread.Priority = ThreadPriority.AboveNormal;
+            Thread.CurrentThread.Name ??= "SecondMonitor capture+encode";
+            // Highest dentro do processo (que roda em AboveNormal, ver Program):
+            // o jogo no mesmo PC nao pode roubar o tempo de captura e encode.
+            Thread.CurrentThread.Priority = ThreadPriority.Highest;
         }
         catch
         {
@@ -590,12 +604,12 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         int encodeHeight = Math.Max(240, (height / 2) * 2);
         int i420Size = encodeWidth * encodeHeight * 3 / 2;
         byte[] i420Buffer = new byte[i420Size];
-        bool encoderTuned = false;
 
         // O primeiro quadro obrigatoriamente deve ser KeyFrame (I-Frame) para inicializar o decodificador remoto
         _forceKeyFrameRequested = true;
 
         long nextFrameTimestamp = 0;
+        long lastForcedKeyFrameTimestamp = 0;
         int falhasConsecutivas = 0;
 
         try
@@ -617,15 +631,18 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
 
                 if (!_sessionManager.IsCaptureAllowed || _peerConnection?.connectionState != RTCPeerConnectionState.connected)
                 {
-                    await Task.Delay(15, ct).ConfigureAwait(false);
+                    SleepOrThrowIfCancelled(15, ct);
                     nextFrameTimestamp = Stopwatch.GetTimestamp();
                     continue;
                 }
 
-                using var frame = await _captureSource.CaptureFrameAsync(ct).ConfigureAwait(false);
+                var pendingFrame = _captureSource.CaptureFrameAsync(ct);
+                using var frame = pendingFrame.IsCompleted
+                    ? pendingFrame.Result
+                    : pendingFrame.AsTask().GetAwaiter().GetResult();
                 if (frame is null || _videoEncoderEndPoint is null)
                 {
-                    await Task.Delay(1, ct).ConfigureAwait(false);
+                    SleepOrThrowIfCancelled(1, ct);
                     continue;
                 }
 
@@ -647,12 +664,16 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                 if (_bitrateUpdatePending)
                 {
                     _bitrateUpdatePending = false;
-                    UpdateEncoderBitrate(_pendingBitrateKbps);
+                    _encoderTuner.ApplyBitrate(_videoEncoderEndPoint, _pendingBitrateKbps);
                 }
 
-                if (_forceKeyFrameRequested)
+                // Pedido dentro da janela minima fica pendente (nao e perdido): sai
+                // no primeiro quadro apos a janela, coalescendo a rajada de PLIs.
+                if (_forceKeyFrameRequested &&
+                    Stopwatch.GetElapsedTime(lastForcedKeyFrameTimestamp).TotalMilliseconds >= MinKeyFrameIntervalMs)
                 {
                     _forceKeyFrameRequested = false;
+                    lastForcedKeyFrameTimestamp = Stopwatch.GetTimestamp();
                     // Cadeia auditada (SIPSorcery 8.0.7): VideoEncoderEndPoint.ForceKeyFrame
                     // -> VpxVideoEncoder._forceKeyFrame -> Vp8Codec.Encode com
                     // VPX_EFLAG_FORCE_KF no vpx_codec_encode. Log para verificação
@@ -678,11 +699,11 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                     VideoPixelFormatsEnum.I420);
                 double encodeDurationMs = Stopwatch.GetElapsedTime(encodeStart).TotalMilliseconds;
 
-                if (!encoderTuned)
-                {
-                    UpdateEncoderBitrate(_currentTargetBitrateKbps);
-                    encoderTuned = true;
-                }
+                // O SIPSorcery cria o encoder no primeiro quadro com 1 thread e
+                // timebase 1/30: reconfigura aqui, entre quadros, na thread que
+                // possui o contexto nativo (so age uma vez por encoder).
+                _encoderTuner.EnsureConfigured(
+                    _videoEncoderEndPoint, encodeWidth, encodeHeight, currentFps, _currentTargetBitrateKbps);
 
                 _metricsCollector.RecordServerFrame(
                     frame.CaptureDurationMs,
@@ -711,7 +732,7 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                             int sleepMs = (int)Math.Floor(remainingMs - 1.0);
                             if (sleepMs > 0)
                             {
-                                await Task.Delay(sleepMs, ct).ConfigureAwait(false);
+                                SleepOrThrowIfCancelled(sleepMs, ct);
                             }
                         }
                     }
@@ -755,7 +776,7 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
 
                     try
                     {
-                        await Task.Delay(15, ct).ConfigureAwait(false);
+                        SleepOrThrowIfCancelled(15, ct);
                     }
                     catch (OperationCanceledException)
                     {
@@ -829,6 +850,12 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
 
         await _captureSource.StopAsync().ConfigureAwait(false);
         await _captureSource.DisposeAsync().ConfigureAwait(false);
+
+        if (_rtpChannel is not null)
+        {
+            _rtpChannel.OnRTPDataReceived -= HandleRawTransportPacket;
+            _rtpChannel = null;
+        }
 
         if (_controlDataChannel is not null)
         {

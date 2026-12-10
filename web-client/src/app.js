@@ -1,7 +1,7 @@
 import { ClientStateMachine, SessionStates } from './state-machine.js';
 import { SignalingClient } from './signaling-client.js';
 import { WebRtcReceiver } from './webrtc-receiver.js';
-import { parseWebRtcStatsReport } from './metrics-collector.js';
+import { classifyStreamHealth, parseWebRtcStatsReport } from './metrics-collector.js';
 import { RemoteInputController } from './input-controller.js';
 import {
   buildStartSessionPayload,
@@ -419,8 +419,7 @@ function startMetricsReporting() {
       const { payload, nextSample } = parseWebRtcStatsReport(report.values(), prevStatsSample, Date.now());
 
       if (stateMachine.state === SessionStates.Connected && prevStatsSample) {
-        const packetsAreMoving = (payload.packetsReceived || 0) > (prevStatsSample.packetsReceived || 0);
-        const decoderStuck = payload.renderedFps === 0 && payload.framesDecoded === prevStatsSample.framesDecoded;
+        const { packetsAreMoving, decoderStuck } = classifyStreamHealth(payload, prevStatsSample);
 
         // Recuperacao de congelamento — cobre as duas patologias:
         // (a) link morto: pacotes param de chegar; (b) decoder morto: pacotes

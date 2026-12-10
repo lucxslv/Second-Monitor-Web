@@ -56,6 +56,19 @@ if (args.Any(a => a.Equals("--autostart", StringComparison.OrdinalIgnoreCase)))
     }
 }
 
+// O agente divide o PC com jogos. Em prioridade normal, uma cena pesada tomava
+// o tempo de captura e encode e o stream caia para 18-36 FPS (metricas reais).
+// AboveNormal vale tambem para as threads nativas do libvpx.
+try
+{
+    using var currentProcess = System.Diagnostics.Process.GetCurrentProcess();
+    currentProcess.PriorityClass = System.Diagnostics.ProcessPriorityClass.AboveNormal;
+}
+catch
+{
+    // sem permissao para mudar a prioridade: segue em Normal
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 var agentOptions = builder.Configuration.GetSection(AgentOptions.SectionName).Get<AgentOptions>() ?? new AgentOptions();

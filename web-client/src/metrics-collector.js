@@ -1,3 +1,18 @@
+/// Saude do stream entre duas amostras de getStats (1 s).
+///
+/// Decoder travado = nenhum quadro novo decodificado. NAO usa framesPerSecond:
+/// o Chrome OMITE esse campo quando nada decodifica no ultimo segundo, entao o
+/// antigo teste `renderedFps === 0` via `null` e nunca disparava — a tela ficava
+/// congelada sem pedido de keyframe, sem aviso e sem o reinicio automatico.
+export function classifyStreamHealth(payload, previousSample) {
+  if (!payload || !previousSample) {
+    return { packetsAreMoving: true, decoderStuck: false };
+  }
+  const packetsAreMoving = (payload.packetsReceived ?? 0) > (previousSample.packetsReceived ?? 0);
+  const decoderStuck = (payload.framesDecoded ?? 0) <= (previousSample.framesDecoded ?? 0);
+  return { packetsAreMoving, decoderStuck };
+}
+
 export function parseWebRtcStatsReport(statsIterable, previousSample, nowMs = Date.now()) {
   let rttMs = null;
   let jitterMs = null;
@@ -80,6 +95,7 @@ export function parseWebRtcStatsReport(statsIterable, previousSample, nowMs = Da
   const nextSample = {
     timestampMs: nowMs,
     bytesReceived: currentBytesReceived ?? 0,
+    packetsReceived: packetsReceived ?? 0,
     framesDecoded: framesDecoded ?? 0,
     framesDropped: framesDropped ?? 0,
     totalDecodeTime: currentTotalDecodeTime ?? 0

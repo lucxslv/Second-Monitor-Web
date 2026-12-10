@@ -154,4 +154,92 @@ public sealed class AdaptiveQualityControllerTests
         Assert.Equal(60, controller.CurrentProfile.TargetFps);
         Assert.True(controller.CurrentProfile.TargetBitrateKbps >= 10000);
     }
+
+    /// <summary>Uma amostra por segundo, com os contadores acumulados como o cliente envia.</summary>
+    private sealed class SampleFeed
+    {
+        private long _received;
+        private long _lost;
+
+        public ClientMetricsSample Next(long newlyLost = 0)
+        {
+            _received += 1500;
+            _lost += newlyLost;
+            return new ClientMetricsSample(
+                RttMs: 4, JitterMs: 3, PacketsLost: _lost, PacketsReceived: _received,
+                FramesDecoded: _received / 25, FramesDropped: 0, RenderedFps: 60, AvgDecodeTimeMs: 3);
+        }
+    }
+
+    [Fact]
+    public void AfterLossAtALevel_ThatLevelIsHeldBackForTheHoldPeriod()
+    {
+        var controller = new AdaptiveQualityController();
+        controller.Reset(QualityProfileLevel.Ultra);
+        var feed = new SampleFeed();
+        controller.ProcessMetricsSample(feed.Next());
+
+        Assert.True(controller.ProcessMetricsSample(feed.Next(newlyLost: 150)).ProfileChanged);
+        Assert.Equal(QualityProfileLevel.High, controller.CurrentProfile.Level);
+
+        for (int i = 1; i < AdaptiveQualityController.BaseCeilingHoldWindows; i++)
+        {
+            Assert.False(controller.ProcessMetricsSample(feed.Next()).ProfileChanged);
+        }
+
+        Assert.True(controller.ProcessMetricsSample(feed.Next()).ProfileChanged);
+        Assert.Equal(QualityProfileLevel.Ultra, controller.CurrentProfile.Level);
+    }
+
+    /// <summary>
+    /// Padrao medido na sessao de jogo: rajada de ~150 pacotes perdidos a cada
+    /// ~20 s (apagao do Wi-Fi do Chromebook). A qualidade precisa assentar abaixo
+    /// do maximo em vez de voltar ao Ultra antes de cada apagao.
+    /// </summary>
+    [Fact]
+    public void PeriodicWifiLossBursts_SettleBelowTheMaximumInsteadOfBouncingBack()
+    {
+        var controller = new AdaptiveQualityController();
+        controller.Reset(QualityProfileLevel.Ultra);
+        var feed = new SampleFeed();
+        controller.ProcessMetricsSample(feed.Next());
+
+        int secondsAtUltraInLastMinute = 0;
+        for (int second = 1; second <= 300; second++)
+        {
+            // Nos logs o apagao so virava perda com bitrate alto: a fila do
+            // roteador absorve ~0,7 s de video ate ~8 Mbps.
+            bool outage = second % 20 == 0;
+            bool queueOverflows = controller.CurrentProfile.TargetBitrateKbps > 8000;
+            controller.ProcessMetricsSample(feed.Next(newlyLost: outage && queueOverflows ? 150 : 0));
+            if (second > 240 && controller.CurrentProfile.Level == QualityProfileLevel.Ultra)
+            {
+                secondsAtUltraInLastMinute++;
+            }
+        }
+
+        Assert.Equal(0, secondsAtUltraInLastMinute);
+        Assert.True(controller.CurrentProfile.Level >= QualityProfileLevel.Balanced,
+            $"nao deveria despencar alem de 1-2 degraus: {controller.CurrentProfile.Level}");
+    }
+
+    [Fact]
+    public void Reset_ForgetsTheBackoff()
+    {
+        var controller = new AdaptiveQualityController();
+        controller.Reset(QualityProfileLevel.High);
+        var feed = new SampleFeed();
+        controller.ProcessMetricsSample(feed.Next());
+        controller.ProcessMetricsSample(feed.Next(newlyLost: 150));
+        controller.ProcessMetricsSample(feed.Next(newlyLost: 150));
+
+        controller.Reset(QualityProfileLevel.Balanced);
+        controller.ProcessMetricsSample(feed.Next());
+        for (int i = 1; i < AdaptiveQualityController.CleanWindowsToStepUp; i++)
+        {
+            controller.ProcessMetricsSample(feed.Next());
+        }
+
+        Assert.True(controller.ProcessMetricsSample(feed.Next()).ProfileChanged);
+    }
 }
