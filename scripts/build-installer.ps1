@@ -129,6 +129,29 @@ Write-Host "CARGO_TARGET_DIR: $env:CARGO_TARGET_DIR"
 
 $tauriArgs = @("build", "--bundles", $Targets)
 
+# Toolchain do Rust. O alvo padrao (MSVC) precisa do componente C++ do Visual
+# Studio (link.exe). Sem ele, compila com o toolchain GNU (MSYS2/MinGW), que
+# gera o mesmo painel. Nunca reaproveita um binario de build anterior: foi
+# assim que um instalador saiu com o painel antigo depois do redesenho.
+$rustTarget = $null
+$vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+$temMsvc = (Test-Path $vswhere) -and
+    [bool](& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+if (-not $temMsvc) {
+    $mingwBin = if ($env:MINGW_BIN) { $env:MINGW_BIN } else { "C:\msys64\mingw64\bin" }
+    $temGnu = (Test-Path (Join-Path $mingwBin "gcc.exe")) -and (Test-Path (Join-Path $mingwBin "dlltool.exe")) -and
+        ((& rustup toolchain list 2>$null) -match "stable-x86_64-pc-windows-gnu")
+    if (-not $temGnu) {
+        throw ("Sem compilador para o painel: instale o componente C++ do Visual Studio Build Tools, " +
+            "ou o MSYS2 (mingw-w64-x86_64-toolchain em $mingwBin) com 'rustup toolchain install stable-x86_64-pc-windows-gnu'.")
+    }
+    $rustTarget = "x86_64-pc-windows-gnu"
+    $env:PATH = "$mingwBin;$env:PATH"
+    $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
+    $tauriArgs += @("--target", $rustTarget)
+    Write-Host "Visual Studio C++ ausente: compilando com o toolchain GNU ($mingwBin)" -ForegroundColor Yellow
+}
+
 $tauriCmd = $null
 if (Get-Command tauri -ErrorAction SilentlyContinue) {
     $tauriCmd = "tauri"
@@ -141,6 +164,7 @@ if (Get-Command tauri -ErrorAction SilentlyContinue) {
 }
 Write-Host "CLI: $tauriCmd $($tauriArgs -join ' ')"
 
+$inicioBuild = Get-Date
 Push-Location $srcTauri
 try {
     & $tauriCmd @tauriArgs
@@ -156,8 +180,15 @@ Write-Etapa "[6/6] Validando e publicando o instalador em dist/installer"
 # ---------------------------------------------------------------------------
 $targetDir = $env:CARGO_TARGET_DIR
 if (-not $targetDir) { $targetDir = Join-Path $srcTauri "target" }
-$bundleDir = Join-Path $targetDir "release\bundle"
+$releaseDir = if ($rustTarget) { Join-Path $targetDir "$rustTarget\release" } else { Join-Path $targetDir "release" }
+$bundleDir = Join-Path $releaseDir "bundle"
 $outDir = Join-Path $repoRoot "dist\installer"
+
+# O painel e os instaladores TEM de ser desta execucao (painel antigo nunca mais).
+$painel = Get-Item (Join-Path $releaseDir "second-monitor-desktop-host.exe") -ErrorAction SilentlyContinue
+if (-not $painel -or $painel.LastWriteTime -lt $inicioBuild) {
+    throw "O painel em $releaseDir nao foi compilado nesta execucao; abortando para nao publicar uma versao antiga."
+}
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 
 $setupExe = $null
@@ -171,6 +202,11 @@ if (Test-Path (Join-Path $bundleDir "msi")) {
 
 if (-not $setupExe -and -not $setupMsi) {
     throw "Nenhum instalador gerado em $bundleDir (nsis/msi)."
+}
+foreach ($pacote in @($setupExe, $setupMsi) | Where-Object { $_ }) {
+    if ($pacote.LastWriteTime -lt $inicioBuild) {
+        throw "$($pacote.Name) e de um build anterior; abortando para nao publicar uma versao antiga."
+    }
 }
 
 if ($setupExe) {
