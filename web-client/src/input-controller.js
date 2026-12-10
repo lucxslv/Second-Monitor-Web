@@ -47,6 +47,7 @@ export class RemoteInputController {
   #scrollRemainderX = 0;
   #scrollRemainderY = 0;
   #flingTimer = null;
+  #pendingFlingSamples = null;  // inercia aguardando o ultimo dedo sair da tela
   #lastTap = null;              // { atMs, clientX, clientY, normX, normY }
   #pendingMove = null;
   #pendingMoveTimer = null;
@@ -237,10 +238,8 @@ export class RemoteInputController {
 
   // Inercia ao soltar os 2 dedos, como a rolagem nativa do ChromeOS: a pagina
   // continua andando e desacelera. Qualquer novo toque/clique para na hora.
-  #startFling(now) {
-    const samples = this.#scrollSamples;
-    this.#scrollSamples = [];
-    if (samples.length < 2) return;
+  #startFling(now, samples) {
+    if (!samples || samples.length < 2) return;
     const first = samples[0];
     const last = samples[samples.length - 1];
     const dt = last.t - first.t;
@@ -271,6 +270,7 @@ export class RemoteInputController {
   #stopFling() {
     if (this.#flingTimer) clearTimeout(this.#flingTimer);
     this.#flingTimer = null;
+    this.#pendingFlingSamples = null;
   }
 
   #endTwoFingerGesture(now, allowFling) {
@@ -279,7 +279,14 @@ export class RemoteInputController {
       this.sendInputAction('key_up', { code: 'ControlLeft' }, now, true);
     }
     if (allowFling && this.#gestureMode === 'scroll') {
-      this.#startFling(now);
+      // Com um dedo ainda na tela a inercia espera: rolar sozinho sob um dedo
+      // apoiado parece defeito. Ela sai quando o ultimo dedo levanta, e so se
+      // levantar logo (#startFling descarta amostras com mais de 50 ms).
+      if (this.#touchPointers.size === 0) {
+        this.#startFling(now, this.#scrollSamples);
+      } else {
+        this.#pendingFlingSamples = this.#scrollSamples;
+      }
     }
     this.#gestureMode = null;
     this.#scrollSamples = [];
@@ -486,6 +493,7 @@ export class RemoteInputController {
         if (touch.gestureConsumed) {
           touch.lastX = ev.clientX;
           touch.lastY = ev.clientY;
+          this.#pendingFlingSamples = null; // o dedo que ficou se mexeu: sem inercia
           return;
         }
 
@@ -558,6 +566,11 @@ export class RemoteInputController {
 
         if (touch && touch.gestureConsumed) {
           this.#touchPointers.delete(ev.pointerId);
+          if (this.#touchPointers.size === 0 && this.#pendingFlingSamples) {
+            const samples = this.#pendingFlingSamples;
+            this.#pendingFlingSamples = null;
+            this.#startFling(now, samples);
+          }
           return;
         }
 
@@ -611,6 +624,7 @@ export class RemoteInputController {
         return;
       }
       if (touch) {
+        if (touch.gestureConsumed) this.#pendingFlingSamples = null; // cancelado: sem inercia
         if (touch.longPressTimer) clearTimeout(touch.longPressTimer);
         if (touch.isDragging) {
           this.sendInputAction('mouse_up', { button: 'left', normX: touch.normX, normY: touch.normY }, Date.now(), true);

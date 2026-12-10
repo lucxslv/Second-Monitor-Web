@@ -658,3 +658,41 @@ test('mouse moves inside the pacing window are not lost: the last position is se
   assert.equal(moves.length, 2);
   assert.equal(moves[1].normX, 0.12);
 });
+
+async function swipeTwoFingersUp(touch, sleep) {
+  touch('pointerdown', 1, 300, 600);
+  touch('pointerdown', 2, 360, 600);
+  for (let i = 1; i <= 4; i++) {
+    await sleep(17);
+    touch('pointermove', 1, 300, 600 - i * 30);
+    touch('pointermove', 2, 360, 600 - i * 30);
+  }
+}
+
+test('the fling waits for the last finger: a finger still resting on the screen never scrolls by itself', async () => {
+  const { sent, touch, sleep } = createTouchHarness();
+  const wheels = () => sent.filter((m) => m.action === 'mouse_wheel').length;
+  await swipeTwoFingersUp(touch, sleep);
+  touch('pointerup', 1, 300, 480);
+  const atFirstLift = wheels();
+
+  await sleep(120);
+  assert.equal(wheels(), atFirstLift, 'nada rola com o dedo 2 apoiado');
+
+  touch('pointermove', 2, 362, 482);
+  touch('pointerup', 2, 362, 482);
+  await sleep(80);
+  assert.equal(wheels(), atFirstLift, 'dedo que ficou parado e depois saiu: sem inercia');
+});
+
+test('lifting both fingers a few ms apart still starts the fling', async () => {
+  const { sent, touch, sleep } = createTouchHarness();
+  const wheels = () => sent.filter((m) => m.action === 'mouse_wheel').length;
+  await swipeTwoFingersUp(touch, sleep);
+  touch('pointerup', 1, 300, 480);
+  await sleep(20);
+  touch('pointerup', 2, 360, 480);
+  const atLastLift = wheels();
+  await sleep(100);
+  assert.ok(wheels() > atLastLift + 2, 'inercia comeca quando o ultimo dedo sai');
+});
