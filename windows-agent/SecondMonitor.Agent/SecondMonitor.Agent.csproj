@@ -6,6 +6,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NoWarn>$(NoWarn);NU1903</NoWarn>
+    <!-- O SDK Web liga o GC de servidor (1 heap e 1 thread de GC por nucleo, pausas
+         que disputam CPU com o jogo). Agente de desktop com 1 cliente: GC de estacao
+         concorrente, menos memoria e coleta de fundo. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup>

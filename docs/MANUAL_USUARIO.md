@@ -86,6 +86,19 @@ Este guia prático explica como instalar, configurar e utilizar o **Second Monit
 | **Atalhos do Teclado** | Use <kbd>Ctrl+C</kbd>, <kbd>Ctrl+V</kbd>, setas e atalhos | Todas as teclas são encaminhadas instantaneamente para o Windows. |
 | **Fixar Aba no Navegador** | Clique com botão direito na aba > *Fixar aba* | Impede que a aba seja fechada acidentalmente. |
 
+### Gestos de toque
+
+| Gesto | Resultado no Windows |
+|---|---|
+| Tocar | Clique esquerdo onde o dedo pousou |
+| Tocar duas vezes rápido | Duplo clique (a segunda batida reaproveita a posição exata da primeira) |
+| Segurar parado (~0,5 s) | Clique direito |
+| Tocar com dois dedos | Clique direito |
+| Arrastar com um dedo | Arrasto com botão esquerdo, a partir do ponto onde o dedo tocou |
+| Arrastar com dois dedos | Rolagem; ao soltar rápido, a rolagem continua por inércia |
+| Pinçar com dois dedos | Zoom (Ctrl + roda do mouse), ancorado onde a pinça começou |
+| Segurar uma tecla | A tecla se repete, como num teclado físico |
+
 ---
 
 ## 6. Reconexão Automática Pós-Reinicialização
@@ -143,3 +156,11 @@ Quando o agente estiver em execução no modo interativo, basta pressionar as te
 1. Pressione `Esc` no Chromebook para soltar o ponteiro do mouse.
 2. Pressione `[I]` no console do Windows para reativar as entradas.
 3. O sistema possui um watchdog anti-travamento que libera automaticamente todas as teclas e cliques após 10 segundos de inatividade da rede.
+
+### A imagem engasga a cada ~20 segundos (principalmente em jogos)
+Esse padrão vem do Wi-Fi, não do PC: nas medições, o Chromebook ficou sem responder por 0,5–1 s em intervalos regulares de ~20,5 s, enquanto o roteador (ligado por cabo ao PC) respondia normalmente. É o comportamento típico de varredura de redes em segundo plano ou de troca de banda/ponto de acesso do Wi-Fi.
+
+O agente já reduz o estrago: limita o bitrate e o tamanho dos keyframes para que a rajada acumulada durante o apagão não estoure a fila do roteador, e, se o apagão causar perda, mantém a qualidade um degrau abaixo por um tempo. Para eliminar o engasgo em si:
+1. Ligue o Chromebook à rede por cabo (adaptador USB-Ethernet). É a solução definitiva.
+2. Use a rede de 5 GHz e fique perto do roteador (sinal forte reduz as varreduras).
+3. No roteador, desative a "troca automática de banda" (*Smart Connect* / *Band Steering*) e a varredura automática de canal, ou separe as redes de 2,4 e 5 GHz com nomes diferentes.

@@ -6,6 +6,20 @@ const BUTTON_MAP = {
   2: 'right'
 };
 
+// Toque. Valores em px CSS / ms.
+const TOUCH_SLOP_PX = 14;          // dedo parado treme alguns px; acima disso vira arrasto
+const LONG_PRESS_MS = 500;         // segurar parado = clique direito
+const DOUBLE_TAP_MS = 500;
+const DOUBLE_TAP_SLOP_PX = 32;
+const MOVE_INTERVAL_MS = 14;       // ~70 Hz de mouse_move
+const GESTURE_DECIDE_PX = 12;      // 2 dedos: quanto andar antes de decidir rolar x pinca
+const SCROLL_GAIN = 4.5;           // unidades de roda (120 = 1 "dente") por px de dedo
+const PINCH_GAIN = 3;              // 40 px de pinca = 1 passo de zoom (Ctrl+roda 120)
+const FLING_MIN_SPEED = 0.35;      // px/ms ao soltar para a rolagem continuar por inercia
+const FLING_DECAY_PER_16MS = 0.94;
+const FLING_STOP_SPEED = 0.03;
+const FLING_SAMPLE_WINDOW_MS = 100;
+
 export class RemoteInputController {
   #getSessionToken;
   #isSessionConnected;
@@ -21,8 +35,22 @@ export class RemoteInputController {
   #touchPointers = new Map();
   #twoFingerScrollStartX = 0;
   #twoFingerScrollStartY = 0;
+  #twoFingerOriginX = 0;
+  #twoFingerOriginY = 0;
   #twoFingerStartTime = 0;
   #twoFingerHasMoved = false;
+  #gestureMode = null;          // null (indefinido) | 'scroll' | 'pinch'
+  #pinchStartDistance = 0;
+  #pinchLastDistance = 0;
+  #pinchCtrlDown = false;
+  #scrollSamples = [];          // centro dos 2 dedos nos ultimos ms, para a inercia
+  #scrollRemainderX = 0;
+  #scrollRemainderY = 0;
+  #flingTimer = null;
+  #pendingFlingSamples = null;  // inercia aguardando o ultimo dedo sair da tela
+  #lastTap = null;              // { atMs, clientX, clientY, normX, normY }
+  #pendingMove = null;
+  #pendingMoveTimer = null;
 
   constructor({
     getSessionToken,
@@ -135,7 +163,137 @@ export class RemoteInputController {
       if (t.longPressTimer) clearTimeout(t.longPressTimer);
     }
     this.#touchPointers.clear();
+    this.#stopFling();
+    this.#clearPendingMove();
+    this.#gestureMode = null;
+    this.#pinchCtrlDown = false; // o release_all do agente solta o Ctrl da pinca
     return this.sendInputAction('release_all', {}, nowMs, true);
+  }
+
+  // mouse_move a no maximo ~70 Hz, sem perder a posicao final: um movimento
+  // dentro da janela fica guardado e sai no fim dela. Antes ele era descartado
+  // e o cursor parava ate 14 ms de movimento antes de onde o dedo/mouse parou.
+  #sendMovePaced(normX, normY, now) {
+    const elapsed = now - this.#lastMoveSentAtMs;
+    if (elapsed >= MOVE_INTERVAL_MS) {
+      this.#clearPendingMove();
+      this.#lastMoveSentAtMs = now;
+      const includeTimestamp = now - this.#lastTimestampSentAtMs >= 500;
+      if (includeTimestamp) this.#lastTimestampSentAtMs = now;
+      this.sendInputAction('mouse_move', { normX, normY }, now, includeTimestamp);
+      return;
+    }
+
+    this.#pendingMove = { normX, normY };
+    if (!this.#pendingMoveTimer) {
+      this.#pendingMoveTimer = setTimeout(() => {
+        this.#pendingMoveTimer = null;
+        const pending = this.#pendingMove;
+        this.#pendingMove = null;
+        if (pending) this.#sendMovePaced(pending.normX, pending.normY, Date.now());
+      }, MOVE_INTERVAL_MS - elapsed);
+    }
+  }
+
+  #clearPendingMove() {
+    if (this.#pendingMoveTimer) clearTimeout(this.#pendingMoveTimer);
+    this.#pendingMoveTimer = null;
+    this.#pendingMove = null;
+  }
+
+  // Segunda batida de um duplo toque repete a posicao exata da primeira: o
+  // Windows so reconhece duplo clique com ~4 px de tolerancia e o dedo nunca
+  // cai duas vezes no mesmo pixel (abrir pasta/arquivo com duplo toque falhava).
+  #resolveTapPosition(clientX, clientY, normX, normY, now) {
+    const last = this.#lastTap;
+    if (last && now - last.atMs <= DOUBLE_TAP_MS &&
+        Math.hypot(clientX - last.clientX, clientY - last.clientY) <= DOUBLE_TAP_SLOP_PX) {
+      this.#lastTap = { ...last, atMs: now }; // permite triplo toque (selecionar paragrafo)
+      return { normX: last.normX, normY: last.normY };
+    }
+    this.#lastTap = { atMs: now, clientX, clientY, normX, normY };
+    return { normX, normY };
+  }
+
+  // Rolagem em px de dedo -> mouse_wheel, acumulando a fracao que o
+  // arredondamento perderia (essencial para a inercia, que anda devagar no fim).
+  #sendScroll(distXPx, distYPx, now) {
+    this.#scrollRemainderX += -distXPx * SCROLL_GAIN;
+    this.#scrollRemainderY += distYPx * SCROLL_GAIN;
+    const deltaX = Math.trunc(this.#scrollRemainderX);
+    const deltaY = Math.trunc(this.#scrollRemainderY);
+    this.#scrollRemainderX -= deltaX;
+    this.#scrollRemainderY -= deltaY;
+    if (deltaX !== 0 || deltaY !== 0) {
+      this.sendInputAction('mouse_wheel', { deltaX, deltaY }, now, false);
+    }
+  }
+
+  #recordScrollSample(now, x, y) {
+    this.#scrollSamples.push({ t: now, x, y });
+    while (this.#scrollSamples.length > 2 && now - this.#scrollSamples[0].t > FLING_SAMPLE_WINDOW_MS) {
+      this.#scrollSamples.shift();
+    }
+  }
+
+  // Inercia ao soltar os 2 dedos, como a rolagem nativa do ChromeOS: a pagina
+  // continua andando e desacelera. Qualquer novo toque/clique para na hora.
+  #startFling(now, samples) {
+    if (!samples || samples.length < 2) return;
+    const first = samples[0];
+    const last = samples[samples.length - 1];
+    const dt = last.t - first.t;
+    if (dt <= 0 || now - last.t > 50) return; // dedos ja tinham parado antes de soltar
+    let vx = (last.x - first.x) / dt;
+    let vy = (last.y - first.y) / dt;
+    if (Math.hypot(vx, vy) < FLING_MIN_SPEED) return;
+
+    this.#stopFling();
+    let lastTick = now;
+    const tick = () => {
+      const t = Date.now();
+      const elapsed = Math.max(1, t - lastTick);
+      lastTick = t;
+      const decay = Math.pow(FLING_DECAY_PER_16MS, elapsed / 16);
+      vx *= decay;
+      vy *= decay;
+      if (Math.hypot(vx, vy) < FLING_STOP_SPEED || !this.#enabled || !this.#isSessionConnected()) {
+        this.#flingTimer = null;
+        return;
+      }
+      this.#sendScroll(vx * elapsed, vy * elapsed, t);
+      this.#flingTimer = setTimeout(tick, 16);
+    };
+    this.#flingTimer = setTimeout(tick, 16);
+  }
+
+  #stopFling() {
+    if (this.#flingTimer) clearTimeout(this.#flingTimer);
+    this.#flingTimer = null;
+    this.#pendingFlingSamples = null;
+  }
+
+  #endTwoFingerGesture(now, allowFling) {
+    if (this.#pinchCtrlDown) {
+      this.#pinchCtrlDown = false;
+      this.sendInputAction('key_up', { code: 'ControlLeft' }, now, true);
+    }
+    if (allowFling && this.#gestureMode === 'scroll') {
+      // Com um dedo ainda na tela a inercia espera: rolar sozinho sob um dedo
+      // apoiado parece defeito. Ela sai quando o ultimo dedo levanta, e so se
+      // levantar logo (#startFling descarta amostras com mais de 50 ms).
+      if (this.#touchPointers.size === 0) {
+        this.#startFling(now, this.#scrollSamples);
+      } else {
+        this.#pendingFlingSamples = this.#scrollSamples;
+      }
+    }
+    this.#gestureMode = null;
+    this.#scrollSamples = [];
+    // O dedo que sobra na tela pertence ao gesto: nao pode virar arrasto/clique.
+    for (const t of this.#touchPointers.values()) {
+      t.gestureConsumed = true;
+    }
   }
 
   handleFocusLoss(nowMs = Date.now()) {
@@ -176,14 +334,15 @@ export class RemoteInputController {
   attachToDom(videoElement, win = window, doc = document) {
     if (!videoElement) return;
 
-    const coordsFromEvent = (ev) =>
+    const coordsFromPoint = (clientX, clientY) =>
       computeNormalizedVideoCoordinates(
-        ev.clientX,
-        ev.clientY,
+        clientX,
+        clientY,
         videoElement.getBoundingClientRect(),
         videoElement.videoWidth,
         videoElement.videoHeight
       );
+    const coordsFromEvent = (ev) => coordsFromPoint(ev.clientX, ev.clientY);
 
     videoElement.addEventListener('pointerdown', (ev) => {
       videoElement.focus?.();
@@ -198,6 +357,7 @@ export class RemoteInputController {
 
       const { normX, normY } = coordsFromEvent(ev);
       const now = Date.now();
+      this.#stopFling();
 
       if (ev.pointerType === 'touch') {
         const touchInfo = {
@@ -206,16 +366,19 @@ export class RemoteInputController {
           startY: ev.clientY,
           lastX: ev.clientX,
           lastY: ev.clientY,
+          startNormX: normX,
+          startNormY: normY,
           normX,
           normY,
           startTime: now,
           hasMoved: false,
           isDragging: false,
           isRightClick: false,
+          gestureConsumed: false,
           longPressTimer: null
         };
 
-        // Long press detection for right-click (> 500ms without moving)
+        // Segurar parado -> clique direito
         touchInfo.longPressTimer = setTimeout(() => {
           if (!touchInfo.hasMoved && this.#touchPointers.has(ev.pointerId) && this.#touchPointers.size === 1) {
             touchInfo.isRightClick = true;
@@ -225,7 +388,7 @@ export class RemoteInputController {
               this.sendInputAction('mouse_up', { button: 'right', normX: touchInfo.normX, normY: touchInfo.normY }, Date.now(), true);
             }, 30);
           }
-        }, 500);
+        }, LONG_PRESS_MS);
 
         this.#touchPointers.set(ev.pointerId, touchInfo);
 
@@ -235,12 +398,28 @@ export class RemoteInputController {
               clearTimeout(t.longPressTimer);
               t.longPressTimer = null;
             }
+            // Arrasto de 1 dedo em andamento: solta antes de rolar/pincar.
+            if (t.isDragging) {
+              t.isDragging = false;
+              this.#clearPendingMove();
+              this.sendInputAction('mouse_up', { button: 'left', normX: t.normX, normY: t.normY }, now, true);
+              this.#pressedMouseButtons.delete('left');
+            }
+            t.gestureConsumed = true;
           }
           const touches = Array.from(this.#touchPointers.values());
           this.#twoFingerScrollStartX = (touches[0].lastX + touches[1].lastX) / 2;
           this.#twoFingerScrollStartY = (touches[0].lastY + touches[1].lastY) / 2;
+          this.#twoFingerOriginX = this.#twoFingerScrollStartX;
+          this.#twoFingerOriginY = this.#twoFingerScrollStartY;
+          this.#pinchStartDistance = Math.hypot(touches[0].lastX - touches[1].lastX, touches[0].lastY - touches[1].lastY);
+          this.#pinchLastDistance = this.#pinchStartDistance;
           this.#twoFingerStartTime = now;
           this.#twoFingerHasMoved = false;
+          this.#gestureMode = null;
+          this.#scrollSamples = [];
+          this.#scrollRemainderX = 0;
+          this.#scrollRemainderY = 0;
         }
         return;
       }
@@ -262,28 +441,59 @@ export class RemoteInputController {
         const touch = this.#touchPointers.get(ev.pointerId);
         if (!touch) return;
 
-        // Two-finger scroll
+        // Dois dedos: rolar (com inercia) ou pinca (Ctrl+roda = zoom)
         if (this.#touchPointers.size === 2) {
           touch.lastX = ev.clientX;
           touch.lastY = ev.clientY;
-          const touches = Array.from(this.#touchPointers.values());
-          const currentCenterX = (touches[0].lastX + touches[1].lastX) / 2;
-          const currentCenterY = (touches[0].lastY + touches[1].lastY) / 2;
+          const [first, second] = Array.from(this.#touchPointers.values());
+          const centerX = (first.lastX + second.lastX) / 2;
+          const centerY = (first.lastY + second.lastY) / 2;
+          const distance = Math.hypot(first.lastX - second.lastX, first.lastY - second.lastY);
 
-          const distY = currentCenterY - this.#twoFingerScrollStartY;
-          const distX = currentCenterX - this.#twoFingerScrollStartX;
-
-          if (Math.abs(distY) > 5 || Math.abs(distX) > 5) {
+          if (!this.#gestureMode) {
+            const pan = Math.hypot(centerX - this.#twoFingerOriginX, centerY - this.#twoFingerOriginY);
+            const spread = Math.abs(distance - this.#pinchStartDistance);
+            if (pan < GESTURE_DECIDE_PX && spread < GESTURE_DECIDE_PX * 2) return;
             this.#twoFingerHasMoved = true;
-            if (now - this.#lastMoveSentAtMs >= 16) {
-              this.#lastMoveSentAtMs = now;
-              const deltaY = Math.round(distY * 4.5);
-              const deltaX = Math.round(-distX * 4.5);
-              this.#twoFingerScrollStartX = currentCenterX;
-              this.#twoFingerScrollStartY = currentCenterY;
-              this.sendInputAction('mouse_wheel', { deltaX, deltaY }, now, false);
+            this.#gestureMode = spread > pan ? 'pinch' : 'scroll';
+            if (this.#gestureMode === 'pinch') {
+              // O zoom ancora no cursor: leva-o para onde a pinca comecou.
+              const center = coordsFromPoint(this.#twoFingerOriginX, this.#twoFingerOriginY);
+              this.sendInputAction('mouse_move', { normX: center.normX, normY: center.normY }, now, false);
+              this.sendInputAction('key_down', { code: 'ControlLeft' }, now, true);
+              this.#pinchCtrlDown = true;
             }
           }
+
+          if (this.#gestureMode === 'pinch') {
+            if (now - this.#lastMoveSentAtMs >= 16) {
+              const deltaY = Math.round((distance - this.#pinchLastDistance) * PINCH_GAIN);
+              if (deltaY !== 0) {
+                this.#lastMoveSentAtMs = now;
+                this.#pinchLastDistance = distance;
+                this.sendInputAction('mouse_wheel', { deltaX: 0, deltaY }, now, false);
+              }
+            }
+            return;
+          }
+
+          this.#recordScrollSample(now, centerX, centerY);
+          if (now - this.#lastMoveSentAtMs >= 16) {
+            this.#lastMoveSentAtMs = now;
+            const distX = centerX - this.#twoFingerScrollStartX;
+            const distY = centerY - this.#twoFingerScrollStartY;
+            this.#twoFingerScrollStartX = centerX;
+            this.#twoFingerScrollStartY = centerY;
+            this.#sendScroll(distX, distY, now);
+          }
+          return;
+        }
+
+        // Dedo que sobrou de um gesto de 2 dedos: so acompanha, nunca arrasta.
+        if (touch.gestureConsumed) {
+          touch.lastX = ev.clientX;
+          touch.lastY = ev.clientY;
+          this.#pendingFlingSamples = null; // o dedo que ficou se mexeu: sem inercia
           return;
         }
 
@@ -294,35 +504,32 @@ export class RemoteInputController {
         touch.normY = normY;
 
         const dist = Math.hypot(ev.clientX - touch.startX, ev.clientY - touch.startY);
-        if (dist > 22) {
+        if (dist > TOUCH_SLOP_PX || touch.hasMoved) {
           touch.hasMoved = true;
           if (touch.longPressTimer) {
             clearTimeout(touch.longPressTimer);
             touch.longPressTimer = null;
           }
 
-          if (now - this.#lastMoveSentAtMs < 14) return; // ~70 Hz pacing
-          this.#lastMoveSentAtMs = now;
-
           if (!touch.isDragging && !touch.isRightClick) {
+            // Pressiona onde o dedo TOCOU, nao onde ele esta agora: antes o
+            // botao descia ja deslocado e arrastar janela, selecionar texto ou
+            // mover slider comecava fora do lugar.
             touch.isDragging = true;
+            this.#clearPendingMove();
             this.#pressedMouseButtons.add('left');
-            this.sendInputAction('mouse_down', { button: 'left', normX, normY }, now, true);
+            this.sendInputAction('mouse_move', { normX: touch.startNormX, normY: touch.startNormY }, now, false);
+            this.sendInputAction('mouse_down', { button: 'left', normX: touch.startNormX, normY: touch.startNormY }, now, true);
+            this.#lastMoveSentAtMs = 0; // o primeiro trecho do arrasto sai na hora
           }
 
-          const includeTimestamp = (now - this.#lastTimestampSentAtMs >= 500);
-          if (includeTimestamp) this.#lastTimestampSentAtMs = now;
-          this.sendInputAction('mouse_move', { normX, normY }, now, includeTimestamp);
+          this.#sendMovePaced(normX, normY, now);
         }
         return;
       }
 
       // Mouse
-      if (now - this.#lastMoveSentAtMs < 14) return;
-      this.#lastMoveSentAtMs = now;
-      const includeTimestamp = (now - this.#lastTimestampSentAtMs >= 500);
-      if (includeTimestamp) this.#lastTimestampSentAtMs = now;
-      this.sendInputAction('mouse_move', { normX, normY }, now, includeTimestamp);
+      this.#sendMovePaced(normX, normY, now);
     });
 
     videoElement.addEventListener('pointerup', (ev) => {
@@ -343,7 +550,7 @@ export class RemoteInputController {
           touch.longPressTimer = null;
         }
 
-        // Two-finger tap detection (Right Click)
+        // Fim de gesto de 2 dedos; toque rapido parado = clique direito
         if (this.#touchPointers.size === 2) {
           if (!this.#twoFingerHasMoved && (now - this.#twoFingerStartTime < 350)) {
             this.sendInputAction('mouse_move', { normX, normY }, now, false);
@@ -353,22 +560,35 @@ export class RemoteInputController {
             }, 30);
           }
           this.#touchPointers.delete(ev.pointerId);
+          this.#endTwoFingerGesture(now, true);
+          return;
+        }
+
+        if (touch && touch.gestureConsumed) {
+          this.#touchPointers.delete(ev.pointerId);
+          if (this.#touchPointers.size === 0 && this.#pendingFlingSamples) {
+            const samples = this.#pendingFlingSamples;
+            this.#pendingFlingSamples = null;
+            this.#startFling(now, samples);
+          }
           return;
         }
 
         if (touch) {
+          this.#clearPendingMove();
           if (touch.isDragging) {
             // Drag release
             this.sendInputAction('mouse_up', { button: 'left', normX, normY }, now, true);
             this.#pressedMouseButtons.delete('left');
           } else if (!touch.isRightClick && !touch.hasMoved) {
-            // Single tap -> Clean Left Click!
-            this.sendInputAction('mouse_move', { normX, normY }, now, false);
-            this.#pressedMouseButtons.add('left');
-            this.sendInputAction('mouse_down', { button: 'left', normX, normY }, now, true);
+            // Toque simples -> clique esquerdo onde o dedo pousou
+            // (Fora de #pressedMouseButtons: a limpeza logo abaixo soltaria o
+            // botao na hora e o mouse_up agendado sairia duplicado.)
+            const tap = this.#resolveTapPosition(touch.startX, touch.startY, touch.startNormX, touch.startNormY, now);
+            this.sendInputAction('mouse_move', { normX: tap.normX, normY: tap.normY }, now, false);
+            this.sendInputAction('mouse_down', { button: 'left', normX: tap.normX, normY: tap.normY }, now, true);
             setTimeout(() => {
-              this.sendInputAction('mouse_up', { button: 'left', normX, normY }, Date.now(), true);
-              this.#pressedMouseButtons.delete('left');
+              this.sendInputAction('mouse_up', { button: 'left', normX: tap.normX, normY: tap.normY }, Date.now(), true);
             }, 30);
           }
           this.#touchPointers.delete(ev.pointerId);
@@ -384,6 +604,7 @@ export class RemoteInputController {
       }
 
       // Mouse
+      this.#clearPendingMove();
       const button = BUTTON_MAP[ev.button] || 'left';
       this.#pressedMouseButtons.delete(button);
       this.sendInputAction('mouse_up', { button, normX, normY }, now, true);
@@ -397,7 +618,13 @@ export class RemoteInputController {
       }
 
       const touch = ev?.pointerId ? this.#touchPointers.get(ev.pointerId) : null;
+      if (touch && this.#touchPointers.size === 2) {
+        this.#touchPointers.delete(ev.pointerId);
+        this.#endTwoFingerGesture(Date.now(), false);
+        return;
+      }
       if (touch) {
+        if (touch.gestureConsumed) this.#pendingFlingSamples = null; // cancelado: sem inercia
         if (touch.longPressTimer) clearTimeout(touch.longPressTimer);
         if (touch.isDragging) {
           this.sendInputAction('mouse_up', { button: 'left', normX: touch.normX, normY: touch.normY }, Date.now(), true);
@@ -417,7 +644,12 @@ export class RemoteInputController {
     videoElement.addEventListener('pointercancel', handlePointerReleaseOrCancel);
     videoElement.addEventListener('lostpointercapture', handlePointerReleaseOrCancel);
 
+    // Rede de seguranca para quando o dedo/botao e solto FORA do video sem
+    // captura. Eventos do proprio video ja foram tratados acima: sem este
+    // filtro o pointerup/touchend que sobe ate a janela soltava o botao na hora
+    // e o mouse_up agendado do toque saia duplicado.
     const handleGlobalRelease = (ev) => {
+      if (ev && ev.target === videoElement) return;
       if (this.#pressedMouseButtons.size > 0) {
         for (const btn of Array.from(this.#pressedMouseButtons)) {
           this.sendInputAction('mouse_up', { button: btn }, Date.now(), true);
@@ -448,6 +680,7 @@ export class RemoteInputController {
     videoElement.addEventListener('wheel', (ev) => {
       if (!this.#enabled || !this.#isSessionConnected()) return;
       ev.preventDefault();
+      this.#stopFling();
 
       let scale = 1.0;
       if (ev.deltaMode === 1) { // Line delta
@@ -468,8 +701,10 @@ export class RemoteInputController {
     win.addEventListener('keydown', (ev) => {
       if (!this.#enabled || !this.#isSessionConnected()) return;
       if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT')) return;
-      if (ev.repeat) return;
       ev.preventDefault();
+      // Repeticoes tambem vao: o Windows NAO repete sozinho uma tecla injetada
+      // por SendInput (quem repete e o teclado fisico). Sem isto, segurar
+      // Backspace/setas no Chromebook agia uma vez so.
       this.sendInputAction('key_down', { code: ev.code }, Date.now(), true);
     });
 

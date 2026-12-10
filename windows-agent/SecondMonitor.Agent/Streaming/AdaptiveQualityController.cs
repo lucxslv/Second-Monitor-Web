@@ -12,17 +12,38 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
             [QualityProfileLevel.Ultra] = new(QualityProfileLevel.Ultra, "Ultra", 14000, 60, 1920, 1080),
         };
 
+    // Anti-oscilacao. Tudo contado em janelas de metricas (o cliente manda ~1
+    // por segundo), nao em relogio de parede: comportamento deterministico.
+    //
+    // 1. Histerese de limiares: descer pede perda > 5% (ou RTT/jitter severos);
+    //    subir pede rede limpa de verdade (0% perda, RTT < 60 ms, jitter < 50 ms)
+    //    por 4 janelas seguidas e pelo menos 10 janelas desde a ultima mudanca.
+    // 2. Teto com espera crescente. O Wi-Fi do Chromebook "some" ~0,5-1 s a cada
+    //    ~20 s (medido em todas as sessoes longas). Com bitrate alto o roteador
+    //    descarta a rajada acumulada; com histerese fixa a qualidade voltava ao
+    //    maximo logo antes do apagao seguinte e a perda se repetia (o ping-pong
+    //    10000<->7500). O nivel que perdeu pacotes fica bloqueado por uma espera
+    //    que dobra a cada nova falha (15 s, 30 s, ... 5 min): a qualidade assenta
+    //    no nivel mais alto que o link aguenta e retesta o de cima de tempos em tempos.
+    // 3. Descer e imediato, inclusive logo depois de subir (o nivel novo falhando
+    //    e o caso mais urgente). So depois de uma DESCIDA espera 3 janelas antes
+    //    de descer de novo: a mesma rajada costuma aparecer em 2 janelas seguidas
+    //    e um unico apagao nao deve derrubar 2 niveis.
+    public const int CleanWindowsToStepUp = 4;
+    public const int MinWindowsBetweenChangeAndStepUp = 10;
+    public const int WindowsBetweenStepDowns = 3;
+    public const int BaseCeilingHoldWindows = 15;
+    public const int MaxCeilingHoldWindows = 300;
+    private const int WindowsToForgetFailures = 600;
+
     private readonly object _syncLock = new();
     private ClientMetricsSample? _lastSample;
     private int _consecutiveCleanWindows;
-    private DateTimeOffset _lastProfileChangeUtc = DateTimeOffset.MinValue;
-    private int _recentChangeCount;
-    private DateTimeOffset _changeWindowStartUtc = DateTimeOffset.MinValue;
-
-    // Estabilizadores anti-oscilação (ping-pong)
-    private static readonly TimeSpan MinimumTimeBetweenChanges = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan ChangeCooldownWindow = TimeSpan.FromSeconds(30);
-    private static readonly int MaxChangesPerCooldownWindow = 2;
+    private QualityProfileLevel? _ceiling;
+    private int _ceilingHoldWindows;
+    private int _windowsSinceStepDown;
+    private int _stepUpCooldownWindows;
+    private int _stepDownCooldownWindows;
 
     public QualityProfile CurrentProfile { get; private set; } = Profiles[QualityProfileLevel.Balanced];
     public QualityProfileLevel MaxAllowedProfile { get; set; } = QualityProfileLevel.Ultra;
@@ -42,9 +63,11 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
             CurrentProfile = Profiles[clamped];
             _lastSample = null;
             _consecutiveCleanWindows = 0;
-            _lastProfileChangeUtc = DateTimeOffset.MinValue;
-            _recentChangeCount = 0;
-            _changeWindowStartUtc = DateTimeOffset.MinValue;
+            _ceiling = null;
+            _ceilingHoldWindows = 0;
+            _windowsSinceStepDown = 0;
+            _stepUpCooldownWindows = 0;
+            _stepDownCooldownWindows = 0;
         }
     }
 
@@ -75,60 +98,55 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
             double lossRatio = totalPackets > 0 ? (double)deltaLost / totalPackets : 0.0;
             _lastSample = sample;
 
-                        // --- GUARD: Cooldown anti-oscilação ---
-                        DateTimeOffset now = DateTimeOffset.UtcNow;
-                        if (now - _lastProfileChangeUtc < MinimumTimeBetweenChanges)
-                        {
-                            return new QualityEvaluationResult(
-                                PreviousProfile: previousProfile,
-                                CurrentProfile: previousProfile,
-                                ProfileChanged: false,
-                                Reason: $"Aguardando cooldown ({MinimumTimeBetweenChanges.TotalSeconds:F0}s) após última mudança de perfil.");
-                        }
+            if (_stepUpCooldownWindows > 0) _stepUpCooldownWindows--;
+            if (_stepDownCooldownWindows > 0) _stepDownCooldownWindows--;
+            if (_windowsSinceStepDown < WindowsToForgetFailures)
+            {
+                _windowsSinceStepDown++;
+            }
+            else
+            {
+                _ceilingHoldWindows = 0; // 10 min sem falha: rede mudou, recomeca do zero
+            }
 
-                        // Janela deslizante de mudanças recentes
-                        if (now - _changeWindowStartUtc < ChangeCooldownWindow)
-                        {
-                            if (_recentChangeCount >= MaxChangesPerCooldownWindow)
-                            {
-                                return new QualityEvaluationResult(
-                                    PreviousProfile: previousProfile,
-                                    CurrentProfile: previousProfile,
-                                    ProfileChanged: false,
-                                    Reason: $"Limite de {MaxChangesPerCooldownWindow} mudanças em {ChangeCooldownWindow.TotalSeconds:F0}s atingido — aguardando estabilização.");
-                            }
-                        }
-                        else
-                        {
-                            // Janela expirou: reseta contador
-                            _recentChangeCount = 0;
-                            _changeWindowStartUtc = now;
-                        }
-
-                        // Degradação Imediata (com histerese: precisa de condição mais severa para descer)
-                        // Jitter WiFi doméstico varia 30-100ms naturalmente — só degrada se for SEVERO.
-                        bool isDegraded = lossRatio > 0.05 ||              // 5% perda (era 4%)
-                                          sample.RttMs > 200.0 ||
-                                          (sample.JitterMs > 180.0 && sample.RttMs > 100.0) ||  // era 150/80
-                                          sample.JitterMs > 300.0;         // era 250
+            // Jitter em Wi-Fi domestico varia 30-100 ms naturalmente (rajadas de
+            // quadros VP8): so degrada por jitter se for severo.
+            bool isDegraded = lossRatio > 0.05 ||
+                              sample.RttMs > 200.0 ||
+                              (sample.JitterMs > 180.0 && sample.RttMs > 100.0) ||
+                              sample.JitterMs > 300.0;
 
             if (isDegraded)
             {
                 _consecutiveCleanWindows = 0;
 
+                if (_stepDownCooldownWindows > 0)
+                {
+                    return new QualityEvaluationResult(
+                        PreviousProfile: previousProfile,
+                        CurrentProfile: previousProfile,
+                        ProfileChanged: false,
+                        Reason: "Rede degradada logo após uma redução; aguardando o efeito dela antes de reduzir de novo.");
+                }
+
                 if (CurrentProfile.Level > MinAllowedProfile)
                 {
                     var nextLevel = (QualityProfileLevel)((int)CurrentProfile.Level - 1);
                     CurrentProfile = Profiles[nextLevel];
+                    _ceiling = nextLevel;
+                    _ceilingHoldWindows = _ceilingHoldWindows == 0
+                        ? BaseCeilingHoldWindows
+                        : Math.Min(_ceilingHoldWindows * 2, MaxCeilingHoldWindows);
+                    _windowsSinceStepDown = 0;
+                    _stepDownCooldownWindows = WindowsBetweenStepDowns;
+                    _stepUpCooldownWindows = MinWindowsBetweenChangeAndStepUp;
 
-                    string reason = $"Degradação de rede (Perda: {lossRatio:P1}, RTT: {sample.RttMs:F0}ms, Jitter: {sample.JitterMs:F0}ms).";
                     result = new QualityEvaluationResult(
                         PreviousProfile: previousProfile,
                         CurrentProfile: CurrentProfile,
                         ProfileChanged: true,
-                        Reason: reason);
+                        Reason: $"Degradação de rede (Perda: {lossRatio:P1}, RTT: {sample.RttMs:F0}ms, Jitter: {sample.JitterMs:F0}ms).");
 
-                    RegisterChange(now);
                     handlerToInvoke = OnQualityProfileChanged;
                     goto InvokeAndReturn;
                 }
@@ -140,42 +158,56 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
                     Reason: "Rede degradada mas já no nível mínimo configurado.");
             }
 
-            // Promoção Progressiva (com histerese MAIOR para subir: 4 janelas, thresholds mais rigorosos)
-            // Subir precisa de rede VERDADEIRAMENTE limpa — perda 0%, RTT < 60, Jitter < 50
+            // Subir pede rede limpa de verdade: 0% perda, RTT < 60 ms, jitter < 50 ms.
             if (lossRatio == 0.0 && sample.RttMs < 60.0 && sample.JitterMs < 50.0)
             {
                 _consecutiveCleanWindows++;
 
-                if (_consecutiveCleanWindows >= 4)  // era 3
+                if (_consecutiveCleanWindows >= CleanWindowsToStepUp && CurrentProfile.Level < MaxAllowedProfile)
                 {
-                    _consecutiveCleanWindows = 0;
-
-                    if (CurrentProfile.Level < MaxAllowedProfile)
+                    var nextLevel = (QualityProfileLevel)((int)CurrentProfile.Level + 1);
+                    if (_ceiling is { } ceiling && nextLevel > ceiling && _windowsSinceStepDown < _ceilingHoldWindows)
                     {
-                        var nextLevel = (QualityProfileLevel)((int)CurrentProfile.Level + 1);
-                        CurrentProfile = Profiles[nextLevel];
-
-                        string reason = $"Rede estável por 4 janelas consecutivas (0% perda, RTT < 60ms, Jitter < 50ms). Promovendo qualidade.";
-                        result = new QualityEvaluationResult(
+                        // Contador limpo preservado: sobe assim que a espera acabar.
+                        return new QualityEvaluationResult(
                             PreviousProfile: previousProfile,
-                            CurrentProfile: CurrentProfile,
-                            ProfileChanged: true,
-                            Reason: reason);
-
-                        RegisterChange(now);
-                        handlerToInvoke = OnQualityProfileChanged;
-                        goto InvokeAndReturn;
+                            CurrentProfile: previousProfile,
+                            ProfileChanged: false,
+                            Reason: $"Rede estável, mas {nextLevel} perdeu pacotes há {_windowsSinceStepDown}s; novo teste em {_ceilingHoldWindows - _windowsSinceStepDown}s.");
                     }
+
+                    if (_stepUpCooldownWindows > 0)
+                    {
+                        return new QualityEvaluationResult(
+                            PreviousProfile: previousProfile,
+                            CurrentProfile: previousProfile,
+                            ProfileChanged: false,
+                            Reason: $"Rede estável; próxima promoção em {_stepUpCooldownWindows}s (intervalo mínimo entre mudanças).");
+                    }
+
+                    _consecutiveCleanWindows = 0;
+                    _ceiling = null; // teste acima do teto: se falhar de novo, a espera dobra
+                    _stepUpCooldownWindows = MinWindowsBetweenChangeAndStepUp;
+                    CurrentProfile = Profiles[nextLevel];
+
+                    result = new QualityEvaluationResult(
+                        PreviousProfile: previousProfile,
+                        CurrentProfile: CurrentProfile,
+                        ProfileChanged: true,
+                        Reason: $"Rede estável por {CleanWindowsToStepUp} janelas consecutivas (0% perda, RTT < 60ms, Jitter < 50ms). Promovendo qualidade.");
+
+                    handlerToInvoke = OnQualityProfileChanged;
+                    goto InvokeAndReturn;
                 }
 
                 return new QualityEvaluationResult(
                     PreviousProfile: previousProfile,
                     CurrentProfile: previousProfile,
                     ProfileChanged: false,
-                    Reason: $"Rede estável ({_consecutiveCleanWindows}/4 confirmações).");
+                    Reason: $"Rede estável ({Math.Min(_consecutiveCleanWindows, CleanWindowsToStepUp)}/{CleanWindowsToStepUp} confirmações).");
             }
 
-            // Rede intermediária: zera acumulador
+            // Rede intermediária: zera acumulador para prevenir oscilação
             _consecutiveCleanWindows = 0;
             return new QualityEvaluationResult(
                 PreviousProfile: previousProfile,
@@ -188,15 +220,5 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
 
         handlerToInvoke?.Invoke(result);
         return result;
-    }
-
-    private void RegisterChange(DateTimeOffset now)
-    {
-        _lastProfileChangeUtc = now;
-        _recentChangeCount++;
-        if (_changeWindowStartUtc == DateTimeOffset.MinValue)
-        {
-            _changeWindowStartUtc = now;
-        }
     }
 }
