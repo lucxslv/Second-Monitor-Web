@@ -603,7 +603,7 @@ function preencherResolucoes() {
   }
 }
 
-// "Novo monitor ao lado do PC" (Chromebook como monitor principal) usa sempre
+// "Novo monitor ao lado do PC" (Chromebook como segundo monitor) usa sempre
 // 1366 x 768: a configuração testada no Chromebook. Tamanhos maiores no monitor
 // virtual travavam o vídeo no primeiro quadro. A lista de resoluções vale só
 // para "duplicar um monitor do PC", onde 1080p funciona normalmente.
