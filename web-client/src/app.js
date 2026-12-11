@@ -3,6 +3,7 @@ import { SignalingClient } from './signaling-client.js';
 import { WebRtcReceiver } from './webrtc-receiver.js';
 import { classifyStreamHealth, parseWebRtcStatsReport } from './metrics-collector.js';
 import { RemoteInputController } from './input-controller.js';
+import { computeVideoLayout } from './input-coordinates.js';
 import {
   buildStartSessionPayload,
   computeNativeResolution,
@@ -609,9 +610,55 @@ function updatePlacementVisibility() {
 
 els.displaySelect.addEventListener('change', updatePlacementVisibility);
 
+// ---------- Encaixe do vídeo na tela ----------
+// O quadro chega com a largura completada até múltiplo de 16 (1366 de tela em
+// 1376); o agente diz qual é a parte útil. O vídeo é posicionado para que essa
+// parte preencha a tela e a sobra fique fora dela.
+let conteudoVideo = { width: 0, height: 0 };
+
+function ajustarVideo() {
+  const video = els.video;
+  const palco = video?.parentElement;
+  if (!video || !palco) return;
+  const caixa = palco.getBoundingClientRect();
+  const layout = computeVideoLayout(
+    caixa.width, caixa.height,
+    video.videoWidth, video.videoHeight,
+    conteudoVideo.width, conteudoVideo.height
+  );
+  if (!layout) {
+    // Sem quadro ainda: volta ao CSS padrão (contain).
+    for (const prop of ['left', 'top', 'width', 'height', 'objectFit', 'inset']) video.style[prop] = '';
+    return;
+  }
+  video.style.inset = 'auto';
+  video.style.left = `${layout.left}px`;
+  video.style.top = `${layout.top}px`;
+  video.style.width = `${layout.width}px`;
+  video.style.height = `${layout.height}px`;
+  video.style.objectFit = 'fill';
+}
+
+if (els.video) {
+  els.video.addEventListener('resize', ajustarVideo);          // tamanho do quadro mudou
+  els.video.addEventListener('loadedmetadata', ajustarVideo);
+}
+window.addEventListener('resize', ajustarVideo);
+document.addEventListener('fullscreenchange', ajustarVideo);
+// O palco também muda de tamanho sem a janela mudar (painel de ajustes).
+if (typeof ResizeObserver === 'function' && els.video?.parentElement) {
+  new ResizeObserver(ajustarVideo).observe(els.video.parentElement);
+}
+
 signaling.on('webrtc_offer', async (msg) => {
   try {
     const isRestart = shouldPerformIceRestart(msg);
+    if (Number(msg.videoContentWidth) > 0 && Number(msg.videoContentHeight) > 0) {
+      conteudoVideo = { width: Number(msg.videoContentWidth), height: Number(msg.videoContentHeight) };
+    } else if (!isRestart) {
+      conteudoVideo = { width: 0, height: 0 }; // agente antigo: o quadro inteiro é útil
+    }
+    ajustarVideo();
     if (!isRestart) {
       setStreamingUi(true);
       stateMachine.transitionTo(SessionStates.Negotiating, 'Received SDP offer from Windows Agent');

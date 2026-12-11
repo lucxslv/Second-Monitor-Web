@@ -516,6 +516,38 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         }
     }
 
+    /// <summary>
+    /// Repete a última coluna útil (<paramref name="contentWidth"/>) até a
+    /// largura codificada em Y, U e V.
+    /// </summary>
+    public static void PadRightEdge(byte[] i420, int contentWidth, int targetWidth, int targetHeight)
+    {
+        if (contentWidth <= 0 || contentWidth >= targetWidth)
+        {
+            return;
+        }
+
+        int ySize = targetWidth * targetHeight;
+        for (int y = 0; y < targetHeight; y++)
+        {
+            int row = y * targetWidth;
+            i420.AsSpan(row + contentWidth, targetWidth - contentWidth).Fill(i420[row + contentWidth - 1]);
+        }
+
+        int uvWidth = targetWidth >> 1;
+        int uvContent = contentWidth >> 1;
+        int uvHeight = targetHeight >> 1;
+        int uOffset = ySize;
+        int vOffset = ySize + (ySize >> 2);
+        for (int y = 0; y < uvHeight; y++)
+        {
+            int uRow = uOffset + y * uvWidth;
+            int vRow = vOffset + y * uvWidth;
+            i420.AsSpan(uRow + uvContent, uvWidth - uvContent).Fill(i420[uRow + uvContent - 1]);
+            i420.AsSpan(vRow + uvContent, uvWidth - uvContent).Fill(i420[vRow + uvContent - 1]);
+        }
+    }
+
     public static int CalculatePacedDelay(double targetFrameDurationMs, double elapsedWorkMs)
     {
         double remaining = targetFrameDurationMs - Math.Max(0.0, elapsedWorkMs);
@@ -602,8 +634,9 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
             }
         }
 
-        // Align dimensions to multiple of 16 for libvpx macroblocks and even chroma.
-        // O excedente e cortado; InputCommandChannel compensa as coordenadas.
+        // Largura codificada multipla de 16 (decodificadores de hardware dos
+        // Chromebooks congelavam com 1366); a sobra e preenchida por
+        // PadRightEdge e escondida pelo cliente. Ver VideoFrameGeometry.
         int encodeWidth = VideoFrameGeometry.AlignEncodeWidth(width);
         int encodeHeight = VideoFrameGeometry.AlignEncodeHeight(height);
         int i420Size = encodeWidth * encodeHeight * 3 / 2;
@@ -659,6 +692,11 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                 {
                     FastBgrToI420(frame.Buffer, i420Buffer, frame.Width, frame.Height, encodeWidth, encodeHeight, frame.Stride);
                 }
+
+                // Sobra à direita (1366 de tela em 1376 codificados): repete a
+                // última coluna. Fica fora da tela do cliente; sem isto o croma
+                // zerado (verde) vazava na borda pelo filtro do VP8.
+                PadRightEdge(i420Buffer, Math.Min(frame.Width, encodeWidth) & ~1, encodeWidth, encodeHeight);
 
                 // Keyframes: sob demanda (arranque, PLI/FIR do Chrome, stall reportado
                 // pelo cliente) e um periodico de seguranca a cada 2 s, com tamanho

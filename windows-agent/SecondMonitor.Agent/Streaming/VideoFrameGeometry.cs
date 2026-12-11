@@ -3,11 +3,12 @@ namespace SecondMonitor.Agent.Streaming;
 /// <summary>
 /// Tamanho do quadro que o encoder VP8 envia.
 ///
-/// O VP8 aceita qualquer largura/altura (o libvpx completa o macrobloco por
-/// dentro e o cabeçalho leva o tamanho exato), então só se exige número par
-/// por causa do croma 4:2:0. Antes a largura era alinhada a 16 e o excedente
-/// CORTADO: 1366 saía 1360 e a borda direita da tela do Chromebook ficava
-/// sem os últimos 6 px.
+/// A largura codificada é sempre múltipla de 16. O VP8 em si aceita 1366,
+/// mas decodificadores de hardware (Chromebooks) congelavam o vídeo com
+/// larguras assim (croma de 683 colunas, ímpar). Em vez de cortar o excesso
+/// (1366 -> 1360, perdendo a borda direita), a largura é COMPLETADA para cima
+/// (1366 -> 1376) repetindo a última coluna, e o cliente esconde a sobra.
+/// "Conteúdo" é a parte útil (a tela capturada); "codificado" inclui a sobra.
 /// </summary>
 public static class VideoFrameGeometry
 {
@@ -18,34 +19,45 @@ public static class VideoFrameGeometry
     public const int MaxWidth = 3840;
     public const int MaxHeight = 2400;
 
-    public static int AlignEncodeWidth(int width) => Math.Max(MinWidth, (width / 2) * 2);
+    public static int AlignEncodeWidth(int width) => Math.Max(MinWidth, ((width + 15) / 16) * 16);
 
     public static int AlignEncodeHeight(int height) => Math.Max(MinHeight, (height / 2) * 2);
 
+    /// <summary>Largura de conteúdo (sessão/captura): só par, por causa do croma 4:2:0.</summary>
+    public static int EvenWidth(int width) => Math.Max(MinWidth, (width / 2) * 2);
+
     /// <summary>
-    /// Fração da largura capturada que aparece no vídeo (1.0 = tudo).
+    /// Largura útil (a tela capturada) dentro do quadro codificado: 1366 de
+    /// conteúdo em 1376 codificados. Nunca passa do codificado.
     /// </summary>
-    public static double VisibleFractionX(int captureWidth)
+    public static int ContentWidth(int captureWidth) =>
+        Math.Min(AlignEncodeWidth(captureWidth), Math.Max(2, (captureWidth / 2) * 2));
+
+    public static int ContentHeight(int captureHeight) => AlignEncodeHeight(captureHeight);
+
+    /// <summary>
+    /// Quanto da largura codificada é sobra: normX vem relativo ao quadro
+    /// codificado e vira posição na tela multiplicado por isto (1376/1366).
+    /// 1.0 = sem sobra.
+    /// </summary>
+    public static double EncodedPerContentX(int captureWidth)
     {
         if (captureWidth <= 0)
         {
             return 1.0;
         }
 
-        return Math.Min(1.0, (double)AlignEncodeWidth(captureWidth) / captureWidth);
+        return (double)AlignEncodeWidth(captureWidth) / ContentWidth(captureWidth);
     }
 
-    /// <summary>
-    /// Fração da altura capturada que aparece no vídeo (1.0 = tudo).
-    /// </summary>
-    public static double VisibleFractionY(int captureHeight)
+    public static double EncodedPerContentY(int captureHeight)
     {
         if (captureHeight <= 0)
         {
             return 1.0;
         }
 
-        return Math.Min(1.0, (double)AlignEncodeHeight(captureHeight) / captureHeight);
+        return (double)AlignEncodeHeight(captureHeight) / ContentHeight(captureHeight);
     }
 
     /// <summary>
@@ -63,7 +75,7 @@ public static class VideoFrameGeometry
         int boxH = Math.Clamp(requestedHeight, MinHeight, MaxHeight);
         if (sourceWidth <= 0 || sourceHeight <= 0)
         {
-            return (AlignEncodeWidth(boxW), AlignEncodeHeight(boxH));
+            return (EvenWidth(boxW), AlignEncodeHeight(boxH));
         }
 
         // Proporções praticamente iguais (1366x768 é "16:9" com 0,05% de
@@ -73,13 +85,13 @@ public static class VideoFrameGeometry
         if (Math.Abs(aspectRatioDiff - 1.0) < 0.01)
         {
             return boxW >= sourceWidth && boxH >= sourceHeight
-                ? (AlignEncodeWidth(sourceWidth), AlignEncodeHeight(sourceHeight))
-                : (AlignEncodeWidth(boxW), AlignEncodeHeight(boxH));
+                ? (EvenWidth(sourceWidth), AlignEncodeHeight(sourceHeight))
+                : (EvenWidth(boxW), AlignEncodeHeight(boxH));
         }
 
         double scale = Math.Min(1.0, Math.Min((double)boxW / sourceWidth, (double)boxH / sourceHeight));
         int width = (int)Math.Round(sourceWidth * scale);
         int height = (int)Math.Round(sourceHeight * scale);
-        return (AlignEncodeWidth(width), AlignEncodeHeight(height));
+        return (EvenWidth(width), AlignEncodeHeight(height));
     }
 }

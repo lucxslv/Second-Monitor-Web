@@ -407,8 +407,9 @@ public sealed class InputCommandChannelTests
     [Fact]
     public async Task ProcessCommand_At1366Wide_RightEdgeOfVideoReachesTheLastColumnOfTheScreen()
     {
-        // 1366x768 vai inteiro no vídeo (antes saía 1360, cortando 6 px), então
-        // a borda direita do vídeo é a última coluna da tela.
+        // 1366x768 vai num quadro de 1376 (sobra à direita, escondida pelo
+        // cliente). A borda direita do que o cliente mostra é normX 1366/1376
+        // e precisa cair na última coluna da tela.
         var options = new AgentOptions();
         var (sessionManager, token, now) = await CreateConnectedSessionAsync(options, displayIndex: 0, width: 1366, height: 768);
         var capture = new FakeScreenCaptureSource();
@@ -419,7 +420,7 @@ public sealed class InputCommandChannelTests
         {
             SessionToken = token,
             Action = "mouse_move",
-            NormX = 1.0,
+            NormX = 1366.0 / 1376.0,
             NormY = 1.0,
         }, now).Accepted);
 
@@ -430,15 +431,38 @@ public sealed class InputCommandChannelTests
     }
 
     [Theory]
-    [InlineData(1366, 1366)]
-    [InlineData(1858, 1858)]
-    [InlineData(1365, 1364)]
+    [InlineData(1366, 1376)]
+    [InlineData(1360, 1360)]
+    [InlineData(1858, 1872)]
     [InlineData(1920, 1920)]
     [InlineData(200, 320)]
-    public void VideoFrameGeometry_AlignEncodeWidth_KeepsTheExactEvenWidthNothingCropped(int width, int expected)
+    public void VideoFrameGeometry_AlignEncodeWidth_PadsUpToMultipleOf16NeverCrops(int width, int expected)
     {
-        Assert.Equal(expected, SecondMonitor.Agent.Streaming.VideoFrameGeometry.AlignEncodeWidth(width));
-        Assert.InRange(SecondMonitor.Agent.Streaming.VideoFrameGeometry.VisibleFractionX(width), 0.0, 1.0);
+        int encoded = SecondMonitor.Agent.Streaming.VideoFrameGeometry.AlignEncodeWidth(width);
+        Assert.Equal(expected, encoded);
+        Assert.Equal(0, encoded % 16);
+        // A tela inteira cabe no quadro: nada cortado.
+        Assert.True(SecondMonitor.Agent.Streaming.VideoFrameGeometry.ContentWidth(width) <= encoded);
+        Assert.Equal(Math.Min(encoded, width), SecondMonitor.Agent.Streaming.VideoFrameGeometry.ContentWidth(width));
+    }
+
+    [Fact]
+    public void PadRightEdge_RepeatsTheLastColumnInEveryPlane()
+    {
+        // 6 de conteúdo em 16 codificados, 2 linhas.
+        const int w = 16, h = 2, content = 6;
+        byte[] i420 = new byte[w * h * 3 / 2];
+        for (int x = 0; x < content; x++) { i420[x] = (byte)(10 + x); i420[w + x] = (byte)(20 + x); }
+        int u = w * h, v = u + (w * h / 4);
+        for (int x = 0; x < content / 2; x++) { i420[u + x] = (byte)(100 + x); i420[v + x] = (byte)(200 + x); }
+
+        SecondMonitor.Agent.Networking.SipsorceryVideoStreamSession.PadRightEdge(i420, content, w, h);
+
+        Assert.All(i420.Skip(content).Take(w - content), b => Assert.Equal(15, b));
+        Assert.All(i420.Skip(w + content).Take(w - content), b => Assert.Equal(25, b));
+        Assert.All(i420.Skip(u + content / 2).Take(w / 2 - content / 2), b => Assert.Equal(102, b));
+        Assert.All(i420.Skip(v + content / 2).Take(w / 2 - content / 2), b => Assert.Equal(202, b));
+        Assert.Equal(10, i420[0]); // conteúdo intacto
     }
 
     [Theory]

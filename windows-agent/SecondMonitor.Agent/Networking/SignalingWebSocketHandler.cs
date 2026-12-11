@@ -96,6 +96,18 @@ public sealed class SignalingResponseEnvelope
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? VirtualDisplayActive { get; init; }
 
+    /// <summary>
+    /// Parte útil do quadro de vídeo (a tela capturada). O quadro pode ser mais
+    /// largo (múltiplo de 16); o cliente esconde a sobra à direita.
+    /// </summary>
+    [JsonPropertyName("videoContentWidth")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? VideoContentWidth { get; init; }
+
+    [JsonPropertyName("videoContentHeight")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? VideoContentHeight { get; init; }
+
     [JsonPropertyName("activeDisplayIndex")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? ActiveDisplayIndex { get; init; }
@@ -243,7 +255,9 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 ForceRelay = forceRelay,
                 ActiveDisplayIndex = _sessionManager.ActiveSession.DisplayIndex,
                 VirtualDisplayActive = _virtualDisplayController?.IsVirtualDisplayActive ?? false,
-                InputEnabled = _inputCommandChannel?.IsEnabled ?? true
+                InputEnabled = _inputCommandChannel?.IsEnabled ?? true,
+                VideoContentWidth = VideoFrameGeometry.ContentWidth(_sessionManager.ActiveSession.Width),
+                VideoContentHeight = VideoFrameGeometry.ContentHeight(_sessionManager.ActiveSession.Height)
             };
 
             await SendAsyncJsonToActiveSocket(offerEnvelope).ConfigureAwait(false);
@@ -703,6 +717,8 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                     Type = "webrtc_offer",
                     SessionId = lease.SessionId,
                     Sdp = offerSdp,
+                    VideoContentWidth = VideoFrameGeometry.ContentWidth(lease.Width),
+                    VideoContentHeight = VideoFrameGeometry.ContentHeight(lease.Height),
                     State = _sessionManager.CurrentState.ToString(),
                     InputEnabled = _inputCommandChannel?.IsEnabled ?? true,
                     VirtualDisplayActive = virtualDisplayActive,
