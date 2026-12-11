@@ -23,7 +23,9 @@ public sealed record StageMetricsSnapshot(
     [property: JsonPropertyName("renderedFps")] double? RenderedFps,
     [property: JsonPropertyName("framesDropped")] long? FramesDropped,
     [property: JsonPropertyName("agentCpuPercent")] double AgentCpuPercent,
-    [property: JsonPropertyName("agentMemoryMb")] double AgentMemoryMb);
+    [property: JsonPropertyName("agentMemoryMb")] double AgentMemoryMb,
+    [property: JsonPropertyName("presentedFps")] double? PresentedFps = null,
+    [property: JsonPropertyName("presentationRecoveries")] long? PresentationRecoveries = null);
 
 public sealed class PerformanceMetricsCollector
 {
@@ -171,7 +173,9 @@ public sealed class PerformanceMetricsCollector
                 client?.RenderedFps,
                 client?.FramesDropped,
                 cpuPercent,
-                memoryMb);
+                memoryMb,
+                client?.PresentedFps,
+                client?.PresentationRecoveries);
         }
 
         if (!string.IsNullOrWhiteSpace(_metricsLogDirectory))

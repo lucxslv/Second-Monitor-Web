@@ -18,11 +18,12 @@ if (OperatingSystem.IsWindows())
 // Saída em UTF-8: o painel (desktop-host) lê as linhas como UTF-8, e na página
 // de código do console toda linha com acento era descartada — sumiam
 // "Aceleração DXGI ... ATIVA", "Exceção em CaptureFrameAsync" etc.
+// Cada linha leva a hora: sem ela, não dava para casar o log com as métricas.
 try
 {
     var utf8 = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-    Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true });
-    Console.SetError(new StreamWriter(Console.OpenStandardError(), utf8) { AutoFlush = true });
+    Console.SetOut(new TimestampedTextWriter(new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true }));
+    Console.SetError(new TimestampedTextWriter(new StreamWriter(Console.OpenStandardError(), utf8) { AutoFlush = true }));
 }
 catch
 {

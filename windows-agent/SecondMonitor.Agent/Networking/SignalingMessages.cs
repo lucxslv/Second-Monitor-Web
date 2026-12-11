@@ -28,4 +28,8 @@ public sealed record ClientMetricsPayload(
     [property: JsonPropertyName("framesDecoded")] long? FramesDecoded = null,
     [property: JsonPropertyName("avgDecodeTimeMs")] double? AvgDecodeTimeMs = null,
     [property: JsonPropertyName("renderedFps")] double? RenderedFps = null,
-    [property: JsonPropertyName("framesDropped")] long? FramesDropped = null);
+    [property: JsonPropertyName("framesDropped")] long? FramesDropped = null,
+    // Quadros que o <video> do cliente PINTOU por segundo (requestVideoFrameCallback);
+    // renderedFps é o que o decoder entrega, e a tela podia parar com ele a 60.
+    [property: JsonPropertyName("presentedFps")] double? PresentedFps = null,
+    [property: JsonPropertyName("presentationRecoveries")] long? PresentationRecoveries = null);

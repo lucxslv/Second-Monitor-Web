@@ -464,19 +464,57 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
             bool canUseDirectBitBlt = (targetWidth == display.Width && targetHeight == display.Height)
                 || (display.Width >= targetWidth && display.Height >= targetHeight && Math.Abs(display.Width - targetWidth) <= 8 && display.Height == targetHeight);
 
+            int failedBlits = 0;
             while (!workerCt.IsCancellationRequested)
             {
                 try
                 {
-                    if (canUseDirectBitBlt)
-                    {
-                        BitBlt(hdcMem, 0, 0, targetWidth, targetHeight, hdcScreen, display.BoundsX, display.BoundsY, SRCCOPY);
-                    }
-                    else
-                    {
-                        StretchBlt(hdcMem, 0, 0, targetWidth, targetHeight, hdcScreen, display.BoundsX, display.BoundsY, display.Width, display.Height, SRCCOPY);
-                    }
+                    bool blitOk = canUseDirectBitBlt
+                        ? BitBlt(hdcMem, 0, 0, targetWidth, targetHeight, hdcScreen, display.BoundsX, display.BoundsY, SRCCOPY)
+                        : StretchBlt(hdcMem, 0, 0, targetWidth, targetHeight, hdcScreen, display.BoundsX, display.BoundsY, display.Width, display.Height, SRCCOPY);
                     GdiFlush();
+
+                    if (!blitOk)
+                    {
+                        // Antes o retorno era ignorado: depois de uma troca de desktop
+                        // (UAC, bloqueio) o BitBlt falhava para sempre e o último
+                        // quadro bom seguia indo ao Chromebook — imagem congelada.
+                        failedBlits++;
+                        if (failedBlits == 1 || failedBlits % 250 == 0)
+                        {
+                            Console.Error.WriteLine($"[capture] GDI: BitBlt falhando em {display.Name} ({failedBlits}x); reabrindo o desktop e o DC da tela");
+                        }
+
+                        if (failedBlits % 25 == 0)
+                        {
+                            ReleaseDC(IntPtr.Zero, hdcScreen);
+                            try
+                            {
+                                IntPtr desk = OpenInputDesktop(0, false, 0x01FF);
+                                if (desk != IntPtr.Zero)
+                                {
+                                    SetThreadDesktop(desk);
+                                    if (hInputDesk != IntPtr.Zero) CloseDesktop(hInputDesk);
+                                    hInputDesk = desk;
+                                }
+                            }
+                            catch
+                            {
+                                // Sem permissão para trocar de desktop: tenta só o DC novo.
+                            }
+
+                            hdcScreen = GetDC(IntPtr.Zero);
+                        }
+
+                        Thread.Sleep(10);
+                        continue;
+                    }
+
+                    if (failedBlits > 0)
+                    {
+                        Console.Error.WriteLine($"[capture] GDI: captura de {display.Name} voltou depois de {failedBlits} falhas");
+                        failedBlits = 0;
+                    }
 
                     lock (_bufferLock)
                     {

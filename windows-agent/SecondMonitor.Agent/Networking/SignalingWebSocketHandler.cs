@@ -182,6 +182,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     private WebSocket? _activeSocket;
     private long _lastClientPacketsLost;
     private long _lastClientFramesDropped;
+    private long _lastClientPresentationRecoveries;
     private long _lastClientFramesDecoded;
     private DateTimeOffset _lastStallKeyFrameTime = DateTimeOffset.MinValue;
     private int _requestedFps = 60;
@@ -662,6 +663,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
 
                 _lastClientPacketsLost = 0;
                 _lastClientFramesDropped = 0;
+                _lastClientPresentationRecoveries = 0;
                 var streamSession = _streamSessionFactory.CreateSession();
                 long generationId = lease.GenerationId;
 
@@ -816,9 +818,18 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             FramesDecoded: root.TryGetProperty("framesDecoded", out var fd) && fd.TryGetInt64(out long fdVal) ? fdVal : null,
             AvgDecodeTimeMs: root.TryGetProperty("avgDecodeTimeMs", out var ad) && ad.TryGetDouble(out double adVal) ? adVal : null,
             RenderedFps: root.TryGetProperty("renderedFps", out var rfps) && rfps.TryGetDouble(out double rfpsVal) ? rfpsVal : null,
-            FramesDropped: root.TryGetProperty("framesDropped", out var fdrop) && fdrop.TryGetInt64(out long fdropVal) ? fdropVal : null);
+            FramesDropped: root.TryGetProperty("framesDropped", out var fdrop) && fdrop.TryGetInt64(out long fdropVal) ? fdropVal : null,
+            PresentedFps: root.TryGetProperty("presentedFps", out var pfps) && pfps.ValueKind == JsonValueKind.Number && pfps.TryGetDouble(out double pfpsVal) ? pfpsVal : null,
+            PresentationRecoveries: root.TryGetProperty("presentationRecoveries", out var prec) && prec.ValueKind == JsonValueKind.Number && prec.TryGetInt64(out long precVal) ? precVal : null);
 
         _metricsCollector.UpdateClientStats(payload);
+
+        if (payload.PresentationRecoveries is long recoveries && recoveries > _lastClientPresentationRecoveries)
+        {
+            Console.Error.WriteLine($"[cliente] o navegador decodificava mas não exibia o vídeo; reanexado ({recoveries}x nesta sessão)");
+        }
+
+        _lastClientPresentationRecoveries = payload.PresentationRecoveries ?? _lastClientPresentationRecoveries;
 
         if (payload.PacketsLost.HasValue)
         {

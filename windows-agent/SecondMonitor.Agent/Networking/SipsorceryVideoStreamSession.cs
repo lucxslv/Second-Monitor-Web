@@ -646,7 +646,13 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                     : pendingFrame.AsTask().GetAwaiter().GetResult();
                 if (frame is null || _videoEncoderEndPoint is null)
                 {
+                    // Sem quadro, o relógio do ritmo volta para AGORA. Antes ele
+                    // avançava 16 ms a cada volta de ~1 ms: um segundo de quadros
+                    // nulos (captura se refazendo) empurrava o próximo quadro uns
+                    // 15 s para o futuro e o loop ficava girando parado — vídeo
+                    // congelado com a sessão "conectada".
                     SleepOrThrowIfCancelled(1, ct);
+                    nextFrameTimestamp = Stopwatch.GetTimestamp();
                     continue;
                 }
 
@@ -734,6 +740,13 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
 
                 // Pacing de alta resolução com Timer do Kernel Windows (< 0.2ms de desvio, zero CPU spin)
                 long now = Stopwatch.GetTimestamp();
+                if (nextFrameTimestamp - now > ticksPerFrame * 2)
+                {
+                    // Nunca esperar mais que um quadro: qualquer desvio do relógio
+                    // (mudança de fps no meio, quadro nulo) não pode virar pausa longa.
+                    nextFrameTimestamp = now + ticksPerFrame;
+                }
+
                 long remainingTicks = nextFrameTimestamp - now;
 
                 if (remainingTicks > 0)

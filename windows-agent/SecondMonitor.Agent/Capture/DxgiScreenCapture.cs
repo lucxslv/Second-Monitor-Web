@@ -120,14 +120,11 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     private int _sourceWidth;
     private int _sourceHeight;
 
-    // DXGI resources (Double-buffered async GPU ping-pong staging)
+    // DXGI: uma textura de staging, lida logo depois da cópia (ver ReadStagingFrame).
     private ID3D11Device? _d3dDevice;
     private ID3D11DeviceContext? _d3dContext;
     private IDXGIOutputDuplication? _duplication;
-    private ID3D11Texture2D? _stagingTexture0;
-    private ID3D11Texture2D? _stagingTexture1;
-    private int _stagingIndex;
-    private bool _hasStagedFrame;
+    private ID3D11Texture2D? _stagingTexture;
 
     // Cursor overlay resources
     private IntPtr _cursorHdc;
@@ -158,7 +155,31 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     private int _staleReinits;
     private long _statsTimestamp;
     private int _statsNewFrames;
+    private int _statsPointerOnly;
     private int _statsCalls;
+    private int _statsRecoveries;
+
+    // Vigia de DXGI parado no MEIO da sessão (ver DetectStall). Logs de
+    // produção: 10 s com "0 quadros novos" até o Windows mandar ACCESS_LOST,
+    // e o Chromebook recebendo a mesma imagem a 60 fps nesse tempo todo.
+    private const int CursorStallMs = 700;
+    private const int StaticCheckMs = 3000;
+    private const int StallCooldownMs = 2000;
+    private const double StaticMismatchThreshold = 0.03;
+    private long _lastUpdateTimestamp;
+    private long _lastStaticCheckTimestamp;
+    private long _lastStallRecoveryTimestamp;
+    private POINT _cursorAtLastUpdate;
+    private long _cursorMovedSinceUpdateTimestamp;
+    private readonly GdiScreenProbe _probe = new();
+
+    // Se o DXGI cair (troca de modo, tela do UAC), a captura vai para o GDI e
+    // volta a tentar o DXGI de tempos em tempos — antes ficava no GDI de vez.
+    private const int InitialDxgiRetryMs = 2000;
+    private const int MaxDxgiRetryMs = 30000;
+    private bool _dxgiEligible;
+    private int _dxgiRetryMs = InitialDxgiRetryMs;
+    private long _nextDxgiRetryTimestamp;
 
     public bool IsRunning => _isRunning;
 
@@ -185,17 +206,20 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
             _targetHeight = targetHeight > 0 ? targetHeight : chosen.Height;
 
             bool isVirtual = !chosen.IsPrimary || SecondMonitor.Agent.VirtualDisplay.Win32DisplayTopologyConfigurator.IsVirtualDisplayDevice(chosen.Name);
+            _dxgiEligible = !isVirtual;
+            _dxgiRetryMs = InitialDxgiRetryMs;
+            InitCursorResources();
             bool dxgiSuccess = !isVirtual && TryInitializeDxgi(chosen);
             if (dxgiSuccess)
             {
                 _useDxgi = true;
                 _isRunning = true;
-                InitCursorResources();
                 return;
             }
 
             Console.WriteLine($"[DxgiScreenCapture] Usando captura GDI acelerada (32-bit BGRA) para o display {chosen.Name} (índice {displayIndex}, Virtual={isVirtual}).");
             _useDxgi = false;
+            _nextDxgiRetryTimestamp = Stopwatch.GetTimestamp() + MsToTicks(_dxgiRetryMs);
         }
 
         await _fallbackCapture.StartAsync(chosen.Index, targetWidth, targetHeight, ct).ConfigureAwait(false);
@@ -240,6 +264,10 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                                 // Saída escolhida por FindOutput (nome > posição > 1a saída).
                                 if (a != wanted.Value.Adapter || o != wanted.Value.Output) continue;
 
+                                // Recomeço limpo: uma tentativa anterior que falhou no meio
+                                // não pode deixar device, duplicação ou textura para trás.
+                                CleanupDxgi();
+
                                 var resCreate = D3D11CreateDevice(
                                     adapter,
                                     DriverType.Unknown,
@@ -250,6 +278,7 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
 
                                 if (!resCreate.Success || _d3dDevice is null || _d3dContext is null)
                                 {
+                                    CleanupDxgi();
                                     continue;
                                 }
 
@@ -260,15 +289,16 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                                 }
                                 catch (Exception ex)
                                 {
-                                    Console.WriteLine($"[DxgiScreenCapture] Falha ao duplicar saída DXGI: {ex.Message}");
-                                    _d3dContext?.Dispose();
-                                    _d3dDevice?.Dispose();
-                                    _d3dContext = null;
-                                    _d3dDevice = null;
+                                    Console.Error.WriteLine($"[capture] falha ao duplicar a saída DXGI de {cleanName}: {ex.Message}");
+                                    CleanupDxgi();
                                     continue;
                                 }
 
-                                if (_duplication is null) continue;
+                                if (_duplication is null)
+                                {
+                                    CleanupDxgi();
+                                    continue;
+                                }
 
                                 _sourceWidth = oDesc.DesktopCoordinates.Right - oDesc.DesktopCoordinates.Left;
                                 _sourceHeight = oDesc.DesktopCoordinates.Bottom - oDesc.DesktopCoordinates.Top;
@@ -292,14 +322,15 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                                     BindFlags = BindFlags.None
                                 };
 
-                                _stagingTexture0 = _d3dDevice!.CreateTexture2D(stagingDesc);
-                                _stagingTexture1 = _d3dDevice!.CreateTexture2D(stagingDesc);
-                                _stagingIndex = 0;
-                                _hasStagedFrame = false;
-                                _initTimestamp = Stopwatch.GetTimestamp();
+                                _stagingTexture = _d3dDevice!.CreateTexture2D(stagingDesc);
+                                long now = Stopwatch.GetTimestamp();
+                                _initTimestamp = now;
                                 _framesSinceInit = 0;
+                                _lastUpdateTimestamp = now;
+                                _lastStaticCheckTimestamp = now;
+                                _cursorAtLastUpdate = CursorPosition(out _);
+                                _cursorMovedSinceUpdateTimestamp = 0;
                                 Console.Error.WriteLine($"[capture] DXGI ativo: {cleanName} ({_sourceWidth}x{_sourceHeight}) -> {_targetWidth}x{_targetHeight} (pedido {targetClean})");
-                                Console.WriteLine($"[DxgiScreenCapture] Aceleração DXGI Desktop Duplication (Double-Buffered) ATIVA: {cleanName} ({_sourceWidth}x{_sourceHeight}) -> Alvo: ({_targetWidth}x{_targetHeight})");
                                 return true;
                             }
                         }
@@ -331,296 +362,406 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
             return ValueTask.FromResult<RawFrame?>(null);
         }
 
-        if (!_useDxgi)
-        {
-            return _fallbackCapture.CaptureFrameAsync(ct);
-        }
-
         lock (_sync)
         {
-            if (!_isRunning || _duplication is null || _d3dContext is null || _stagingTexture0 is null || _stagingTexture1 is null || _selectedDisplay is null)
+            if (!_isRunning || _selectedDisplay is null)
             {
                 return ValueTask.FromResult<RawFrame?>(null);
             }
 
-            _statsCalls++;
-            if (Stopwatch.GetElapsedTime(_statsTimestamp).TotalSeconds >= StatsIntervalSeconds)
+            if (!_useDxgi && !TryReturnToDxgi())
             {
-                if (_statsTimestamp != 0)
-                {
-                    Console.Error.WriteLine($"[capture] {_selectedDisplay.Name} DXGI: {_statsNewFrames} quadros novos, {_statsCalls - _statsNewFrames} repetidos em {StatsIntervalSeconds} s");
-                }
-                _statsTimestamp = Stopwatch.GetTimestamp();
-                _statsNewFrames = 0;
-                _statsCalls = 0;
+                return _fallbackCapture.CaptureFrameAsync(ct);
             }
+
+            if (_duplication is null || _d3dContext is null || _stagingTexture is null)
+            {
+                return CachedFrame(Stopwatch.GetTimestamp());
+            }
+
+            long startTimestamp = Stopwatch.GetTimestamp();
+            LogStatsIfDue(startTimestamp);
+            _statsCalls++;
 
             if (_framesSinceInit == 0 && Stopwatch.GetElapsedTime(_initTimestamp).TotalMilliseconds > FirstFrameTimeoutMs)
             {
                 _staleReinits++;
                 Console.Error.WriteLine($"[capture] DXGI sem nenhum quadro em {FirstFrameTimeoutMs} ms ({_selectedDisplay.Name}); refazendo a captura ({_staleReinits}/{MaxStaleReinits})");
-                CleanupDxgi();
-                _selectedDisplay = RefreshDisplay(_selectedDisplay);
-                if (_staleReinits >= MaxStaleReinits || !TryInitializeDxgi(_selectedDisplay))
+                if (_staleReinits >= MaxStaleReinits || !RestartDxgi())
                 {
-                    Console.Error.WriteLine($"[capture] trocando para captura GDI ({_selectedDisplay.Name})");
-                    _useDxgi = false;
-                    _fallbackCapture.StartAsync(_selectedDisplay.Index, _targetWidth, _targetHeight, ct).GetAwaiter().GetResult();
-                    return _fallbackCapture.CaptureFrameAsync(ct);
+                    return SwitchToGdi(ct);
                 }
             }
 
-            long startTimestamp = Stopwatch.GetTimestamp();
-
             try
             {
-                // Polling não-bloqueante (0ms) para máxima fluidez a 60 FPS, ou 100ms no primeiro frame
+                // Polling não bloqueante (0 ms) a 60 fps; 100 ms só antes do primeiro quadro.
                 uint timeout = _lastFrameBuffer is null ? 100u : 0u;
-                var res = _duplication.AcquireNextFrame(timeout, out var frameInfo, out var desktopResource);
+                var res = _duplication!.AcquireNextFrame(timeout, out var frameInfo, out var desktopResource);
 
                 if (res.Success)
                 {
                     try
                     {
-                        if (desktopResource is not null)
-                        {
-                            var writeStaging = (_stagingIndex == 0) ? _stagingTexture0 : _stagingTexture1;
-                            var readStaging = _hasStagedFrame ? ((_stagingIndex == 0) ? _stagingTexture1 : _stagingTexture0) : writeStaging;
+                        _lastUpdateTimestamp = Stopwatch.GetTimestamp();
+                        _cursorAtLastUpdate = CursorPosition(out _);
+                        _cursorMovedSinceUpdateTimestamp = 0;
+                        _framesSinceInit++;
+                        _staleReinits = 0;
 
+                        // LastPresentTime 0 = só o cursor mudou; a imagem em cache já é a atual.
+                        if (desktopResource is not null && (frameInfo.LastPresentTime != 0 || _lastFrameBuffer is null))
+                        {
                             using (desktopResource)
                             {
                                 using var desktopTexture = desktopResource.QueryInterface<ID3D11Texture2D>();
-                                _d3dContext.CopyResource(writeStaging, desktopTexture);
+                                _d3dContext.CopyResource(_stagingTexture, desktopTexture);
                             }
 
-                            _hasStagedFrame = true;
-                            _stagingIndex = 1 - _stagingIndex;
-                            _framesSinceInit++;
                             _statsNewFrames++;
-                            _staleReinits = 0;
-
-                            MappedSubresource mapped;
-                            try
+                            var frame = ReadStagingFrame(startTimestamp);
+                            if (_fallbackCapture.IsRunning)
                             {
-                                // Leitura assíncrona desacoplada da GPU: MapFlags.DoNotWait retorna instantaneamente (< 0.1ms)
-                                mapped = _d3dContext.Map(readStaging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.DoNotWait);
-                            }
-                            catch (SharpGen.Runtime.SharpGenException sgEx) when (sgEx.ResultCode == Vortice.DXGI.ResultCode.WasStillDrawing)
-                            {
-                                if (_lastFrameBuffer is not null)
-                                {
-                                    byte[] cached = ArrayPool<byte>.Shared.Rent(_lastFrameBytes);
-                                    Buffer.BlockCopy(_lastFrameBuffer, 0, cached, 0, _lastFrameBytes);
-                                    DrawCursorOnBgra(cached, _targetWidth, _targetHeight, _lastFrameStride, _selectedDisplay);
-
-                                    double durationMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
-                                    return ValueTask.FromResult<RawFrame?>(new RawFrame(
-                                        cached,
-                                        _lastFrameBytes,
-                                        _targetWidth,
-                                        _targetHeight,
-                                        _lastFrameStride,
-                                        durationMs,
-                                        Stopwatch.GetTimestamp()));
-                                }
-
-                                mapped = _d3dContext.Map(readStaging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
+                                // O GDI só semeou o primeiro quadro; não pode ficar copiando a tela à toa.
+                                _ = _fallbackCapture.StopAsync();
                             }
 
-                            try
-                            {
-                                int outW = _targetWidth;
-                                int outH = _targetHeight;
-                                int packedStride = outW * 4;
-                                int totalBytes = packedStride * outH;
-                                byte[] buffer = ArrayPool<byte>.Shared.Rent(totalBytes);
-
-                                unsafe
-                                {
-                                    byte* pSrc = (byte*)mapped.DataPointer;
-                                    fixed (byte* pDst = buffer)
-                                    {
-                                        if (outW == _sourceWidth && outH == _sourceHeight)
-                                        {
-                                            if (mapped.RowPitch == packedStride)
-                                            {
-                                                Buffer.MemoryCopy(pSrc, pDst, totalBytes, totalBytes);
-                                            }
-                                            else
-                                            {
-                                                for (int y = 0; y < outH; y++)
-                                                {
-                                                    Buffer.MemoryCopy(pSrc + (y * mapped.RowPitch), pDst + (y * packedStride), packedStride, packedStride);
-                                                }
-                                            }
-                                        }
-                                        else
-                                        {
-                                            // Nearest-neighbor com buffer de linha reutilizável para resoluções customizadas (ex: 1366x768 no Chromebook)
-                                            if (_downscaleLineBuffer == null || _downscaleLineBuffer.Length < _sourceWidth)
-                                            {
-                                                _downscaleLineBuffer = new uint[_sourceWidth];
-                                            }
-
-                                            fixed (uint* pLineBuf = _downscaleLineBuffer)
-                                            {
-                                                long stepX = ((long)_sourceWidth << 16) / outW;
-                                                long stepY = ((long)_sourceHeight << 16) / outH;
-                                                int lastCopiedSrcY = -1;
-                                                int srcRowBytes = _sourceWidth * 4;
-
-                                                for (int y = 0; y < outH; y++)
-                                                {
-                                                    int srcY = (int)((y * stepY) >> 16);
-                                                    if (srcY >= _sourceHeight) srcY = _sourceHeight - 1;
-                                                    if (srcY != lastCopiedSrcY)
-                                                    {
-                                                        Buffer.MemoryCopy(pSrc + (srcY * mapped.RowPitch), pLineBuf, srcRowBytes, srcRowBytes);
-                                                        lastCopiedSrcY = srcY;
-                                                    }
-                                                    uint* pDstRow = (uint*)(pDst + (y * packedStride));
-
-                                                    long curX = 0;
-                                                    for (int x = 0; x < outW; x++)
-                                                    {
-                                                        int srcX = (int)(curX >> 16);
-                                                        if (srcX >= _sourceWidth) srcX = _sourceWidth - 1;
-                                                        pDstRow[x] = pLineBuf[srcX];
-                                                        curX += stepX;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Salva o frame limpo em cache ANTES de sobrepor o cursor para evitar fantasmas ou rastros
-                                UpdateLastFrameCache(buffer, totalBytes, packedStride);
-
-                                // Desenha cursor de mouse de hardware sobreposto ao buffer
-                                DrawCursorOnBgra(buffer, outW, outH, packedStride, _selectedDisplay);
-
-                                double durationMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
-                                return ValueTask.FromResult<RawFrame?>(new RawFrame(
-                                    buffer,
-                                    totalBytes,
-                                    outW,
-                                    outH,
-                                    packedStride,
-                                    durationMs,
-                                    Stopwatch.GetTimestamp()));
-                            }
-                            finally
-                            {
-                                _d3dContext.Unmap(readStaging, 0);
-                            }
+                            return ValueTask.FromResult<RawFrame?>(frame);
                         }
-                        else
-                        {
-                            // Desktop resource é nulo mas Acquire teve sucesso (atualização apenas do cursor/metadados).
-                            // Reutiliza o buffer em cache, sobrepõe o cursor na nova posição e retorna sem travar!
-                            if (_lastFrameBuffer is not null)
-                            {
-                                byte[] cached = ArrayPool<byte>.Shared.Rent(_lastFrameBytes);
-                                Buffer.BlockCopy(_lastFrameBuffer, 0, cached, 0, _lastFrameBytes);
-                                DrawCursorOnBgra(cached, _targetWidth, _targetHeight, _lastFrameStride, _selectedDisplay);
 
-                                double durationMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
-                                return ValueTask.FromResult<RawFrame?>(new RawFrame(
-                                    cached,
-                                    _lastFrameBytes,
-                                    _targetWidth,
-                                    _targetHeight,
-                                    _lastFrameStride,
-                                    durationMs,
-                                    Stopwatch.GetTimestamp()));
-                            }
-                        }
+                        desktopResource?.Dispose();
+                        _statsPointerOnly++;
                     }
                     finally
                     {
-                        // REGRA FUNDAMENTAL DO DXGI: Todo AcquireNextFrame bem-sucedido OBRIGATORIAMENTE deve chamar ReleaseFrame!
+                        // REGRA DO DXGI: todo AcquireNextFrame com sucesso exige ReleaseFrame.
                         _duplication.ReleaseFrame();
                     }
-                }
-                else if (res.Code == Vortice.DXGI.ResultCode.WaitTimeout.Code)
-                {
-                    // Desktop inalterado desde o último frame: repete o último frame instantaneamente com o cursor atualizado
-                    if (_lastFrameBuffer is not null)
-                    {
-                        byte[] cached = ArrayPool<byte>.Shared.Rent(_lastFrameBytes);
-                        Buffer.BlockCopy(_lastFrameBuffer, 0, cached, 0, _lastFrameBytes);
-                        DrawCursorOnBgra(cached, _targetWidth, _targetHeight, _lastFrameStride, _selectedDisplay);
-                        double durationMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
 
-                        return ValueTask.FromResult<RawFrame?>(new RawFrame(
-                            cached,
-                            _lastFrameBytes,
-                            _targetWidth,
-                            _targetHeight,
-                            _lastFrameStride,
-                            durationMs,
-                            Stopwatch.GetTimestamp()));
+                    return CachedFrame(startTimestamp);
+                }
+
+                if (res.Code == Vortice.DXGI.ResultCode.WaitTimeout.Code)
+                {
+                    if (_lastFrameBuffer is null)
+                    {
+                        return SeedFromGdi(ct);
+                    }
+
+                    string? stall = DetectStall();
+                    if (stall is not null)
+                    {
+                        _statsRecoveries++;
+                        _lastStallRecoveryTimestamp = Stopwatch.GetTimestamp();
+                        Console.Error.WriteLine($"[capture] DXGI parado em {_selectedDisplay.Name}: {stall}; refazendo a captura");
+                        if (!RestartDxgi())
+                        {
+                            return SwitchToGdi(ct);
+                        }
+                    }
+
+                    return CachedFrame(startTimestamp);
+                }
+
+                // Qualquer outro erro (AccessLost, InvalidCall, DeviceRemoved...): refaz a duplicação.
+                try { _duplication.ReleaseFrame(); } catch { }
+                Console.Error.WriteLine($"[capture] DXGI falhou ({res.Code:X8}); refazendo a captura de {_selectedDisplay.Name}");
+                if (!RestartDxgi())
+                {
+                    return SwitchToGdi(ct);
+                }
+
+                return CachedFrame(startTimestamp);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[capture] exceção na captura DXGI de {_selectedDisplay.Name}: {ex.GetType().Name}: {ex.Message}");
+            }
+
+            return CachedFrame(startTimestamp);
+        }
+    }
+
+    /// <summary>
+    /// Copia o quadro que ACABOU de chegar. Map sem DoNotWait espera a cópia da
+    /// GPU (~1 ms). O ping-pong antigo (duas texturas, DoNotWait) lia sempre o
+    /// quadro ANTERIOR: depois de uma mudança única (um clique, uma tecla)
+    /// seguida de tela parada, o Chromebook ficava com a imagem de antes do
+    /// clique até a próxima mudança — a tela parecia não responder.
+    /// </summary>
+    private unsafe RawFrame ReadStagingFrame(long startTimestamp)
+    {
+        var mapped = _d3dContext!.Map(_stagingTexture!, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
+        try
+        {
+            int outW = _targetWidth;
+            int outH = _targetHeight;
+            int packedStride = outW * 4;
+            int totalBytes = packedStride * outH;
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(totalBytes);
+
+            byte* pSrc = (byte*)mapped.DataPointer;
+            fixed (byte* pDst = buffer)
+            {
+                if (outW == _sourceWidth && outH == _sourceHeight)
+                {
+                    if (mapped.RowPitch == packedStride)
+                    {
+                        Buffer.MemoryCopy(pSrc, pDst, totalBytes, totalBytes);
                     }
                     else
                     {
-                        // Se o primeiro frame do DXGI deu timeout antes de receber pixels, usa fallback para semear o cache
-                        if (!_fallbackCapture.IsRunning && _selectedDisplay is not null)
+                        for (int y = 0; y < outH; y++)
                         {
-                            _fallbackCapture.StartAsync(_selectedDisplay.Index, _targetWidth, _targetHeight, ct).GetAwaiter().GetResult();
-                        }
-                        var initialFallback = _fallbackCapture.CaptureFrameAsync(ct).GetAwaiter().GetResult();
-                        if (initialFallback is not null)
-                        {
-                            UpdateLastFrameCache(initialFallback.Buffer, initialFallback.DataLength, initialFallback.Stride);
-                            return ValueTask.FromResult<RawFrame?>(initialFallback);
+                            Buffer.MemoryCopy(pSrc + (y * mapped.RowPitch), pDst + (y * packedStride), packedStride, packedStride);
                         }
                     }
                 }
                 else
                 {
-                    // Qualquer erro de DXGI (AccessLost, InvalidCall, DeviceReset, etc.)
-                    // Tenta ReleaseFrame caso tenha ficado preso:
-                    try { _duplication.ReleaseFrame(); } catch { }
-
-                    Console.Error.WriteLine($"[capture] DXGI falhou ({res.Code:X8}); refazendo a captura de {_selectedDisplay.Name}");
-                    CleanupDxgi();
-                    // O arranjo de monitores pode ter mudado (monitor virtual
-                    // entrou/saiu): posição e tamanho atuais, não os do início.
-                    _selectedDisplay = RefreshDisplay(_selectedDisplay);
-                    if (!TryInitializeDxgi(_selectedDisplay))
+                    // Nearest-neighbor com buffer de linha reutilizável (ex.: 1920x1080 -> 1366x768).
+                    // FrameSampling.SourceIndex repete esta conta para a checagem de DXGI parado.
+                    if (_downscaleLineBuffer == null || _downscaleLineBuffer.Length < _sourceWidth)
                     {
-                        _useDxgi = false;
-                        _fallbackCapture.StartAsync(_selectedDisplay.Index, _targetWidth, _targetHeight, ct).GetAwaiter().GetResult();
-                        return _fallbackCapture.CaptureFrameAsync(ct);
+                        _downscaleLineBuffer = new uint[_sourceWidth];
                     }
 
-                    if (_lastFrameBuffer is not null)
+                    fixed (uint* pLineBuf = _downscaleLineBuffer)
                     {
-                        byte[] cached = ArrayPool<byte>.Shared.Rent(_lastFrameBytes);
-                        Buffer.BlockCopy(_lastFrameBuffer, 0, cached, 0, _lastFrameBytes);
-                        DrawCursorOnBgra(cached, _targetWidth, _targetHeight, _lastFrameStride, _selectedDisplay);
-                        double durationMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+                        long stepX = ((long)_sourceWidth << 16) / outW;
+                        long stepY = ((long)_sourceHeight << 16) / outH;
+                        int lastCopiedSrcY = -1;
+                        int srcRowBytes = _sourceWidth * 4;
 
-                        return ValueTask.FromResult<RawFrame?>(new RawFrame(
-                            cached,
-                            _lastFrameBytes,
-                            _targetWidth,
-                            _targetHeight,
-                            _lastFrameStride,
-                            durationMs,
-                            Stopwatch.GetTimestamp()));
+                        for (int y = 0; y < outH; y++)
+                        {
+                            int srcY = (int)((y * stepY) >> 16);
+                            if (srcY >= _sourceHeight) srcY = _sourceHeight - 1;
+                            if (srcY != lastCopiedSrcY)
+                            {
+                                Buffer.MemoryCopy(pSrc + (srcY * mapped.RowPitch), pLineBuf, srcRowBytes, srcRowBytes);
+                                lastCopiedSrcY = srcY;
+                            }
+
+                            uint* pDstRow = (uint*)(pDst + (y * packedStride));
+                            long curX = 0;
+                            for (int x = 0; x < outW; x++)
+                            {
+                                int srcX = (int)(curX >> 16);
+                                if (srcX >= _sourceWidth) srcX = _sourceWidth - 1;
+                                pDstRow[x] = pLineBuf[srcX];
+                                curX += stepX;
+                            }
+                        }
                     }
                 }
             }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[DxgiScreenCapture] Exceção em CaptureFrameAsync: {ex.Message}");
-            }
 
-            return ValueTask.FromResult<RawFrame?>(null);
+            // Cache limpo ANTES do cursor, para não deixar rastro dele.
+            UpdateLastFrameCache(buffer, totalBytes, packedStride);
+            DrawCursorOnBgra(buffer, outW, outH, packedStride, _selectedDisplay!);
+
+            return new RawFrame(
+                buffer,
+                totalBytes,
+                outW,
+                outH,
+                packedStride,
+                Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds,
+                Stopwatch.GetTimestamp());
+        }
+        finally
+        {
+            _d3dContext.Unmap(_stagingTexture!, 0);
         }
     }
+
+    /// <summary>Último quadro em cache com o cursor na posição atual.</summary>
+    private ValueTask<RawFrame?> CachedFrame(long startTimestamp)
+    {
+        if (_lastFrameBuffer is null || _selectedDisplay is null)
+        {
+            return ValueTask.FromResult<RawFrame?>(null);
+        }
+
+        byte[] cached = ArrayPool<byte>.Shared.Rent(_lastFrameBytes);
+        Buffer.BlockCopy(_lastFrameBuffer, 0, cached, 0, _lastFrameBytes);
+        DrawCursorOnBgra(cached, _targetWidth, _targetHeight, _lastFrameStride, _selectedDisplay);
+
+        return ValueTask.FromResult<RawFrame?>(new RawFrame(
+            cached,
+            _lastFrameBytes,
+            _targetWidth,
+            _targetHeight,
+            _lastFrameStride,
+            Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds,
+            Stopwatch.GetTimestamp()));
+    }
+
+    /// <summary>
+    /// O DXGI às vezes para de entregar quadros sem erro nenhum, e o agente
+    /// reenviava a mesma imagem a 60 fps. Dois sinais de que ele travou, sem
+    /// refazer a captura à toa numa tela parada de verdade:
+    ///  1. o cursor andou neste monitor e nada chegou (o DXGI sempre avisa
+    ///     quando o cursor anda — a atualização vem em um ou dois quadros);
+    ///  2. depois de 3 s de silêncio, uma foto GDI da tela diferente do
+    ///     último quadro enviado (um vídeo tocando, por exemplo).
+    /// </summary>
+    private string? DetectStall()
+    {
+        if (_selectedDisplay is null || _lastFrameBuffer is null ||
+            Stopwatch.GetElapsedTime(_lastStallRecoveryTimestamp).TotalMilliseconds < StallCooldownMs)
+        {
+            return null;
+        }
+
+        long now = Stopwatch.GetTimestamp();
+        double idleMs = Stopwatch.GetElapsedTime(_lastUpdateTimestamp, now).TotalMilliseconds;
+
+        var cursor = CursorPosition(out bool cursorShowing);
+        bool cursorMoved = cursor.x != _cursorAtLastUpdate.x || cursor.y != _cursorAtLastUpdate.y;
+        if (cursorMoved && cursorShowing && (IsOnDisplay(cursor) || IsOnDisplay(_cursorAtLastUpdate)))
+        {
+            if (_cursorMovedSinceUpdateTimestamp == 0)
+            {
+                _cursorMovedSinceUpdateTimestamp = now;
+            }
+            else if (Stopwatch.GetElapsedTime(_cursorMovedSinceUpdateTimestamp, now).TotalMilliseconds >= CursorStallMs)
+            {
+                return $"o cursor andou e nada chegou em {idleMs:F0} ms";
+            }
+        }
+
+        if (idleMs < StaticCheckMs ||
+            Stopwatch.GetElapsedTime(_lastStaticCheckTimestamp, now).TotalMilliseconds < StaticCheckMs)
+        {
+            return null;
+        }
+
+        _lastStaticCheckTimestamp = now;
+        double mismatch = _probe.CompareWithScreen(
+            _selectedDisplay, _sourceWidth, _sourceHeight,
+            _lastFrameBuffer, _lastFrameBytes, _targetWidth, _targetHeight, _lastFrameStride);
+        return mismatch >= StaticMismatchThreshold
+            ? $"a tela mudou ({mismatch:P0} dos pontos conferidos) e nada chegou em {idleMs:F0} ms"
+            : null;
+    }
+
+    private bool RestartDxgi()
+    {
+        CleanupDxgi();
+        // O arranjo de monitores pode ter mudado (monitor virtual entrou/saiu):
+        // posição e tamanho atuais, não os do início.
+        _selectedDisplay = RefreshDisplay(_selectedDisplay!);
+        return TryInitializeDxgi(_selectedDisplay);
+    }
+
+    private ValueTask<RawFrame?> SwitchToGdi(CancellationToken ct)
+    {
+        CleanupDxgi();
+        _useDxgi = false;
+        _nextDxgiRetryTimestamp = Stopwatch.GetTimestamp() + MsToTicks(_dxgiRetryMs);
+        Console.Error.WriteLine($"[capture] usando captura GDI em {_selectedDisplay!.Name}; o DXGI volta a ser tentado em {_dxgiRetryMs / 1000} s");
+        try
+        {
+            if (!_fallbackCapture.IsRunning)
+            {
+                _fallbackCapture.StartAsync(_selectedDisplay.Index, _targetWidth, _targetHeight, ct).GetAwaiter().GetResult();
+            }
+
+            return _fallbackCapture.CaptureFrameAsync(ct);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[capture] GDI também falhou em {_selectedDisplay.Name}: {ex.Message}");
+            return CachedFrame(Stopwatch.GetTimestamp());
+        }
+    }
+
+    /// <summary>
+    /// Estando no GDI por uma falha passageira do DXGI (troca de modo, tela do
+    /// UAC), tenta voltar ao DXGI com espera crescente (2 s, 4 s... até 30 s).
+    /// </summary>
+    private bool TryReturnToDxgi()
+    {
+        if (!_dxgiEligible || Stopwatch.GetTimestamp() < _nextDxgiRetryTimestamp)
+        {
+            return false;
+        }
+
+        if (!RestartDxgi())
+        {
+            _dxgiRetryMs = Math.Min(_dxgiRetryMs * 2, MaxDxgiRetryMs);
+            _nextDxgiRetryTimestamp = Stopwatch.GetTimestamp() + MsToTicks(_dxgiRetryMs);
+            return false;
+        }
+
+        Console.Error.WriteLine($"[capture] de volta ao DXGI em {_selectedDisplay!.Name}");
+        _useDxgi = true;
+        _dxgiRetryMs = InitialDxgiRetryMs;
+        return true;
+    }
+
+    /// <summary>O primeiro AcquireNextFrame deu timeout antes de qualquer pixel: semeia o cache pelo GDI.</summary>
+    private ValueTask<RawFrame?> SeedFromGdi(CancellationToken ct)
+    {
+        if (!_fallbackCapture.IsRunning)
+        {
+            _fallbackCapture.StartAsync(_selectedDisplay!.Index, _targetWidth, _targetHeight, ct).GetAwaiter().GetResult();
+        }
+
+        var seed = _fallbackCapture.CaptureFrameAsync(ct).GetAwaiter().GetResult();
+        if (seed is not null)
+        {
+            UpdateLastFrameCache(seed.Buffer, seed.DataLength, seed.Stride);
+        }
+
+        return ValueTask.FromResult(seed);
+    }
+
+    private void LogStatsIfDue(long now)
+    {
+        if (_statsTimestamp != 0 && Stopwatch.GetElapsedTime(_statsTimestamp, now).TotalSeconds < StatsIntervalSeconds)
+        {
+            return;
+        }
+
+        if (_statsTimestamp != 0 && _selectedDisplay is not null)
+        {
+            int repeated = Math.Max(0, _statsCalls - _statsNewFrames - _statsPointerOnly);
+            string recoveries = _statsRecoveries > 0 ? $", {_statsRecoveries} travamento(s) recuperado(s)" : string.Empty;
+            Console.Error.WriteLine($"[capture] {_selectedDisplay.Name} DXGI: {_statsNewFrames} quadros novos, {_statsPointerOnly} só do cursor, {repeated} repetidos em {StatsIntervalSeconds} s{recoveries}");
+        }
+
+        _statsTimestamp = now;
+        _statsNewFrames = 0;
+        _statsPointerOnly = 0;
+        _statsCalls = 0;
+        _statsRecoveries = 0;
+    }
+
+    private static POINT CursorPosition(out bool showing)
+    {
+        var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+        if (!GetCursorInfo(ref ci))
+        {
+            showing = false;
+            return default;
+        }
+
+        showing = (ci.flags & CURSOR_SHOWING) != 0;
+        return ci.ptScreenPos;
+    }
+
+    private bool IsOnDisplay(POINT p)
+    {
+        var d = _selectedDisplay;
+        return d is not null &&
+               p.x >= d.BoundsX && p.x < d.BoundsX + d.Width &&
+               p.y >= d.BoundsY && p.y < d.BoundsY + d.Height;
+    }
+
+    private static long MsToTicks(int ms) => Stopwatch.Frequency * ms / 1000;
 
     private void UpdateLastFrameCache(byte[] buffer, int totalBytes, int stride)
     {
@@ -829,19 +970,18 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
         _downscaleLineBuffer = null;
         _staleReinits = 0;
         _statsTimestamp = 0;
+        _lastStallRecoveryTimestamp = 0;
+        _dxgiEligible = false;
 
         CleanupDxgi();
         CleanupCursorResources();
+        _probe.Release();
     }
 
     private void CleanupDxgi()
     {
-        _stagingTexture0?.Dispose();
-        _stagingTexture0 = null;
-        _stagingTexture1?.Dispose();
-        _stagingTexture1 = null;
-        _stagingIndex = 0;
-        _hasStagedFrame = false;
+        _stagingTexture?.Dispose();
+        _stagingTexture = null;
 
         _duplication?.Dispose();
         _duplication = null;
