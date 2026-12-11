@@ -108,6 +108,18 @@ public sealed class PressedInputStateTracker
             released++;
         }
 
+        // Soltura forçada (foco perdido no cliente, sessão caiu, controle
+        // desligado) nunca é a pessoa apertando Alt/Windows de propósito. Sem
+        // nada entre o "down" e o "up", o Windows trata como toque isolado:
+        // Alt ativa o menu da janela e Windows abre o Iniciar — era o que o
+        // Alt+Tab do Chromebook deixava para trás no PC. Uma tecla sem função
+        // no meio desfaz isso (a mesma "menu mask key" do AutoHotkey).
+        if (keysToRelease.Any(k => IsMenuActivatingModifier(k.Key)))
+        {
+            sender.SendKey(VkMenuMask, isExtended: false, isDown: true);
+            sender.SendKey(VkMenuMask, isExtended: false, isDown: false);
+        }
+
         foreach ((ushort vk, bool isExtended) in keysToRelease)
         {
             sender.SendKey(vk, isExtended, isDown: false);
@@ -116,6 +128,13 @@ public sealed class PressedInputStateTracker
 
         return released;
     }
+
+    /// <summary>VK 0xE8: não atribuído no Windows; nenhum app reage a ele.</summary>
+    public const ushort VkMenuMask = 0xE8;
+
+    private static bool IsMenuActivatingModifier(ushort vk) =>
+        vk is 0x12 /* VK_MENU */ or 0xA4 /* VK_LMENU */ or 0xA5 /* VK_RMENU */
+            or 0x5B /* VK_LWIN */ or 0x5C /* VK_RWIN */;
 
     public int ReleaseIfIdleExceeded(ILowLevelInputSender sender, DateTimeOffset nowUtc, TimeSpan maxIdle)
     {

@@ -16,6 +16,18 @@ const BUTTON_BITS = {
 // Um "dente" da roda do mouse vale 120 no Windows (WHEEL_DELTA). O Chrome
 // informa o dente em wheelDeltaX/Y ja nessa escala.
 const WHEEL_NOTCH = 120;
+
+// Alt e Windows/Busca sao o comeco dos atalhos do proprio Chromebook
+// (Alt+Tab, Busca = inicializador). Sem o Keyboard Lock o sistema rouba a
+// segunda tecla e a pagina so ve o modificador: enviado na hora, ele chegava
+// sozinho ao PC (menu da janela, menu Iniciar). Por isso ficam retidos ate a
+// tecla seguinte provar que o atalho e para o PC.
+const DEFERRED_MODIFIERS = new Map([
+  ['AltLeft', 'altKey'],
+  ['AltRight', 'altKey'],
+  ['MetaLeft', 'metaKey'],
+  ['MetaRight', 'metaKey']
+]);
 const PIXEL_WHEEL_GAIN = 3.5;     // touchpad (deltas em px, sem dente)
 
 /**
@@ -99,6 +111,8 @@ export class RemoteInputController {
   #lastTap = null;              // { atMs, clientX, clientY, normX, normY }
   #pendingMove = null;
   #pendingMoveTimer = null;
+  #keyboardLocked = false;      // Keyboard Lock ativo: o sistema nao rouba atalhos
+  #deferredModifiers = new Set(); // Alt/Meta apertados aqui e ainda nao enviados
 
   constructor({
     getSessionToken,
@@ -116,6 +130,31 @@ export class RemoteInputController {
 
   get isEnabled() {
     return this.#enabled;
+  }
+
+  get isKeyboardLocked() {
+    return this.#keyboardLocked;
+  }
+
+  // Com o Keyboard Lock (tela cheia) todas as teclas chegam a pagina, entao
+  // nada precisa ser retido.
+  setKeyboardLocked(locked) {
+    this.#keyboardLocked = Boolean(locked);
+    if (this.#keyboardLocked) {
+      this.#deferredModifiers.clear();
+    }
+  }
+
+  // Envia os modificadores retidos que AINDA estao apertados (segundo o
+  // evento atual) e descarta os que o sistema engoliu.
+  #flushDeferredModifiers(ev, now) {
+    if (this.#deferredModifiers.size === 0) return;
+    for (const code of Array.from(this.#deferredModifiers)) {
+      this.#deferredModifiers.delete(code);
+      const flag = DEFERRED_MODIFIERS.get(code);
+      if (ev && ev[flag] === false) continue; // ja foi solto fora da pagina
+      this.sendInputAction('key_down', { code }, now, true);
+    }
   }
 
   get transportName() {
@@ -206,6 +245,9 @@ export class RemoteInputController {
   }
 
   sendReleaseAll(nowMs = Date.now()) {
+    // Modificador retido e nunca enviado: o PC nem sabe dele. Ex.: Alt+Tab do
+    // Chromebook tira o foco da pagina; o Alt some daqui sem tocar o PC.
+    this.#deferredModifiers.clear();
     this.#pressedMouseButtons.clear();
     for (const t of this.#touchPointers.values()) {
       if (t.longPressTimer) clearTimeout(t.longPressTimer);
@@ -477,6 +519,7 @@ export class RemoteInputController {
       // levaria o cursor de volta a uma posicao antiga com o botao apertado:
       // o clique virava um micro-arrasto (selecao de texto, slider, janela).
       this.#clearPendingMove();
+      this.#flushDeferredModifiers(ev, now); // Alt+clique / Win+clique
       const button = BUTTON_MAP[ev.button] || 'left';
       this.#pressedMouseButtons.add(button);
       this.sendInputAction('mouse_down', { button, normX, normY }, now, true);
@@ -754,6 +797,8 @@ export class RemoteInputController {
 
       const { deltaX, deltaY } = computeWheelDelta(ev);
       if (deltaX !== 0 || deltaY !== 0) {
+        this.#flushDeferredModifiers(ev, Date.now()); // Alt+roda
+
         this.sendInputAction('mouse_wheel', { deltaX, deltaY }, Date.now(), false);
       }
     }, { passive: false });
@@ -762,17 +807,40 @@ export class RemoteInputController {
       if (!this.#enabled || !this.#isSessionConnected()) return;
       if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT')) return;
       ev.preventDefault();
+      const now = Date.now();
+
+      if (!this.#keyboardLocked && DEFERRED_MODIFIERS.has(ev.code)) {
+        // Retido (ver DEFERRED_MODIFIERS). Repeticoes do modificador nao
+        // fazem falta ao Windows.
+        if (!ev.repeat) this.#deferredModifiers.add(ev.code);
+        return;
+      }
+
+      // Outra tecla com Alt/Meta seguro: o atalho e para o PC.
+      this.#flushDeferredModifiers(ev, now);
       // Repeticoes tambem vao: o Windows NAO repete sozinho uma tecla injetada
       // por SendInput (quem repete e o teclado fisico). Sem isto, segurar
       // Backspace/setas no Chromebook agia uma vez so.
-      this.sendInputAction('key_down', { code: ev.code }, Date.now(), true);
+      this.sendInputAction('key_down', { code: ev.code }, now, true);
     });
 
     win.addEventListener('keyup', (ev) => {
       if (!this.#isSessionConnected()) return;
       if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT')) return;
       ev.preventDefault();
-      this.sendInputAction('key_up', { code: ev.code }, Date.now(), true);
+      const now = Date.now();
+
+      if (this.#deferredModifiers.delete(ev.code)) {
+        // Alt/Meta apertado e solto sozinho dentro da pagina: foi intencional
+        // (ex.: Alt para abrir o menu do app). Vai inteiro para o PC.
+        if (this.#enabled) {
+          this.sendInputAction('key_down', { code: ev.code }, now, true);
+          this.sendInputAction('key_up', { code: ev.code }, now, true);
+        }
+        return;
+      }
+
+      this.sendInputAction('key_up', { code: ev.code }, now, true);
     });
 
     win.addEventListener('blur', () => {

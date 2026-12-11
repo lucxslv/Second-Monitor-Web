@@ -750,3 +750,61 @@ test('app.js never declares the same function twice (the last one would silently
   const duplicates = names.filter((name, i) => names.indexOf(name) !== i);
   assert.deepEqual(duplicates, []);
 });
+
+function createKeyboardHarness() {
+  const { sent, listeners, video, controller } = createTouchHarness();
+  const key = (type, code, mods = {}) => listeners['win_' + type]({
+    preventDefault: () => {}, code, repeat: false, target: null,
+    altKey: false, metaKey: false, ctrlKey: false, shiftKey: false, ...mods
+  });
+  const keys = () => sent.filter((m) => m.action === 'key_down' || m.action === 'key_up')
+    .map((m) => `${m.action === 'key_down' ? '+' : '-'}${m.code}`);
+  return { sent, listeners, video, controller, key, keys };
+}
+
+test('Alt+Tab handled by the Chromebook never reaches the PC: the lone Alt is dropped when focus leaves', () => {
+  const { listeners, key, keys } = createKeyboardHarness();
+  key('keydown', 'AltLeft', { altKey: true });
+  // O ChromeOS fica com o Tab e tira o foco da pagina.
+  listeners.win_blur();
+  assert.deepEqual(keys(), [], 'nenhuma tecla chega ao PC');
+});
+
+test('Alt+F4 typed inside the page still goes to the PC with Alt pressed first', () => {
+  const { key, keys } = createKeyboardHarness();
+  key('keydown', 'AltLeft', { altKey: true });
+  key('keydown', 'F4', { altKey: true });
+  key('keyup', 'F4', { altKey: true });
+  key('keyup', 'AltLeft');
+  assert.deepEqual(keys(), ['+AltLeft', '+F4', '-F4', '-AltLeft']);
+});
+
+test('a lone Alt tap inside the page is delivered whole (menu of the PC app)', () => {
+  const { key, keys } = createKeyboardHarness();
+  key('keydown', 'AltLeft', { altKey: true });
+  key('keyup', 'AltLeft');
+  assert.deepEqual(keys(), ['+AltLeft', '-AltLeft']);
+});
+
+test('a held Alt that the system already released is not resurrected by the next key', () => {
+  const { key, keys } = createKeyboardHarness();
+  // Busca (Meta) abriu o inicializador do Chromebook e engoliu o keyup.
+  key('keydown', 'MetaLeft', { metaKey: true });
+  key('keydown', 'KeyA'); // metaKey false: o Meta ja nao esta apertado
+  assert.deepEqual(keys(), ['+KeyA']);
+});
+
+test('with Keyboard Lock active (fullscreen) Alt goes to the PC immediately, as before', () => {
+  const { controller, key, keys } = createKeyboardHarness();
+  controller.setKeyboardLocked(true);
+  key('keydown', 'AltLeft', { altKey: true });
+  assert.deepEqual(keys(), ['+AltLeft']);
+});
+
+test('Alt+click sends Alt before the mouse button', () => {
+  const { sent, listeners, video, key } = createKeyboardHarness();
+  key('keydown', 'AltLeft', { altKey: true });
+  listeners.pointerdown({ preventDefault: () => {}, pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, altKey: true, clientX: 10, clientY: 10, target: video });
+  const order = sent.filter((m) => m.action === 'key_down' || m.action === 'mouse_down').map((m) => m.action);
+  assert.deepEqual(order, ['key_down', 'mouse_down']);
+});

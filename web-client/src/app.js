@@ -323,6 +323,8 @@ function setStreamingUi(isStreaming) {
   if (entrando) {
     mostrarBarra(3500); // mostra uma vez onde ficam os controles
   }
+  // Entrou já em tela cheia: captura os atalhos. Saiu: devolve ao Chromebook.
+  atualizarCapturaDeAtalhos();
 }
 
 let lastInputUiUpdateMs = 0;
@@ -831,6 +833,54 @@ els.endSessionBtn.addEventListener('click', () => {
     signaling.send({ type: 'session_end', sessionToken });
   }
   teardownClient(SessionStates.Disconnected, 'Ended by user');
+});
+
+// ---------- Atalhos do sistema só para o PC (Keyboard Lock) ----------
+// Em tela cheia o Chrome deixa a página capturar até os atalhos do próprio
+// Chromebook (Alt+Tab, tecla de busca, Alt+[ ]...): eles passam a agir só no
+// PC. A API só existe em conexão segura (https, ou localhost); no endereço
+// http da rede local o Chromebook continua com os atalhos dele e o controlador
+// de entrada evita que o pedaço que sobra (o Alt sozinho) chegue ao PC.
+const keyboardLockDisponivel = Boolean(navigator.keyboard && typeof navigator.keyboard.lock === 'function');
+let avisoSemLockMostrado = false;
+
+async function atualizarCapturaDeAtalhos() {
+  const emTelaCheia = Boolean(document.fullscreenElement);
+  if (!emTelaCheia || fase !== 'streaming') {
+    if (keyboardLockDisponivel) {
+      try { navigator.keyboard.unlock(); } catch {}
+    }
+    inputController.setKeyboardLocked(false);
+    return;
+  }
+
+  if (!keyboardLockDisponivel) {
+    if (!avisoSemLockMostrado) {
+      avisoSemLockMostrado = true;
+      mostrarAviso(
+        'Neste endereço (http) o Chromebook não deixa a página capturar Alt+Tab: ele continua trocando as janelas do Chromebook. Abra pelo endereço https do painel (túnel) para mandar esses atalhos ao PC.',
+        { tom: 'info', duracaoMs: 10000 }
+      );
+    }
+    return;
+  }
+
+  try {
+    // Sem lista = todas as teclas, inclusive Alt+Tab e a tecla de busca.
+    await navigator.keyboard.lock();
+    const travado = Boolean(document.fullscreenElement) && fase === 'streaming';
+    const acabouDeTravar = travado && !inputController.isKeyboardLocked;
+    inputController.setKeyboardLocked(travado);
+    if (acabouDeTravar) {
+      mostrarAviso('Atalhos como Alt+Tab agora vão só para o PC. Segure Esc para sair da tela cheia.', { tom: 'info', duracaoMs: 5000 });
+    }
+  } catch {
+    inputController.setKeyboardLocked(false);
+  }
+}
+
+document.addEventListener('fullscreenchange', () => {
+  atualizarCapturaDeAtalhos();
 });
 
 function toggleFullscreen() {
