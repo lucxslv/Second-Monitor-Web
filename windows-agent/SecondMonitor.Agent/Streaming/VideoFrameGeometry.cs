@@ -1,14 +1,20 @@
 namespace SecondMonitor.Agent.Streaming;
 
 /// <summary>
-/// Tamanho do quadro que o encoder VP8 envia.
+/// Tamanho do quadro que o encoder VP8 realmente envia, a partir do tamanho
+/// pedido pelo cliente. A largura é alinhada para baixo a múltiplos de 16 e a
+/// altura a número par; o que passa disso é CORTADO na conversão para I420
+/// (não reescalado). Ex.: 1366 x 768 sai como 1360 x 768 — os 6 px da direita
+/// da tela não chegam ao cliente.
 ///
-/// A largura codificada é sempre múltipla de 16. O VP8 em si aceita 1366,
-/// mas decodificadores de hardware (Chromebooks) congelavam o vídeo com
-/// larguras assim (croma de 683 colunas, ímpar). Em vez de cortar o excesso
-/// (1366 -> 1360, perdendo a borda direita), a largura é COMPLETADA para cima
-/// (1366 -> 1376) repetindo a última coluna, e o cliente esconde a sobra.
-/// "Conteúdo" é a parte útil (a tela capturada); "codificado" inclui a sobra.
+/// É o caminho da 1.0.3, estável no Chromebook. Completar a largura para cima
+/// (1366 -> 1376, sobra escondida pelo cliente) e mandar 1366 exato
+/// congelaram o vídeo no primeiro quadro no Chromebook; não voltar a isso sem
+/// testar lá.
+///
+/// Quem traduz coordenadas do vídeo de volta para a tela precisa saber disso:
+/// o clique na borda direita do vídeo corresponde a 1360/1366 da largura da
+/// tela, não à borda dela.
 /// </summary>
 public static class VideoFrameGeometry
 {
@@ -19,7 +25,7 @@ public static class VideoFrameGeometry
     public const int MaxWidth = 3840;
     public const int MaxHeight = 2400;
 
-    public static int AlignEncodeWidth(int width) => Math.Max(MinWidth, ((width + 15) / 16) * 16);
+    public static int AlignEncodeWidth(int width) => Math.Max(MinWidth, (width / 16) * 16);
 
     public static int AlignEncodeHeight(int height) => Math.Max(MinHeight, (height / 2) * 2);
 
@@ -27,37 +33,29 @@ public static class VideoFrameGeometry
     public static int EvenWidth(int width) => Math.Max(MinWidth, (width / 2) * 2);
 
     /// <summary>
-    /// Largura útil (a tela capturada) dentro do quadro codificado: 1366 de
-    /// conteúdo em 1376 codificados. Nunca passa do codificado.
+    /// Fração da largura capturada que aparece no vídeo (1.0 = tudo).
     /// </summary>
-    public static int ContentWidth(int captureWidth) =>
-        Math.Min(AlignEncodeWidth(captureWidth), Math.Max(2, (captureWidth / 2) * 2));
-
-    public static int ContentHeight(int captureHeight) => AlignEncodeHeight(captureHeight);
-
-    /// <summary>
-    /// Quanto da largura codificada é sobra: normX vem relativo ao quadro
-    /// codificado e vira posição na tela multiplicado por isto (1376/1366).
-    /// 1.0 = sem sobra.
-    /// </summary>
-    public static double EncodedPerContentX(int captureWidth)
+    public static double VisibleFractionX(int captureWidth)
     {
         if (captureWidth <= 0)
         {
             return 1.0;
         }
 
-        return (double)AlignEncodeWidth(captureWidth) / ContentWidth(captureWidth);
+        return Math.Min(1.0, (double)AlignEncodeWidth(captureWidth) / captureWidth);
     }
 
-    public static double EncodedPerContentY(int captureHeight)
+    /// <summary>
+    /// Fração da altura capturada que aparece no vídeo (1.0 = tudo).
+    /// </summary>
+    public static double VisibleFractionY(int captureHeight)
     {
         if (captureHeight <= 0)
         {
             return 1.0;
         }
 
-        return (double)AlignEncodeHeight(captureHeight) / ContentHeight(captureHeight);
+        return Math.Min(1.0, (double)AlignEncodeHeight(captureHeight) / captureHeight);
     }
 
     /// <summary>

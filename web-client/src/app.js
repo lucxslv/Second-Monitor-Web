@@ -3,7 +3,6 @@ import { SignalingClient } from './signaling-client.js';
 import { WebRtcReceiver } from './webrtc-receiver.js';
 import { classifyStreamHealth, parseWebRtcStatsReport } from './metrics-collector.js';
 import { RemoteInputController } from './input-controller.js';
-import { computeVideoLayout } from './input-coordinates.js';
 import {
   buildStartSessionPayload,
   chooseRecommendedResolution,
@@ -67,6 +66,8 @@ const els = {
   placementHint: document.getElementById('placement-hint'),
   resolutionHint: document.getElementById('resolution-hint'),
   resolutionField: document.getElementById('resolution-field'),
+  virtualResolutionSelect: document.getElementById('virtual-resolution-select'),
+  virtualResolutionField: document.getElementById('virtual-resolution-field'),
   placementSlots: document.querySelectorAll('.arrangement .slot'),
   fpsSegs: document.querySelectorAll('.segmented .seg')
 };
@@ -557,9 +558,7 @@ signaling.on('auth_response', (msg) => {
     els.displaySelect.appendChild(grupoDuplicar);
   }
 
-  // Padrão: a resolução real desta tela, na proporção dela. Antes todo
-  // Chromebook recebia 1366x768 (16:9): em telas 3:2/16:10 sobravam faixas
-  // pretas e em telas Full HD a imagem ficava borrada.
+  // Um seletor de resolução por modo (ver preencherResolucoes).
   if (els.resolutionSelect) {
     preencherResolucoes();
   }
@@ -575,25 +574,33 @@ signaling.on('auth_response', (msg) => {
   stateMachine.transitionTo(SessionStates.Authorized, 'Session authorized');
 });
 
-// Modo recomendado para esta tela (ver chooseRecommendedResolution): vem
-// selecionado na lista do modo "duplicar".
-let resolucaoRecomendada = '1366x768';
+// Resolução: um seletor para cada modo, só o do modo ativo aparece.
+// - "Duplicar um monitor do PC": tamanho da transmissão (o agente reduz a
+//   captura). Vem selecionado o modo que melhor cabe na tela deste aparelho.
+// - "Novo monitor ao lado do PC" (segundo monitor): tamanho do monitor que o
+//   Windows cria. Vem 1366 x 768, o mais estável no Chromebook.
+const RESOLUCAO_PADRAO_MONITOR_VIRTUAL = '1366x768';
+
+function preencherSeletor(select, padrao, marca) {
+  if (!select) return;
+  select.innerHTML = '';
+  for (const o of RESOLUTION_OPTIONS) {
+    const opt = document.createElement('option');
+    opt.value = `${o.width}x${o.height}`;
+    opt.textContent = `${o.width} × ${o.height} · ${o.label}${opt.value === padrao ? ` (${marca})` : ''}`;
+    select.appendChild(opt);
+  }
+  select.value = padrao;
+}
 
 function preencherResolucoes() {
   const scr = window.screen || {};
   const tela = physicalScreenSize(scr.width, scr.height, window.devicePixelRatio || 1);
   const recomendada = chooseRecommendedResolution(tela.width, tela.height);
-  resolucaoRecomendada = `${recomendada.width}x${recomendada.height}`;
+  const valorRecomendado = `${recomendada.width}x${recomendada.height}`;
 
-  els.resolutionSelect.innerHTML = '';
-  for (const o of RESOLUTION_OPTIONS) {
-    const opt = document.createElement('option');
-    opt.value = `${o.width}x${o.height}`;
-    const recomendado = opt.value === resolucaoRecomendada;
-    opt.textContent = `${o.width} × ${o.height} · ${o.label}${recomendado ? ' (recomendado)' : ''}`;
-    els.resolutionSelect.appendChild(opt);
-  }
-  els.resolutionSelect.value = resolucaoRecomendada;
+  preencherSeletor(els.resolutionSelect, valorRecomendado, 'recomendado');
+  preencherSeletor(els.virtualResolutionSelect, RESOLUCAO_PADRAO_MONITOR_VIRTUAL, 'mais estável');
 
   if (els.resolutionHint) {
     const exata = recomendada.width === tela.width && recomendada.height === tela.height;
@@ -603,22 +610,21 @@ function preencherResolucoes() {
   }
 }
 
-// "Novo monitor ao lado do PC" (Chromebook como segundo monitor) usa sempre
-// 1366 x 768: a configuração testada no Chromebook. Tamanhos maiores no monitor
-// virtual travavam o vídeo no primeiro quadro. A lista de resoluções vale só
-// para "duplicar um monitor do PC", onde 1080p funciona normalmente.
-const RESOLUCAO_MONITOR_VIRTUAL = '1366x768';
-
 function resolucaoPedida() {
-  return els.displaySelect.value === 'virtual' ? RESOLUCAO_MONITOR_VIRTUAL : els.resolutionSelect.value;
+  if (els.displaySelect.value === 'virtual') {
+    return els.virtualResolutionSelect?.value || RESOLUCAO_PADRAO_MONITOR_VIRTUAL;
+  }
+  return els.resolutionSelect.value;
 }
 
 function updatePlacementVisibility() {
-  // Monitor virtual: tem posição, mas a resolução é fixa (campo escondido).
-  // Duplicar: não tem lado, mas a resolução da transmissão é escolhida aqui.
+  // Cada modo mostra só os controles dele. Posição: só o novo monitor tem lado.
   const estender = els.displaySelect.value === 'virtual';
   if (els.placementField) {
     els.placementField.hidden = !estender;
+  }
+  if (els.virtualResolutionField) {
+    els.virtualResolutionField.hidden = !estender;
   }
   if (els.resolutionField) {
     els.resolutionField.hidden = estender;
@@ -627,55 +633,9 @@ function updatePlacementVisibility() {
 
 els.displaySelect.addEventListener('change', updatePlacementVisibility);
 
-// ---------- Encaixe do vídeo na tela ----------
-// O quadro chega com a largura completada até múltiplo de 16 (1366 de tela em
-// 1376); o agente diz qual é a parte útil. O vídeo é posicionado para que essa
-// parte preencha a tela e a sobra fique fora dela.
-let conteudoVideo = { width: 0, height: 0 };
-
-function ajustarVideo() {
-  const video = els.video;
-  const palco = video?.parentElement;
-  if (!video || !palco) return;
-  const caixa = palco.getBoundingClientRect();
-  const layout = computeVideoLayout(
-    caixa.width, caixa.height,
-    video.videoWidth, video.videoHeight,
-    conteudoVideo.width, conteudoVideo.height
-  );
-  if (!layout) {
-    // Sem quadro ainda: volta ao CSS padrão (contain).
-    for (const prop of ['left', 'top', 'width', 'height', 'objectFit', 'inset']) video.style[prop] = '';
-    return;
-  }
-  video.style.inset = 'auto';
-  video.style.left = `${layout.left}px`;
-  video.style.top = `${layout.top}px`;
-  video.style.width = `${layout.width}px`;
-  video.style.height = `${layout.height}px`;
-  video.style.objectFit = 'fill';
-}
-
-if (els.video) {
-  els.video.addEventListener('resize', ajustarVideo);          // tamanho do quadro mudou
-  els.video.addEventListener('loadedmetadata', ajustarVideo);
-}
-window.addEventListener('resize', ajustarVideo);
-document.addEventListener('fullscreenchange', ajustarVideo);
-// O palco também muda de tamanho sem a janela mudar (painel de ajustes).
-if (typeof ResizeObserver === 'function' && els.video?.parentElement) {
-  new ResizeObserver(ajustarVideo).observe(els.video.parentElement);
-}
-
 signaling.on('webrtc_offer', async (msg) => {
   try {
     const isRestart = shouldPerformIceRestart(msg);
-    if (Number(msg.videoContentWidth) > 0 && Number(msg.videoContentHeight) > 0) {
-      conteudoVideo = { width: Number(msg.videoContentWidth), height: Number(msg.videoContentHeight) };
-    } else if (!isRestart) {
-      conteudoVideo = { width: 0, height: 0 }; // agente antigo: o quadro inteiro é útil
-    }
-    ajustarVideo();
     if (!isRestart) {
       setStreamingUi(true);
       stateMachine.transitionTo(SessionStates.Negotiating, 'Received SDP offer from Windows Agent');

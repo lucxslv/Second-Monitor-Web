@@ -875,16 +875,19 @@ test('the start payload carries the chosen resolution for both modes', () => {
   assert.equal(duplicar.width, 1366);
 });
 
-test('app.js shows resolutions only when duplicating; the virtual monitor is fixed at 1366x768', async () => {
+test('app.js shows one resolution selector per mode', async () => {
   const fsMod = await import('node:fs');
   const src = fsMod.readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  // Duplicar: só o seletor da transmissão. Novo monitor: só o dele (e a posição).
   assert.match(src, /els\.resolutionField\.hidden = estender;/);
+  assert.match(src, /els\.virtualResolutionField\.hidden = !estender;/);
   assert.match(src, /els\.placementField\.hidden = !estender;/);
-  assert.match(src, /RESOLUCAO_MONITOR_VIRTUAL = '1366x768'/);
-  assert.match(src, /=== 'virtual' \? RESOLUCAO_MONITOR_VIRTUAL : els\.resolutionSelect\.value/);
+  assert.match(src, /RESOLUCAO_PADRAO_MONITOR_VIRTUAL = '1366x768'/);
   assert.match(src, /resolution: resolucaoPedida\(\)/);
   const html = fsMod.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(html, /id="resolution-field"/);
+  assert.match(html, /id="virtual-resolution-field"/);
+  assert.match(html, /id="virtual-resolution-select"/);
 });
 
 // ---------- Modo jogo (Pointer Lock) ----------
@@ -967,39 +970,4 @@ test('without game mode the mouse keeps sending absolute positions as before', (
   const down = sent.find((m) => m.action === 'mouse_down');
   assert.equal(down.normX, 0.25);
   assert.equal(down.normY, 0.75);
-});
-
-// ---------- Encaixe do vídeo (sobra à direita do quadro) ----------
-import { computeVideoLayout } from '../src/input-coordinates.js';
-
-test('video layout: the padding columns of a 1376-wide frame fall outside a 1366 screen', () => {
-  const l = computeVideoLayout(1366, 768, 1376, 768, 1366, 768);
-  assert.deepEqual(l, { left: 0, top: 0, width: 1376, height: 768 });
-});
-
-test('video layout: nearly equal aspect fills the whole screen instead of leaving hairline bars', () => {
-  // 1360x768 num 1366x768: 0,4% de diferença.
-  const l = computeVideoLayout(1366, 768, 1360, 768, 1360, 768);
-  assert.equal(l.left, 0);
-  assert.equal(l.top, 0);
-  assert.equal(l.width, 1366);
-  assert.equal(l.height, 768);
-});
-
-test('video layout: a 16:9 PC on a 3:2 screen keeps its shape (bars top and bottom, nothing stretched)', () => {
-  const l = computeVideoLayout(1128, 752, 1920, 1080, 1920, 1080);
-  assert.equal(l.width, 1128);
-  assert.ok(Math.abs(l.width / l.height - 1920 / 1080) < 1e-9);
-  assert.ok(l.top > 0);
-});
-
-test('video layout: without content size (old agent) the whole frame is content', () => {
-  const l = computeVideoLayout(1366, 768, 1366, 768, 0, 0);
-  assert.deepEqual(l, { left: 0, top: 0, width: 1366, height: 768 });
-});
-
-test('fill coordinates: the right edge of what is visible maps inside the content part of the frame', () => {
-  const rect = { left: 0, top: 0, width: 1376, height: 768 };
-  const { normX } = computeNormalizedVideoCoordinates(1366, 384, rect, 1376, 768, { fill: true });
-  assert.equal(normX, Number((1366 / 1376).toFixed(4)));
 });

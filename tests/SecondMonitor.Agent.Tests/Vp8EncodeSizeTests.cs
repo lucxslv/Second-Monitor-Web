@@ -6,9 +6,8 @@ using Xunit;
 namespace SecondMonitor.Agent.Tests;
 
 /// <summary>
-/// O que sai do encoder para cada tela de cliente: largura múltipla de 16
-/// (decodificadores de hardware de Chromebooks congelavam com 1366) e a tela
-/// inteira dentro do quadro.
+/// O que sai do encoder para cada tela de cliente: largura múltipla de 16,
+/// cortada para baixo (1366 -> 1360), como na 1.0.3, estável no Chromebook.
 /// </summary>
 public sealed class Vp8EncodeSizeTests
 {
@@ -17,7 +16,7 @@ public sealed class Vp8EncodeSizeTests
     [InlineData(1858, 1238)]
     [InlineData(1920, 1080)]
     [InlineData(1228, 768)]
-    public void KeyframeHeader_HasWidthMultipleOf16ThatHoldsTheWholeScreen(int contentWidth, int contentHeight)
+    public void KeyframeHeader_HasWidthMultipleOf16NeverWiderThanTheScreen(int contentWidth, int contentHeight)
     {
         int width = VideoFrameGeometry.AlignEncodeWidth(contentWidth);
         int height = VideoFrameGeometry.AlignEncodeHeight(contentHeight);
@@ -36,8 +35,8 @@ public sealed class Vp8EncodeSizeTests
         int headerWidth = (encoded![6] | encoded[7] << 8) & 0x3FFF;
         int headerHeight = (encoded[8] | encoded[9] << 8) & 0x3FFF;
         Assert.Equal(0, headerWidth % 16);
-        Assert.True(headerWidth >= contentWidth);
-        Assert.Equal(VideoFrameGeometry.ContentWidth(contentWidth), contentWidth);
+        Assert.True(headerWidth <= contentWidth);
+        Assert.Equal(width, headerWidth);
         Assert.Equal(height, headerHeight);
     }
 }

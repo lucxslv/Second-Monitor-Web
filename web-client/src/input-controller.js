@@ -492,9 +492,7 @@ export class RemoteInputController {
         clientY,
         videoElement.getBoundingClientRect(),
         videoElement.videoWidth,
-        videoElement.videoHeight,
-        // app.js posiciona o video com object-fit: fill (computeVideoLayout).
-        { fill: videoElement.style?.objectFit === 'fill' }
+        videoElement.videoHeight
       );
     const coordsFromEvent = (ev) => coordsFromPoint(ev.clientX, ev.clientY);
 

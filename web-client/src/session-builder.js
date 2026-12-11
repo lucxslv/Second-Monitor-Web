@@ -148,9 +148,10 @@ export function clearPairedToken(storage = null) {
 
 
 /**
- * Resoluções oferecidas no modo "duplicar um monitor do PC" (o agente reduz a
- * captura para o tamanho escolhido). São modos padrão, os mesmos do driver de
- * monitor virtual (virtual-display/driver/Driver.h, SupportedModes).
+ * Resoluções dos dois seletores (um por modo, ver app.js). São os modos do
+ * driver de monitor virtual (virtual-display/driver/Driver.h, SupportedModes):
+ * no modo "novo monitor" um tamanho fora da lista faria o Windows trocar de
+ * modo no início da transmissão. No modo "duplicar" o agente reduz a captura.
  */
 export const RESOLUTION_OPTIONS = Object.freeze([
   { width: 1280, height: 720, label: 'texto maior' },

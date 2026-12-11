@@ -405,11 +405,11 @@ public sealed class InputCommandChannelTests
     }
 
     [Fact]
-    public async Task ProcessCommand_At1366Wide_RightEdgeOfVideoReachesTheLastColumnOfTheScreen()
+    public async Task ProcessCommand_At1366Wide_RightEdgeOfVideoMapsToLastVisibleColumnNotScreenEdge()
     {
-        // 1366x768 vai num quadro de 1376 (sobra à direita, escondida pelo
-        // cliente). A borda direita do que o cliente mostra é normX 1366/1376
-        // e precisa cair na última coluna da tela.
+        // 1366x768 é o padrão do Chromebook. O encoder envia 1360 de largura
+        // (corta os 6 px da direita), então a borda direita do vídeo é a coluna
+        // 1360/1366 da tela, não a última coluna.
         var options = new AgentOptions();
         var (sessionManager, token, now) = await CreateConnectedSessionAsync(options, displayIndex: 0, width: 1366, height: 768);
         var capture = new FakeScreenCaptureSource();
@@ -420,49 +420,30 @@ public sealed class InputCommandChannelTests
         {
             SessionToken = token,
             Action = "mouse_move",
-            NormX = 1366.0 / 1376.0,
+            NormX = 1.0,
             NormY = 1.0,
         }, now).Accepted);
 
-        // Display 0: 1920x1080 em (0,0).
+        // Display 0: 1920x1080 em (0,0). 1.0 * 1360/1366 * 1919 = 1910.57 -> 1911.
         var move = Assert.Single(sender.MouseMovesWithPixels);
-        Assert.Equal(1919, move.PixelX);
+        Assert.Equal(1911, move.PixelX);
         Assert.Equal(1079, move.PixelY); // altura par: nada cortado
     }
 
     [Theory]
-    [InlineData(1366, 1376)]
-    [InlineData(1360, 1360)]
-    [InlineData(1858, 1872)]
+    [InlineData(1366, 1360)]
+    [InlineData(1280, 1280)]
+    [InlineData(1600, 1600)]
     [InlineData(1920, 1920)]
     [InlineData(200, 320)]
-    public void VideoFrameGeometry_AlignEncodeWidth_PadsUpToMultipleOf16NeverCrops(int width, int expected)
+    public void VideoFrameGeometry_AlignEncodeWidth_MatchesEncoderAndNeverReportsMoreThanCaptured(int width, int expected)
     {
+        // Caminho da 1.0.3 (corta para baixo). Completar para cima congelava
+        // o vídeo no Chromebook.
         int encoded = SecondMonitor.Agent.Streaming.VideoFrameGeometry.AlignEncodeWidth(width);
         Assert.Equal(expected, encoded);
         Assert.Equal(0, encoded % 16);
-        // A tela inteira cabe no quadro: nada cortado.
-        Assert.True(SecondMonitor.Agent.Streaming.VideoFrameGeometry.ContentWidth(width) <= encoded);
-        Assert.Equal(Math.Min(encoded, width), SecondMonitor.Agent.Streaming.VideoFrameGeometry.ContentWidth(width));
-    }
-
-    [Fact]
-    public void PadRightEdge_RepeatsTheLastColumnInEveryPlane()
-    {
-        // 6 de conteúdo em 16 codificados, 2 linhas.
-        const int w = 16, h = 2, content = 6;
-        byte[] i420 = new byte[w * h * 3 / 2];
-        for (int x = 0; x < content; x++) { i420[x] = (byte)(10 + x); i420[w + x] = (byte)(20 + x); }
-        int u = w * h, v = u + (w * h / 4);
-        for (int x = 0; x < content / 2; x++) { i420[u + x] = (byte)(100 + x); i420[v + x] = (byte)(200 + x); }
-
-        SecondMonitor.Agent.Networking.SipsorceryVideoStreamSession.PadRightEdge(i420, content, w, h);
-
-        Assert.All(i420.Skip(content).Take(w - content), b => Assert.Equal(15, b));
-        Assert.All(i420.Skip(w + content).Take(w - content), b => Assert.Equal(25, b));
-        Assert.All(i420.Skip(u + content / 2).Take(w / 2 - content / 2), b => Assert.Equal(102, b));
-        Assert.All(i420.Skip(v + content / 2).Take(w / 2 - content / 2), b => Assert.Equal(202, b));
-        Assert.Equal(10, i420[0]); // conteúdo intacto
+        Assert.InRange(SecondMonitor.Agent.Streaming.VideoFrameGeometry.VisibleFractionX(width), 0.0, 1.0);
     }
 
     [Theory]

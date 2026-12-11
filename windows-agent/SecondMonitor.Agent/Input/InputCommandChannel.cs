@@ -213,17 +213,17 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
             return false;
         }
 
-        // O cliente normaliza sobre o quadro que RECEBEU, que é a tela capturada
-        // mais a sobra à direita até múltiplo de 16 (1366 de tela em 1376). A
-        // sobra fica fora da tela do cliente; aqui normX volta a ser relativo
-        // à tela. Sem esta escala o clique caía à esquerda do que se via.
+        // O cliente normaliza sobre o quadro que RECEBEU, que é menor que
+        // o capturado (o encoder corta a largura para múltiplo de 16: 1366 ->
+        // 1360). Sem esta escala, clicar na borda direita do vídeo caía alguns
+        // pixels à direita do que se via — botões de fechar, barras de rolagem.
         double scaledX = normX.Value;
         double scaledY = normY.Value;
         SessionContext? session = _sessionManager.ActiveSession;
         if (session is not null)
         {
-            scaledX = Math.Min(1.0, scaledX * VideoFrameGeometry.EncodedPerContentX(session.Width));
-            scaledY = Math.Min(1.0, scaledY * VideoFrameGeometry.EncodedPerContentY(session.Height));
+            scaledX *= VideoFrameGeometry.VisibleFractionX(session.Width);
+            scaledY *= VideoFrameGeometry.VisibleFractionY(session.Height);
         }
 
         VirtualDesktopBounds virtualDesktop = _inputSender.GetVirtualDesktopBounds();
