@@ -414,7 +414,7 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                         {
                             using (desktopResource)
                             {
-                                using var desktopTexture = desktopResource.QueryInterface<ID3D11Texture2D>();
+                                using var desktopTexture = desktopResource!.QueryInterface<ID3D11Texture2D>();
                                 _d3dContext.CopyResource(_stagingTexture, desktopTexture);
                             }
 
