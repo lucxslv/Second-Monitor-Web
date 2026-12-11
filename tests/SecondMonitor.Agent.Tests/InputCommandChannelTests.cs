@@ -61,7 +61,9 @@ public sealed class InputCommandChannelTests
 
     private static async Task<(SessionManager SessionManager, string Token, DateTimeOffset Now)> CreateConnectedSessionAsync(
         AgentOptions options,
-        int displayIndex = 1)
+        int displayIndex = 1,
+        int width = 1280,
+        int height = 720)
     {
         var now = DateTimeOffset.UtcNow;
         var pinManager = new PairingPinManager(TimeSpan.FromMinutes(options.PinExpirationMinutes));
@@ -70,7 +72,7 @@ public sealed class InputCommandChannelTests
 
         string pin = pinManager.GenerateNewPin(now);
         var auth = await sessionManager.AuthenticateAsync("192.168.1.50", pin, "Chromebook", now);
-        var lease = await sessionManager.BeginNegotiationAsync(auth.SessionToken!, displayIndex, 1280, 720, 30, now);
+        var lease = await sessionManager.BeginNegotiationAsync(auth.SessionToken!, displayIndex, width, height, 30, now);
         await sessionManager.MarkConnectedAsync(lease.GenerationId);
 
         return (sessionManager, auth.SessionToken!, now);
@@ -396,5 +398,43 @@ public sealed class InputCommandChannelTests
         var move = sender.MouseMovesWithPixels[0];
         Assert.Equal(2560, move.PixelX);
         Assert.Equal(360, move.PixelY);
+    }
+
+    [Fact]
+    public async Task ProcessCommand_At1366Wide_RightEdgeOfVideoMapsToLastVisibleColumnNotScreenEdge()
+    {
+        // 1366x768 é o padrão do Chromebook. O encoder envia 1360 de largura
+        // (corta os 6 px da direita), então a borda direita do vídeo é a coluna
+        // 1360/1366 da tela, não a última coluna.
+        var options = new AgentOptions();
+        var (sessionManager, token, now) = await CreateConnectedSessionAsync(options, displayIndex: 0, width: 1366, height: 768);
+        var capture = new FakeScreenCaptureSource();
+        var sender = new RecordingInputSender();
+        using var channel = new InputCommandChannel(options, sessionManager, capture, sender, new PressedInputStateTracker());
+
+        Assert.True(channel.ProcessCommand(new InputCommandDto
+        {
+            SessionToken = token,
+            Action = "mouse_move",
+            NormX = 1.0,
+            NormY = 1.0,
+        }, now).Accepted);
+
+        // Display 0: 1920x1080 em (0,0). 1.0 * 1360/1366 * 1919 = 1910.57 -> 1911.
+        var move = Assert.Single(sender.MouseMovesWithPixels);
+        Assert.Equal(1911, move.PixelX);
+        Assert.Equal(1079, move.PixelY); // altura par: nada cortado
+    }
+
+    [Theory]
+    [InlineData(1366, 1360)]
+    [InlineData(1280, 1280)]
+    [InlineData(1600, 1600)]
+    [InlineData(1920, 1920)]
+    [InlineData(200, 320)]
+    public void VideoFrameGeometry_AlignEncodeWidth_MatchesEncoderAndNeverReportsMoreThanCaptured(int width, int expected)
+    {
+        Assert.Equal(expected, SecondMonitor.Agent.Streaming.VideoFrameGeometry.AlignEncodeWidth(width));
+        Assert.InRange(SecondMonitor.Agent.Streaming.VideoFrameGeometry.VisibleFractionX(width), 0.0, 1.0);
     }
 }

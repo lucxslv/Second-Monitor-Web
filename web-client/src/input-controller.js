@@ -6,6 +6,66 @@ const BUTTON_MAP = {
   2: 'right'
 };
 
+// PointerEvent.buttons: bit de cada botao (ev.button 0/1/2 -> bits 1/4/2).
+const BUTTON_BITS = {
+  0: 1,
+  1: 4,
+  2: 2
+};
+
+// Um "dente" da roda do mouse vale 120 no Windows (WHEEL_DELTA). O Chrome
+// informa o dente em wheelDeltaX/Y ja nessa escala.
+const WHEEL_NOTCH = 120;
+
+// Alt e Windows/Busca sao o comeco dos atalhos do proprio Chromebook
+// (Alt+Tab, Busca = inicializador). Sem o Keyboard Lock o sistema rouba a
+// segunda tecla e a pagina so ve o modificador: enviado na hora, ele chegava
+// sozinho ao PC (menu da janela, menu Iniciar). Por isso ficam retidos ate a
+// tecla seguinte provar que o atalho e para o PC.
+const DEFERRED_MODIFIERS = new Map([
+  ['AltLeft', 'altKey'],
+  ['AltRight', 'altKey'],
+  ['MetaLeft', 'metaKey'],
+  ['MetaRight', 'metaKey']
+]);
+const PIXEL_WHEEL_GAIN = 3.5;     // touchpad (deltas em px, sem dente)
+
+/**
+ * Converte um WheelEvent do navegador para mouse_wheel do Windows
+ * (positivo = rolar para cima / para a direita).
+ *
+ * Mouse com roda: o Chrome informa deltaMode 0 (pixels, ~100 por dente) e
+ * wheelDeltaY = ±120 por dente. Antes o pixel era multiplicado por 3.5 e cada
+ * dente virava ~350 (quase 3 dentes no PC): a rolagem pulava demais e perdia
+ * a precisao. Agora o dente vai como 1 dente. Touchpad (sem dente inteiro)
+ * continua com o ganho em pixels.
+ */
+export function computeWheelDelta(ev) {
+  const notchX = Number(ev.wheelDeltaX) || 0;
+  const notchY = Number(ev.wheelDeltaY) || 0;
+  const isNotched = (ev.deltaMode ?? 0) === 0 &&
+    (notchX !== 0 || notchY !== 0) &&
+    notchX % WHEEL_NOTCH === 0 && notchY % WHEEL_NOTCH === 0;
+
+  if (isNotched) {
+    // wheelDelta tem o sinal invertido em relacao a delta: Y ja e "para cima
+    // positivo" como no Windows; X precisa inverter (Windows: direita positivo).
+    return { deltaX: notchX === 0 ? 0 : -notchX, deltaY: notchY };
+  }
+
+  let scale;
+  if (ev.deltaMode === 1) {        // linhas
+    scale = WHEEL_NOTCH;
+  } else if (ev.deltaMode === 2) { // paginas
+    scale = WHEEL_NOTCH * 3;
+  } else {                         // pixels (touchpad)
+    scale = PIXEL_WHEEL_GAIN;
+  }
+  const deltaX = Math.round((Number(ev.deltaX) || 0) * scale);
+  const deltaY = Math.round(-(Number(ev.deltaY) || 0) * scale);
+  return { deltaX: deltaX === 0 ? 0 : deltaX, deltaY: deltaY === 0 ? 0 : deltaY };
+}
+
 // Toque. Valores em px CSS / ms.
 const TOUCH_SLOP_PX = 14;          // dedo parado treme alguns px; acima disso vira arrasto
 const LONG_PRESS_MS = 500;         // segurar parado = clique direito
@@ -51,6 +111,8 @@ export class RemoteInputController {
   #lastTap = null;              // { atMs, clientX, clientY, normX, normY }
   #pendingMove = null;
   #pendingMoveTimer = null;
+  #keyboardLocked = false;      // Keyboard Lock ativo: o sistema nao rouba atalhos
+  #deferredModifiers = new Set(); // Alt/Meta apertados aqui e ainda nao enviados
 
   constructor({
     getSessionToken,
@@ -68,6 +130,31 @@ export class RemoteInputController {
 
   get isEnabled() {
     return this.#enabled;
+  }
+
+  get isKeyboardLocked() {
+    return this.#keyboardLocked;
+  }
+
+  // Com o Keyboard Lock (tela cheia) todas as teclas chegam a pagina, entao
+  // nada precisa ser retido.
+  setKeyboardLocked(locked) {
+    this.#keyboardLocked = Boolean(locked);
+    if (this.#keyboardLocked) {
+      this.#deferredModifiers.clear();
+    }
+  }
+
+  // Envia os modificadores retidos que AINDA estao apertados (segundo o
+  // evento atual) e descarta os que o sistema engoliu.
+  #flushDeferredModifiers(ev, now) {
+    if (this.#deferredModifiers.size === 0) return;
+    for (const code of Array.from(this.#deferredModifiers)) {
+      this.#deferredModifiers.delete(code);
+      const flag = DEFERRED_MODIFIERS.get(code);
+      if (ev && ev[flag] === false) continue; // ja foi solto fora da pagina
+      this.sendInputAction('key_down', { code }, now, true);
+    }
   }
 
   get transportName() {
@@ -158,6 +245,9 @@ export class RemoteInputController {
   }
 
   sendReleaseAll(nowMs = Date.now()) {
+    // Modificador retido e nunca enviado: o PC nem sabe dele. Ex.: Alt+Tab do
+    // Chromebook tira o foco da pagina; o Alt some daqui sem tocar o PC.
+    this.#deferredModifiers.clear();
     this.#pressedMouseButtons.clear();
     for (const t of this.#touchPointers.values()) {
       if (t.longPressTimer) clearTimeout(t.longPressTimer);
@@ -425,6 +515,11 @@ export class RemoteInputController {
       }
 
       // Mouse / stylus
+      // Um mouse_move ainda na fila de cadencia sairia DEPOIS do mouse_down e
+      // levaria o cursor de volta a uma posicao antiga com o botao apertado:
+      // o clique virava um micro-arrasto (selecao de texto, slider, janela).
+      this.#clearPendingMove();
+      this.#flushDeferredModifiers(ev, now); // Alt+clique / Win+clique
       const button = BUTTON_MAP[ev.button] || 'left';
       this.#pressedMouseButtons.add(button);
       this.sendInputAction('mouse_down', { button, normX, normY }, now, true);
@@ -528,7 +623,25 @@ export class RemoteInputController {
         return;
       }
 
-      // Mouse
+      // Mouse. Apertar/soltar um botao enquanto OUTRO ja esta apertado nao gera
+      // pointerdown/pointerup (spec de Pointer Events, "chorded buttons"): chega
+      // como pointermove com ev.button >= 0. Sem isto o segundo botao se perdia
+      // e podia ficar preso no PC.
+      if (typeof ev.button === 'number' && ev.button >= 0 && BUTTON_MAP[ev.button]) {
+        const button = BUTTON_MAP[ev.button];
+        const isDown = (Number(ev.buttons) & BUTTON_BITS[ev.button]) !== 0;
+        if (isDown !== this.#pressedMouseButtons.has(button)) {
+          this.#clearPendingMove();
+          if (isDown) {
+            this.#pressedMouseButtons.add(button);
+          } else {
+            this.#pressedMouseButtons.delete(button);
+          }
+          this.sendInputAction(isDown ? 'mouse_down' : 'mouse_up', { button, normX, normY }, now, true);
+          return;
+        }
+      }
+
       this.#sendMovePaced(normX, normY, now);
     });
 
@@ -682,18 +795,10 @@ export class RemoteInputController {
       ev.preventDefault();
       this.#stopFling();
 
-      let scale = 1.0;
-      if (ev.deltaMode === 1) { // Line delta
-        scale = 120.0;
-      } else if (ev.deltaMode === 2) { // Page delta
-        scale = 360.0;
-      } else { // Pixel delta (touchpad two-finger scroll)
-        scale = 3.5;
-      }
-
-      const deltaX = Math.round(ev.deltaX * scale);
-      const deltaY = Math.round(-ev.deltaY * scale);
+      const { deltaX, deltaY } = computeWheelDelta(ev);
       if (deltaX !== 0 || deltaY !== 0) {
+        this.#flushDeferredModifiers(ev, Date.now()); // Alt+roda
+
         this.sendInputAction('mouse_wheel', { deltaX, deltaY }, Date.now(), false);
       }
     }, { passive: false });
@@ -702,17 +807,40 @@ export class RemoteInputController {
       if (!this.#enabled || !this.#isSessionConnected()) return;
       if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT')) return;
       ev.preventDefault();
+      const now = Date.now();
+
+      if (!this.#keyboardLocked && DEFERRED_MODIFIERS.has(ev.code)) {
+        // Retido (ver DEFERRED_MODIFIERS). Repeticoes do modificador nao
+        // fazem falta ao Windows.
+        if (!ev.repeat) this.#deferredModifiers.add(ev.code);
+        return;
+      }
+
+      // Outra tecla com Alt/Meta seguro: o atalho e para o PC.
+      this.#flushDeferredModifiers(ev, now);
       // Repeticoes tambem vao: o Windows NAO repete sozinho uma tecla injetada
       // por SendInput (quem repete e o teclado fisico). Sem isto, segurar
       // Backspace/setas no Chromebook agia uma vez so.
-      this.sendInputAction('key_down', { code: ev.code }, Date.now(), true);
+      this.sendInputAction('key_down', { code: ev.code }, now, true);
     });
 
     win.addEventListener('keyup', (ev) => {
       if (!this.#isSessionConnected()) return;
       if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT')) return;
       ev.preventDefault();
-      this.sendInputAction('key_up', { code: ev.code }, Date.now(), true);
+      const now = Date.now();
+
+      if (this.#deferredModifiers.delete(ev.code)) {
+        // Alt/Meta apertado e solto sozinho dentro da pagina: foi intencional
+        // (ex.: Alt para abrir o menu do app). Vai inteiro para o PC.
+        if (this.#enabled) {
+          this.sendInputAction('key_down', { code: ev.code }, now, true);
+          this.sendInputAction('key_up', { code: ev.code }, now, true);
+        }
+        return;
+      }
+
+      this.sendInputAction('key_up', { code: ev.code }, now, true);
     });
 
     win.addEventListener('blur', () => {

@@ -38,11 +38,15 @@ const els = {
   fpsSelect: document.getElementById('fps-select'),
   sessionControls: document.getElementById('session-controls'),
   errorBanner: document.getElementById('error-banner'),
+  errorBannerText: document.getElementById('error-banner-text'),
+  errorBannerClose: document.getElementById('error-banner-close'),
   video: document.getElementById('remote-video'),
   mCapture: document.getElementById('m-capture'),
   mEncode: document.getElementById('m-encode'),
   mTransport: document.getElementById('m-transport'),
   rtcWarning: document.getElementById('rtc-warning'),
+  rtcWarningText: document.getElementById('rtc-warning-text'),
+  rtcWarningClose: document.getElementById('rtc-warning-close'),
   mDecode: document.getElementById('m-decode'),
   mRender: document.getElementById('m-render'),
   mInput: document.getElementById('m-input'),
@@ -106,9 +110,30 @@ function recolherBarra() {
   document.body.classList.remove('toolbar-visible');
 }
 
-window.addEventListener('mousemove', (ev) => {
-  if (fase === 'streaming' && ev.clientY < 56 && !document.pointerLockElement) {
-    mostrarBarra();
+// A barra só aparece quando o mouse ENCOSTA na borda de cima e para ali um
+// instante. Antes qualquer movimento nos 56 px do topo a abria: ela cobria
+// abas, barras de título e menus do PC justo quando o usuário ia clicar neles.
+const BORDA_TOPO_PX = 3;
+const ESPERA_BORDA_MS = 250;
+let bordaTimer = null;
+
+function cancelarEsperaBorda() {
+  if (bordaTimer) clearTimeout(bordaTimer);
+  bordaTimer = null;
+}
+
+window.addEventListener('pointermove', (ev) => {
+  if (ev.pointerType !== 'mouse' || fase !== 'streaming' || document.pointerLockElement) return;
+  // Botão pressionado = arrasto no PC (ex.: janela levada ao topo): não abre.
+  if (ev.clientY <= BORDA_TOPO_PX && ev.buttons === 0) {
+    if (!bordaTimer && !document.body.classList.contains('toolbar-visible')) {
+      bordaTimer = setTimeout(() => {
+        bordaTimer = null;
+        if (fase === 'streaming') mostrarBarra();
+      }, ESPERA_BORDA_MS);
+    }
+  } else {
+    cancelarEsperaBorda();
   }
 });
 if (els.topbar) {
@@ -217,20 +242,67 @@ let consecutiveStallTicks = 0;
 let linkStallTicks = 0;
 let avisoStallExibido = false;
 
-// Banner persistente de estado do caminho de video (P2P x TURN).
-// Nao confundir com showError (toast transitório): este aviso fica ate o
-// estado mudar, porque explica um estado, nao um evento.
-function mostrarAvisoRtc(texto, tipo) {
+// ---------- Avisos ----------
+// Nenhum aviso bloqueia o vídeo: todos deixam toque/clique passar (CSS) e
+// podem ser fechados. Durante a transmissão os avisos de evento somem sozinhos;
+// os de estado (caminho do vídeo) ficam até o estado mudar ou o usuário fechar.
+const AVISO_TRANSMISSAO_MS = 8000;
+let avisoTimer = null;
+
+function mostrarAviso(texto, { tom = 'erro', duracaoMs = null } = {}) {
+  if (!els.errorBanner) return;
+  clearTimeout(avisoTimer);
+  avisoTimer = null;
+  if (!texto) {
+    els.errorBanner.hidden = true;
+    return;
+  }
+  const classeTom = tom === 'info' ? 'notice-info' : tom === 'alerta' ? 'notice-warn' : 'notice-error';
+  els.errorBanner.className = `notice ${classeTom}`;
+  if (els.errorBannerText) els.errorBannerText.textContent = texto;
+  els.errorBanner.hidden = false;
+  // Fora da transmissão (PIN errado, PC fora do ar) o aviso fica até a próxima
+  // ação: é o único retorno que a pessoa tem naquela tela.
+  const duracao = duracaoMs ?? (fase === 'streaming' ? AVISO_TRANSMISSAO_MS : 0);
+  if (duracao > 0) {
+    avisoTimer = setTimeout(() => {
+      avisoTimer = null;
+      if (els.errorBanner) els.errorBanner.hidden = true;
+    }, duracao);
+  }
+}
+
+function showError(msg) {
+  mostrarAviso(msg, { tom: 'erro' });
+}
+
+if (els.errorBannerClose) {
+  els.errorBannerClose.addEventListener('click', () => mostrarAviso(''));
+}
+
+// Estado do caminho de vídeo (P2P x TURN, vídeo parado): fica até o estado
+// mudar, porque explica um estado, não um evento — mas pode ser fechado.
+let avisoRtcTimer = null;
+function mostrarAvisoRtc(texto, tipo, duracaoMs = 0) {
   if (!els.rtcWarning) return;
-  els.rtcWarning.textContent = texto;
-  els.rtcWarning.className = 'rtc-warning visivel' + (tipo === 'ok' ? ' ok' : '');
-  els.rtcWarning.style.display = 'block';
+  clearTimeout(avisoRtcTimer);
+  avisoRtcTimer = null;
+  if (els.rtcWarningText) els.rtcWarningText.textContent = texto;
+  els.rtcWarning.className = 'notice rtc-warning' + (tipo === 'ok' ? ' ok' : '');
+  els.rtcWarning.hidden = false;
+  if (duracaoMs > 0) avisoRtcTimer = setTimeout(esconderAvisoRtc, duracaoMs);
 }
 
 function esconderAvisoRtc() {
   if (!els.rtcWarning) return;
-  els.rtcWarning.style.display = 'none';
-  els.rtcWarning.className = 'rtc-warning';
+  clearTimeout(avisoRtcTimer);
+  avisoRtcTimer = null;
+  els.rtcWarning.hidden = true;
+  els.rtcWarning.className = 'notice rtc-warning';
+}
+
+if (els.rtcWarningClose) {
+  els.rtcWarningClose.addEventListener('click', esconderAvisoRtc);
 }
 
 function setStreamingUi(isStreaming) {
@@ -251,6 +323,8 @@ function setStreamingUi(isStreaming) {
   if (entrando) {
     mostrarBarra(3500); // mostra uma vez onde ficam os controles
   }
+  // Entrou já em tela cheia: captura os atalhos. Saiu: devolve ao Chromebook.
+  atualizarCapturaDeAtalhos();
 }
 
 let lastInputUiUpdateMs = 0;
@@ -326,10 +400,7 @@ const receiver = new WebRtcReceiver(els.video, {
         if (typeof receiver?.getSelectedCandidateType === 'function') {
           receiver.getSelectedCandidateType().then((tipo) => {
             if (stateMachine.state === SessionStates.Connected && tipo === 'relay') {
-              mostrarAvisoRtc('O vídeo está passando pelo relay TURN da Cloudflare. Funciona, com um pouco mais de atraso que a conexão direta.', 'ok');
-              setTimeout(() => {
-                if (els.rtcWarning && els.rtcWarning.classList.contains('ok')) esconderAvisoRtc();
-              }, 8000);
+              mostrarAvisoRtc('O vídeo está passando pelo relay TURN da Cloudflare. Funciona, com um pouco mais de atraso que a conexão direta.', 'ok', 8000);
             }
           }).catch(() => {});
         }
@@ -375,13 +446,6 @@ stateMachine.onChange((newState, _prev, reason) => {
     mostrarBarra(); // estado instável: a barra aparece e fica até estabilizar
   }
 });
-
-function showError(msg) {
-  if (els.errorBanner) {
-    els.errorBanner.textContent = msg;
-    els.errorBanner.hidden = !msg;
-  }
-}
 
 signaling.on('auth_response', (msg) => {
   if (!msg.success) {
@@ -498,12 +562,19 @@ signaling.on('webrtc_offer', async (msg) => {
       inputController.setEnabled(msg.inputEnabled, false);
     }
     if (msg.virtualDisplayActive) {
-      showError(''); // Clear error if virtual display activated cleanly
+      mostrarAviso(''); // monitor virtual subiu limpo: some qualquer aviso anterior
       if (els.mInput) {
         els.mInput.title = `Monitor Virtual Estendido Ativo: Display #${msg.activeDisplayIndex}`;
       }
-    } else if (msg.virtualDisplayStatusMessage) {
-      showError(msg.virtualDisplayStatusMessage);
+    } else if (modoPedido === 'virtual' && msg.virtualDisplayStatusMessage) {
+      // Pediu "estender" e o PC caiu para um monitor físico: vale avisar, mas
+      // como toast — a tela funciona, só não é a que foi pedida.
+      mostrarAviso(msg.virtualDisplayStatusMessage, { tom: 'alerta' });
+    } else if (!isRestart) {
+      // Escolheu um monitor físico (ex.: o principal): o agente responde
+      // "Usando monitor físico selecionado." — é a própria escolha da pessoa,
+      // não há o que avisar. Antes isso virava uma faixa de erro fixa no topo.
+      mostrarAviso('');
     }
     const activeTransportPolicy = determineIceTransportPolicy(msg, iceTransportPolicy);
     const answerSdp = await receiver.handleOfferAndCreateAnswer(msg.sdp, iceServers, activeTransportPolicy, isRestart);
@@ -701,9 +772,13 @@ els.connectBtn.addEventListener('click', async () => {
   await performAuthentication({ pin, rememberDevice: remember });
 });
 
+// Modo escolhido no último "Iniciar/Aplicar": 'virtual' ou o índice do monitor.
+let modoPedido = null;
+
 els.startStreamBtn.addEventListener('click', () => {
   if (!sessionToken) return;
 
+  modoPedido = els.displaySelect.value;
   setStreamingUi(true);
 
   const payload = buildStartSessionPayload({
@@ -758,6 +833,54 @@ els.endSessionBtn.addEventListener('click', () => {
     signaling.send({ type: 'session_end', sessionToken });
   }
   teardownClient(SessionStates.Disconnected, 'Ended by user');
+});
+
+// ---------- Atalhos do sistema só para o PC (Keyboard Lock) ----------
+// Em tela cheia o Chrome deixa a página capturar até os atalhos do próprio
+// Chromebook (Alt+Tab, tecla de busca, Alt+[ ]...): eles passam a agir só no
+// PC. A API só existe em conexão segura (https, ou localhost); no endereço
+// http da rede local o Chromebook continua com os atalhos dele e o controlador
+// de entrada evita que o pedaço que sobra (o Alt sozinho) chegue ao PC.
+const keyboardLockDisponivel = Boolean(navigator.keyboard && typeof navigator.keyboard.lock === 'function');
+let avisoSemLockMostrado = false;
+
+async function atualizarCapturaDeAtalhos() {
+  const emTelaCheia = Boolean(document.fullscreenElement);
+  if (!emTelaCheia || fase !== 'streaming') {
+    if (keyboardLockDisponivel) {
+      try { navigator.keyboard.unlock(); } catch {}
+    }
+    inputController.setKeyboardLocked(false);
+    return;
+  }
+
+  if (!keyboardLockDisponivel) {
+    if (!avisoSemLockMostrado) {
+      avisoSemLockMostrado = true;
+      mostrarAviso(
+        'Neste endereço (http) o Chromebook não deixa a página capturar Alt+Tab: ele continua trocando as janelas do Chromebook. Abra pelo endereço https do painel (túnel) para mandar esses atalhos ao PC.',
+        { tom: 'info', duracaoMs: 10000 }
+      );
+    }
+    return;
+  }
+
+  try {
+    // Sem lista = todas as teclas, inclusive Alt+Tab e a tecla de busca.
+    await navigator.keyboard.lock();
+    const travado = Boolean(document.fullscreenElement) && fase === 'streaming';
+    const acabouDeTravar = travado && !inputController.isKeyboardLocked;
+    inputController.setKeyboardLocked(travado);
+    if (acabouDeTravar) {
+      mostrarAviso('Atalhos como Alt+Tab agora vão só para o PC. Segure Esc para sair da tela cheia.', { tom: 'info', duracaoMs: 5000 });
+    }
+  } catch {
+    inputController.setKeyboardLocked(false);
+  }
+}
+
+document.addEventListener('fullscreenchange', () => {
+  atualizarCapturaDeAtalhos();
 });
 
 function toggleFullscreen() {

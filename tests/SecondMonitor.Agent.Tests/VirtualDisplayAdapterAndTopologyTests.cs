@@ -155,47 +155,70 @@ public sealed class VirtualDisplayAdapterAndTopologyTests
     public async Task CustomIddPipeDriverAdapter_CommunicatesPlugPingAndUnplugOverNamedPipe()
     {
         string pipeName = $"SecondMonitorIddTestPipe_{Guid.NewGuid():N}";
-        var adapter = new CustomIddPipeDriverAdapter(pipeName, connectTimeoutMs: 500);
+        // Prazo de conexão folgado: no CI os testes rodam em paralelo e o
+        // runner pode demorar a agendar o servidor. O que se testa aqui é o
+        // protocolo, não a latência.
+        var adapter = new CustomIddPipeDriverAdapter(pipeName, connectTimeoutMs: 5000);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        // Só uma rede de segurança contra travamento; não é o critério do teste.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var receivedCommands = new List<string>();
+        var receivedLock = new object();
+        byte[] okResponse = Encoding.UTF8.GetBytes("OK:0\n");
 
-        var serverTask = Task.Run(async () =>
+        // As 3 instâncias do pipe existem ANTES do primeiro comando. Antes o
+        // servidor criava a próxima só depois de fechar a anterior, numa
+        // continuação do thread pool: sob carga no CI o PING caía nesse
+        // intervalo, o adaptador desistia (null) e o servidor ficava esperando
+        // uma 3ª conexão que nunca vinha até o cancelamento.
+        var servers = Enumerable.Range(0, 3)
+            .Select(_ => new NamedPipeServerStream(
+                pipeName,
+                PipeDirection.InOut,
+                NamedPipeServerStream.MaxAllowedServerInstances,
+                PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous))
+            .ToList();
+
+        async Task ServeOneCommandAsync(NamedPipeServerStream server)
         {
-            byte[] okResponse = Encoding.UTF8.GetBytes("OK:0\n");
-            for (int i = 0; i < 3; i++)
+            await using (server)
             {
-                await using var server = new NamedPipeServerStream(
-                    pipeName,
-                    PipeDirection.InOut,
-                    NamedPipeServerStream.MaxAllowedServerInstances,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous);
                 await server.WaitForConnectionAsync(cts.Token);
                 using var reader = new StreamReader(server, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 256, leaveOpen: true);
 
                 string? line = await reader.ReadLineAsync(cts.Token);
-                if (line is not null)
+                if (line is null)
+                {
+                    return;
+                }
+
+                // O cliente só manda o próximo comando depois deste OK: a ordem
+                // de chegada é a ordem de envio.
+                lock (receivedLock)
                 {
                     receivedCommands.Add(line);
-                    try
-                    {
-                        await server.WriteAsync(okResponse, cts.Token);
-                        await server.FlushAsync(cts.Token);
-                    }
-                    catch (IOException)
-                    {
-                        // Cliente pode fechar o pipe imediatamente após receber a linha OK:0
-                    }
+                }
+
+                try
+                {
+                    await server.WriteAsync(okResponse, cts.Token);
+                    await server.FlushAsync(cts.Token);
+                }
+                catch (IOException)
+                {
+                    // Cliente pode fechar o pipe imediatamente após receber a linha OK:0
                 }
             }
-        }, cts.Token);
+        }
+
+        var serverTasks = servers.Select(ServeOneCommandAsync).ToArray();
 
         int? slot = await adapter.PlugMonitorAsync(cts.Token);
         bool pingOk = await adapter.PingWatchdogAsync(slot ?? 0, cts.Token);
         bool unplugOk = await adapter.UnplugMonitorAsync(slot ?? 0, cts.Token);
 
-        await serverTask;
+        await Task.WhenAll(serverTasks);
 
         Assert.Equal(0, slot);
         Assert.True(pingOk);

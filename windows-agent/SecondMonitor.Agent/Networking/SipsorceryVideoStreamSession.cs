@@ -7,6 +7,7 @@ using System.Text.Json;
 using SecondMonitor.Agent.Capture;
 using SecondMonitor.Agent.Input;
 using SecondMonitor.Agent.Session;
+using SecondMonitor.Agent.Streaming;
 using SIPSorcery.Net;
 using SIPSorceryMedia.Abstractions;
 using SIPSorceryMedia.Encoders;
@@ -601,9 +602,10 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
             }
         }
 
-        // Align dimensions to multiple of 16 for libvpx macroblocks and even chroma
-        int encodeWidth = Math.Max(320, (width / 16) * 16);
-        int encodeHeight = Math.Max(240, (height / 2) * 2);
+        // Align dimensions to multiple of 16 for libvpx macroblocks and even chroma.
+        // O excedente e cortado; InputCommandChannel compensa as coordenadas.
+        int encodeWidth = VideoFrameGeometry.AlignEncodeWidth(width);
+        int encodeHeight = VideoFrameGeometry.AlignEncodeHeight(height);
         int i420Size = encodeWidth * encodeHeight * 3 / 2;
         byte[] i420Buffer = new byte[i420Size];
 

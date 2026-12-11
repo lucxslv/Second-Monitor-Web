@@ -1,0 +1,82 @@
+name: CI
+
+# Roda os testes das tres partes do projeto a cada push na main e em todo PR.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-client:
+    name: Cliente web (Node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Testes
+        run: npm test
+
+  agent:
+    name: Agente Windows (.NET 8)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Compilar
+        run: dotnet build tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj -c Release --nologo
+      # Os testes de captura, monitor virtual, aceitacao e longevidade precisam
+      # de GPU, driver de tela e sessao interativa: ficam fora do CI.
+      - name: Testes
+        run: >-
+          dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj
+          -c Release --no-build --nologo
+          --logger "trx;LogFileName=agent-tests.trx"
+          --results-directory TestResults
+          --filter "FullyQualifiedName!~LongevityStressTests&FullyQualifiedName!~M1AcceptanceIntegrationTests&FullyQualifiedName!~M7AcceptanceIntegrationTests&FullyQualifiedName!~DxgiAndScreenCapturePerformanceTests&FullyQualifiedName!~VirtualDisplayLifecycleTests&FullyQualifiedName!~ScreenCaptureTests"
+      - name: Guardar resultados
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-test-results
+          path: TestResults
+          if-no-files-found: ignore
+
+  desktop-host:
+    name: Painel desktop (Tauri / Rust)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: desktop-host/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-host/src-tauri
+      # O tauri.conf.json empacota sidecars/**/*, que so existe depois do
+      # build-installer. Um arquivo de marcacao basta para compilar e testar.
+      - name: Preparar pasta de sidecars
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force sidecars | Out-Null
+          Set-Content sidecars/README.md "Gerado pelo CI: os sidecars reais vem do scripts/build-installer.ps1."
+      - name: Testes
+        run: cargo test --locked

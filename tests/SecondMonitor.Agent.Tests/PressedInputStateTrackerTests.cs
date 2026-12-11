@@ -64,6 +64,42 @@ public sealed class PressedInputStateTrackerTests
         Assert.Equal(3, sender.Keys.Count);
     }
 
+    [Theory]
+    [InlineData((ushort)0xA4, false)] // Alt esquerdo
+    [InlineData((ushort)0xA5, true)]  // Alt direito
+    [InlineData((ushort)0x5B, true)]  // Windows esquerdo
+    public void ReleaseAll_WhenAltOrWinHeld_SendsMenuMaskKeyBeforeReleasingSoWindowsOpensNoMenu(ushort vk, bool isExtended)
+    {
+        // Alt+Tab no Chromebook: a pagina perde o foco com o Alt apertado no
+        // PC. Soltar o Alt sozinho ativaria o menu da janela (Windows: Iniciar).
+        var tracker = new PressedInputStateTracker();
+        var sender = new FakeLowLevelInputSender();
+        tracker.RecordKey(vk, isExtended, isDown: true, DateTimeOffset.UtcNow);
+
+        int released = tracker.ReleaseAll(sender);
+
+        Assert.Equal(1, released); // a tecla de mascara nao conta como soltura
+        var expected = new List<(ushort VirtualKey, bool IsExtended, bool IsDown)>
+        {
+            (PressedInputStateTracker.VkMenuMask, false, true),
+            (PressedInputStateTracker.VkMenuMask, false, false),
+            (vk, isExtended, false),
+        };
+        Assert.Equal(expected, sender.Keys);
+    }
+
+    [Fact]
+    public void ReleaseAll_WithoutAltOrWin_DoesNotInjectMenuMaskKey()
+    {
+        var tracker = new PressedInputStateTracker();
+        var sender = new FakeLowLevelInputSender();
+        tracker.RecordKey(0xA2, isExtended: false, isDown: true, DateTimeOffset.UtcNow); // Ctrl
+
+        tracker.ReleaseAll(sender);
+
+        Assert.DoesNotContain(sender.Keys, k => k.VirtualKey == PressedInputStateTracker.VkMenuMask);
+    }
+
     [Fact]
     public void RecordKeyAndMouseButton_WhenNormallyReleasedBeforeDisconnect_DoesNotEmitDuplicateUpEvents()
     {
