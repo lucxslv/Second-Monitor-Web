@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="dark" />
   <title>Second Monitor</title>
-  <link rel="stylesheet" href="/styles.css?v=20261211d" />
+  <link rel="stylesheet" href="/styles.css?v=20261211e" />
 </head>
 <body data-phase="pairing">
   <!-- Barra superior: fixa antes da transmissão; flutuante e recolhível durante -->
@@ -105,13 +105,11 @@
 
         <div class="config-col">
 
-        <div class="field">
-          <label class="field-label" for="resolution-select">Resolução</label>
+        <div class="field" id="resolution-field">
+          <label class="field-label" for="resolution-select">Resolução do monitor virtual</label>
           <select id="resolution-select" class="select">
+            <!-- Preenchido por app.js (RESOLUTION_OPTIONS em session-builder.js). -->
             <option value="1366x768">1366 × 768 · Chromebook HD</option>
-            <option value="1280x720">1280 × 720 · texto maior</option>
-            <option value="1600x900">1600 × 900 · mais espaço</option>
-            <option value="1920x1080">1920 × 1080 · mais nitidez</option>
           </select>
           <p class="field-hint" id="resolution-hint"></p>
         </div>
@@ -174,6 +172,6 @@
     </div>
   </div>
 
-  <script type="module" src="/src/app.js?v=20261211d"></script>
+  <script type="module" src="/src/app.js?v=20261211e"></script>
 </body>
 </html>

@@ -6,7 +6,7 @@ import { classifyStreamHealth, parseWebRtcStatsReport } from '../src/metrics-col
 import { computeNormalizedVideoCoordinates } from '../src/input-coordinates.js';
 import { RemoteInputController, computeWheelDelta } from '../src/input-controller.js';
 import { normalizeIceCandidate, applyZeroPlayoutDelay } from '../src/webrtc-receiver.js';
-import { buildStartSessionPayload, computeNativeResolution, MAX_STREAM_PIXELS } from '../src/session-builder.js';
+import { buildStartSessionPayload, chooseRecommendedResolution, physicalScreenSize, RESOLUTION_OPTIONS } from '../src/session-builder.js';
 
 test('PendingIceQueue buffers candidates before remote SDP and drains FIFO when set', () => {
   const queue = new PendingIceQueue(64);
@@ -809,28 +809,79 @@ test('Alt+click sends Alt before the mouse button', () => {
   assert.deepEqual(order, ['key_down', 'mouse_down']);
 });
 
-// ---------- Resolução nativa ----------
+// ---------- Resoluções do monitor virtual ----------
 
-test('native resolution uses the real pixels of the screen (CSS size x devicePixelRatio)', () => {
-  assert.deepEqual(computeNativeResolution(1366, 768, 1), { width: 1366, height: 768 });
-  // Chromebook Full HD com zoom do sistema de 125%.
-  assert.deepEqual(computeNativeResolution(1536, 864, 1.25), { width: 1920, height: 1080 });
-  // 16:10 cabe no limite e vem inteiro.
-  assert.deepEqual(computeNativeResolution(1280, 800, 1.5), { width: 1920, height: 1200 });
+const rec = (w, h) => {
+  const r = chooseRecommendedResolution(w, h);
+  return `${r.width}x${r.height}`;
+};
+
+test('resolution list keeps several modes, 1080p included', () => {
+  const valores = RESOLUTION_OPTIONS.map((o) => `${o.width}x${o.height}`);
+  for (const v of ['1280x720', '1366x768', '1600x900', '1920x1080']) assert.ok(valores.includes(v), v);
+  // Larguras que o driver e o encoder aceitam sem sobra.
+  assert.ok(RESOLUTION_OPTIONS.every((o) => o.width % 2 === 0 && o.height % 2 === 0));
 });
 
-test('very dense screens shrink keeping the exact aspect ratio, so the image still fills the screen', () => {
-  // Chromebook 3:2 (2256 x 1504).
-  const { width, height } = computeNativeResolution(1128, 752, 2);
-  assert.ok(width * height <= MAX_STREAM_PIXELS);
-  assert.ok(Math.abs(width / height - 1.5) < 0.003, `proporção ${width}/${height}`);
-  assert.equal(width % 2, 0);
-  assert.equal(height % 2, 0);
+test('recommended mode is the screen itself when the list has it', () => {
+  assert.equal(rec(1366, 768), '1366x768');
+  assert.equal(rec(1920, 1080), '1920x1080');
+  assert.equal(rec(1920, 1200), '1920x1200');
 });
 
-test('native resolution falls back to 1366x768 when the screen size is unknown', () => {
-  assert.deepEqual(computeNativeResolution(0, 0, 1), { width: 1366, height: 768 });
-  assert.deepEqual(computeNativeResolution(undefined, undefined, undefined), { width: 1366, height: 768 });
+test('every offered mode exists in the virtual display driver (no mode switching fallback)', async () => {
+  const fsMod = await import('node:fs');
+  const driver = fsMod.readFileSync(new URL('../../virtual-display/driver/Driver.h', import.meta.url), 'utf8');
+  for (const o of RESOLUTION_OPTIONS) {
+    assert.match(driver, new RegExp(`\\{\\s*${o.width},\\s*${o.height},`), `${o.width}x${o.height} fora do driver`);
+  }
+});
+
+test('recommended mode never asks the virtual display for an odd size the driver lacks', () => {
+  // Chromebook HD com zoom de 125%: 1707 x 960 não existe em driver nenhum.
+  const { width, height } = physicalScreenSize(1366, 768, 1.25);
+  assert.equal(rec(width, height), '1600x900');
+  // 1536 x 864 sem zoom: o maior 16:9 que cabe.
+  assert.equal(rec(1536, 864), '1366x768');
+});
+
+test('recommended mode for 3:2 and 16:10 screens picks the closest aspect, not 16:9', () => {
+  assert.equal(rec(2256, 1504), '1920x1200');
+  assert.equal(rec(2560, 1600), '1920x1200');
+});
+
+test('recommended mode never makes the PC desktop bigger than the screen (tiny text)', () => {
+  // 16:10 pequeno: 1920 x 1200 caberia na proporção, mas encolheria tudo.
+  assert.equal(rec(1280, 800), '1280x720');
+  assert.equal(rec(1440, 900), '1366x768');
+});
+
+test('recommended mode for a tiny screen is the smallest of the closest aspect', () => {
+  assert.equal(rec(1024, 576), '1280x720');
+});
+
+test('physical screen size multiplies CSS pixels by devicePixelRatio and survives missing data', () => {
+  assert.deepEqual(physicalScreenSize(1536, 864, 1.25), { width: 1920, height: 1080 });
+  assert.deepEqual(physicalScreenSize(undefined, undefined, undefined), { width: 1366, height: 768 });
+});
+
+test('the start payload carries the chosen resolution for both modes', () => {
+  const virtual = buildStartSessionPayload({ sessionToken: 't', selectedDisplay: 'virtual', resolution: '1920x1080', fps: 60 });
+  assert.equal(virtual.width, 1920);
+  assert.equal(virtual.height, 1080);
+  assert.equal(virtual.useVirtualDisplay, true);
+  const duplicar = buildStartSessionPayload({ sessionToken: 't', selectedDisplay: '0', resolution: '1366x768', fps: 60 });
+  assert.equal(duplicar.useVirtualDisplay, false);
+  assert.equal(duplicar.width, 1366);
+});
+
+test('app.js hides the resolution field unless the mode is the virtual monitor', async () => {
+  const fsMod = await import('node:fs');
+  const src = fsMod.readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  assert.match(src, /els\.resolutionField\.hidden = !estender/);
+  assert.match(src, /resolution: resolucaoPedida\(\)/);
+  const html = fsMod.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.match(html, /id="resolution-field"/);
 });
 
 // ---------- Modo jogo (Pointer Lock) ----------

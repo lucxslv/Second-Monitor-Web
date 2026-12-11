@@ -147,30 +147,56 @@ export function clearPairedToken(storage = null) {
 
 
 
-// Acima disso o encoder VP8 em CPU do PC nao segura 60 fps (≈ 1920 x 1200).
-export const MAX_STREAM_PIXELS = 1920 * 1200;
+/**
+ * Modos oferecidos para o monitor virtual: exatamente os do driver próprio
+ * (virtual-display/driver/Driver.h, SupportedModes), que o Parsec VDD também
+ * tem. Um tamanho fora da lista do driver fazia o Windows trocar de modo no
+ * meio do início da transmissão e o vídeo travava no primeiro quadro.
+ */
+export const RESOLUTION_OPTIONS = Object.freeze([
+  { width: 1280, height: 720, label: 'texto maior' },
+  { width: 1366, height: 768, label: 'Chromebook HD' },
+  { width: 1600, height: 900, label: 'mais espaço' },
+  { width: 1920, height: 1080, label: 'Full HD, mais nitidez' },
+  { width: 1920, height: 1200, label: 'telas 16:10' }
+]);
 
 /**
- * Resolução que preenche a tela deste aparelho: pixels reais (CSS x
- * devicePixelRatio), na proporção exata da tela. Telas muito densas
- * (ex.: 2400 x 1600) descem na MESMA proporção até MAX_STREAM_PIXELS: o
- * navegador amplia sem faixas pretas, só com um pouco menos de nitidez.
+ * Tamanho físico da tela deste aparelho (CSS x devicePixelRatio), sem limite.
  */
-export function computeNativeResolution(cssWidth, cssHeight, devicePixelRatio = 1, maxPixels = MAX_STREAM_PIXELS) {
+export function physicalScreenSize(cssWidth, cssHeight, devicePixelRatio = 1) {
   const dpr = Number(devicePixelRatio) > 0 ? Number(devicePixelRatio) : 1;
-  let width = Math.round(Number(cssWidth) * dpr);
-  let height = Math.round(Number(cssHeight) * dpr);
-  if (!(width > 0) || !(height > 0)) {
-    return { width: 1366, height: 768 };
+  const width = Math.round(Number(cssWidth) * dpr);
+  const height = Math.round(Number(cssHeight) * dpr);
+  return width > 0 && height > 0 ? { width, height } : { width: 1366, height: 768 };
+}
+
+/**
+ * Modo da lista para uma tela de screenWidth x screenHeight pixels físicos.
+ *
+ * 1. Só modos que cabem na tela (largura E altura). Um modo maior vira uma
+ *    área de trabalho encolhida no Chromebook: texto minúsculo.
+ * 2. Entre eles, a proporção mais próxima (menos faixa preta).
+ * 3. Empate: o maior (mais nítido).
+ * Se nenhum cabe (tela menor que 1280 x 720), o menor da proporção mais próxima.
+ */
+export function chooseRecommendedResolution(screenWidth, screenHeight, options = RESOLUTION_OPTIONS) {
+  const usable = (options || []).filter((o) => o.width > 0 && o.height > 0);
+  if (usable.length === 0) return null;
+  if (!(screenWidth > 0) || !(screenHeight > 0)) {
+    return usable.find((o) => o.width === 1366 && o.height === 768) || usable[0];
   }
 
-  const area = width * height;
-  if (area > maxPixels) {
-    const scale = Math.sqrt(maxPixels / area);
-    width = Math.floor(width * scale);
-    height = Math.floor(height * scale);
-  }
-
-  // Par: o croma do VP8 (4:2:0) anda de 2 em 2 pixels.
-  return { width: width - (width % 2), height: height - (height % 2) };
+  const wanted = screenWidth / screenHeight;
+  const aspectDistance = (o) => Math.round(Math.abs(Math.log(o.width / o.height / wanted)) * 100) / 100;
+  const fitting = usable.filter((o) => o.width <= screenWidth && o.height <= screenHeight);
+  const pool = fitting.length > 0 ? fitting : usable;
+  const preferLarger = fitting.length > 0;
+  return [...pool].sort((x, y) => {
+    const dx = aspectDistance(x);
+    const dy = aspectDistance(y);
+    if (dx !== dy) return dx - dy;
+    const areaDiff = x.width * x.height - y.width * y.height;
+    return preferLarger ? -areaDiff : areaDiff;
+  })[0];
 }

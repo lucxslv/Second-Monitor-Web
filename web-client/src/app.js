@@ -6,7 +6,9 @@ import { RemoteInputController } from './input-controller.js';
 import { computeVideoLayout } from './input-coordinates.js';
 import {
   buildStartSessionPayload,
-  computeNativeResolution,
+  chooseRecommendedResolution,
+  physicalScreenSize,
+  RESOLUTION_OPTIONS,
   buildClientMetricsPayload,
   determineIceTransportPolicy,
   shouldPerformIceRestart,
@@ -64,6 +66,7 @@ const els = {
   placementField: document.getElementById('placement-field'),
   placementHint: document.getElementById('placement-hint'),
   resolutionHint: document.getElementById('resolution-hint'),
+  resolutionField: document.getElementById('resolution-field'),
   placementSlots: document.querySelectorAll('.arrangement .slot'),
   fpsSegs: document.querySelectorAll('.segmented .seg')
 };
@@ -558,7 +561,7 @@ signaling.on('auth_response', (msg) => {
   // Chromebook recebia 1366x768 (16:9): em telas 3:2/16:10 sobravam faixas
   // pretas e em telas Full HD a imagem ficava borrada.
   if (els.resolutionSelect) {
-    selecionarResolucaoNativa();
+    preencherResolucoes();
   }
   if (els.fpsSelect) {
     els.fpsSelect.value = '60';
@@ -572,39 +575,50 @@ signaling.on('auth_response', (msg) => {
   stateMachine.transitionTo(SessionStates.Authorized, 'Session authorized');
 });
 
-function selecionarResolucaoNativa() {
-  const scr = window.screen || {};
-  const dpr = window.devicePixelRatio || 1;
-  const fisicaW = Math.round((scr.width || 1366) * dpr);
-  const fisicaH = Math.round((scr.height || 768) * dpr);
-  const { width, height } = computeNativeResolution(scr.width || 1366, scr.height || 768, dpr);
-  const valor = `${width}x${height}`;
+// Modo recomendado para esta tela (ver chooseRecommendedResolution). No modo
+// "duplicar" o campo some e este é o tamanho enviado.
+let resolucaoRecomendada = '1366x768';
 
-  let opcao = els.resolutionSelect.querySelector('option[data-nativa]');
-  if (!opcao) {
-    opcao = document.createElement('option');
-    opcao.dataset.nativa = '1';
-    els.resolutionSelect.prepend(opcao);
+function preencherResolucoes() {
+  const scr = window.screen || {};
+  const tela = physicalScreenSize(scr.width, scr.height, window.devicePixelRatio || 1);
+  const recomendada = chooseRecommendedResolution(tela.width, tela.height);
+  resolucaoRecomendada = `${recomendada.width}x${recomendada.height}`;
+
+  els.resolutionSelect.innerHTML = '';
+  for (const o of RESOLUTION_OPTIONS) {
+    const opt = document.createElement('option');
+    opt.value = `${o.width}x${o.height}`;
+    const recomendado = opt.value === resolucaoRecomendada;
+    opt.textContent = `${o.width} × ${o.height} · ${o.label}${recomendado ? ' (recomendado)' : ''}`;
+    els.resolutionSelect.appendChild(opt);
   }
-  // Uma opção fixa com o mesmo tamanho ficaria duplicada na lista.
-  for (const o of els.resolutionSelect.options) {
-    if (o !== opcao) o.hidden = o.value === valor;
-  }
-  opcao.value = valor;
-  opcao.textContent = `${width} × ${height} · tela deste aparelho (recomendado)`;
-  els.resolutionSelect.value = valor;
+  els.resolutionSelect.value = resolucaoRecomendada;
 
   if (els.resolutionHint) {
-    els.resolutionHint.textContent = width === fisicaW && height === fisicaH
-      ? `Preenche a tela inteira (${fisicaW} × ${fisicaH}) em tela cheia (F4).`
-      : `Tela de ${fisicaW} × ${fisicaH}: o vídeo vem em ${width} × ${height}, na mesma proporção, para o PC dar conta de 60 fps.`;
+    const exata = recomendada.width === tela.width && recomendada.height === tela.height;
+    els.resolutionHint.textContent = exata
+      ? `Igual à tela deste aparelho (${tela.width} × ${tela.height}): preenche tudo em tela cheia (F4).`
+      : `Tela deste aparelho: ${tela.width} × ${tela.height}. O recomendado é o modo mais próximo que o monitor virtual aceita.`;
   }
 }
 
+// Resolução vale só para o monitor virtual. No modo duplicar o Chromebook é a
+// tela principal do PC: o vídeo segue o monitor do PC e o campo só poluiria.
+function resolucaoPedida() {
+  return els.displaySelect.value === 'virtual' ? els.resolutionSelect.value : resolucaoRecomendada;
+}
+
 function updatePlacementVisibility() {
-  // A posição só existe para o monitor virtual (estender); duplicar não tem lado.
+  // Posição e resolução só existem para o monitor virtual (estender).
+  // Duplicar (usar o Chromebook como tela principal do PC) não tem lado nem
+  // modo de tela próprio.
+  const estender = els.displaySelect.value === 'virtual';
   if (els.placementField) {
-    els.placementField.hidden = els.displaySelect.value !== 'virtual';
+    els.placementField.hidden = !estender;
+  }
+  if (els.resolutionField) {
+    els.resolutionField.hidden = !estender;
   }
 }
 
@@ -891,7 +905,7 @@ els.startStreamBtn.addEventListener('click', () => {
   const payload = buildStartSessionPayload({
     sessionToken,
     selectedDisplay: els.displaySelect.value,
-    resolution: els.resolutionSelect.value,
+    resolution: resolucaoPedida(),
     fps: Number(els.fpsSelect.value) || 30,
     placement: els.placementSelect ? els.placementSelect.value : 'Right',
     fallbackDisplayIndex: 0
