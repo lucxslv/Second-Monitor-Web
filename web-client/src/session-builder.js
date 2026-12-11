@@ -148,10 +148,9 @@ export function clearPairedToken(storage = null) {
 
 
 /**
- * Modos oferecidos para o monitor virtual: exatamente os do driver próprio
- * (virtual-display/driver/Driver.h, SupportedModes), que o Parsec VDD também
- * tem. Um tamanho fora da lista do driver fazia o Windows trocar de modo no
- * meio do início da transmissão e o vídeo travava no primeiro quadro.
+ * Resoluções oferecidas no modo "duplicar um monitor do PC" (o agente reduz a
+ * captura para o tamanho escolhido). São modos padrão, os mesmos do driver de
+ * monitor virtual (virtual-display/driver/Driver.h, SupportedModes).
  */
 export const RESOLUTION_OPTIONS = Object.freeze([
   { width: 1280, height: 720, label: 'texto maior' },

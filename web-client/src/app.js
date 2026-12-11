@@ -575,8 +575,8 @@ signaling.on('auth_response', (msg) => {
   stateMachine.transitionTo(SessionStates.Authorized, 'Session authorized');
 });
 
-// Modo recomendado para esta tela (ver chooseRecommendedResolution). No modo
-// "duplicar" o campo some e este é o tamanho enviado.
+// Modo recomendado para esta tela (ver chooseRecommendedResolution): vem
+// selecionado na lista do modo "duplicar".
 let resolucaoRecomendada = '1366x768';
 
 function preencherResolucoes() {
@@ -599,26 +599,29 @@ function preencherResolucoes() {
     const exata = recomendada.width === tela.width && recomendada.height === tela.height;
     els.resolutionHint.textContent = exata
       ? `Igual à tela deste aparelho (${tela.width} × ${tela.height}): preenche tudo em tela cheia (F4).`
-      : `Tela deste aparelho: ${tela.width} × ${tela.height}. O recomendado é o modo mais próximo que o monitor virtual aceita.`;
+      : `Tela deste aparelho: ${tela.width} × ${tela.height}. O recomendado é o modo mais próximo que cabe nela.`;
   }
 }
 
-// Resolução vale só para o monitor virtual. No modo duplicar o Chromebook é a
-// tela principal do PC: o vídeo segue o monitor do PC e o campo só poluiria.
+// "Novo monitor ao lado do PC" (Chromebook como monitor principal) usa sempre
+// 1366 x 768: a configuração testada no Chromebook. Tamanhos maiores no monitor
+// virtual travavam o vídeo no primeiro quadro. A lista de resoluções vale só
+// para "duplicar um monitor do PC", onde 1080p funciona normalmente.
+const RESOLUCAO_MONITOR_VIRTUAL = '1366x768';
+
 function resolucaoPedida() {
-  return els.displaySelect.value === 'virtual' ? els.resolutionSelect.value : resolucaoRecomendada;
+  return els.displaySelect.value === 'virtual' ? RESOLUCAO_MONITOR_VIRTUAL : els.resolutionSelect.value;
 }
 
 function updatePlacementVisibility() {
-  // Posição e resolução só existem para o monitor virtual (estender).
-  // Duplicar (usar o Chromebook como tela principal do PC) não tem lado nem
-  // modo de tela próprio.
+  // Monitor virtual: tem posição, mas a resolução é fixa (campo escondido).
+  // Duplicar: não tem lado, mas a resolução da transmissão é escolhida aqui.
   const estender = els.displaySelect.value === 'virtual';
   if (els.placementField) {
     els.placementField.hidden = !estender;
   }
   if (els.resolutionField) {
-    els.resolutionField.hidden = !estender;
+    els.resolutionField.hidden = estender;
   }
 }
 

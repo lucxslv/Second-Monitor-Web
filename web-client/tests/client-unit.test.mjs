@@ -875,10 +875,13 @@ test('the start payload carries the chosen resolution for both modes', () => {
   assert.equal(duplicar.width, 1366);
 });
 
-test('app.js hides the resolution field unless the mode is the virtual monitor', async () => {
+test('app.js shows resolutions only when duplicating; the virtual monitor is fixed at 1366x768', async () => {
   const fsMod = await import('node:fs');
   const src = fsMod.readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
-  assert.match(src, /els\.resolutionField\.hidden = !estender/);
+  assert.match(src, /els\.resolutionField\.hidden = estender;/);
+  assert.match(src, /els\.placementField\.hidden = !estender;/);
+  assert.match(src, /RESOLUCAO_MONITOR_VIRTUAL = '1366x768'/);
+  assert.match(src, /=== 'virtual' \? RESOLUCAO_MONITOR_VIRTUAL : els\.resolutionSelect\.value/);
   assert.match(src, /resolution: resolucaoPedida\(\)/);
   const html = fsMod.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(html, /id="resolution-field"/);
