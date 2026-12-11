@@ -47,20 +47,33 @@ public sealed class Win32LowLevelInputSender : ILowLevelInputSender
 
     public void SendMouseMove(int pixelX, int pixelY, int absoluteVirtualX, int absoluteVirtualY)
     {
+        // SendInput primeiro: o movimento entra na MESMA fila de entrada dos
+        // cliques. Antes o cursor ia por SetPhysicalCursorPos, que age na hora,
+        // fora dessa fila — um botão ainda enfileirado podia ser processado
+        // depois do cursor já ter saltado (toque/arrasto caindo no lugar errado).
+        // SetCursorPos também não conta como atividade do usuário (o PC podia
+        // bloquear/apagar a tela no meio do uso remoto) e não gera hover em
+        // apps XAML/WinUI. Os setters diretos ficam só como plano B, para quando
+        // o SendInput é recusado (UIPI, área de trabalho segura).
+        if (TrySendAbsoluteMove(absoluteVirtualX, absoluteVirtualY))
+        {
+            return;
+        }
+
         if (SetPhysicalCursorPos(pixelX, pixelY))
         {
             return;
         }
 
-        if (SetCursorPos(pixelX, pixelY))
-        {
-            return;
-        }
-
-        SendMouseMove(absoluteVirtualX, absoluteVirtualY);
+        _ = SetCursorPos(pixelX, pixelY);
     }
 
     public void SendMouseMove(int absoluteVirtualX, int absoluteVirtualY)
+    {
+        _ = TrySendAbsoluteMove(absoluteVirtualX, absoluteVirtualY);
+    }
+
+    private static bool TrySendAbsoluteMove(int absoluteVirtualX, int absoluteVirtualY)
     {
         var input = new INPUT
         {
@@ -79,7 +92,7 @@ public sealed class Win32LowLevelInputSender : ILowLevelInputSender
             },
         };
 
-        DispatchInput(input);
+        return DispatchInput(input);
     }
 
     public void SendMouseButton(MouseButton button, bool isDown)
@@ -186,10 +199,10 @@ public sealed class Win32LowLevelInputSender : ILowLevelInputSender
         DispatchInput(input);
     }
 
-    private static void DispatchInput(INPUT input)
+    private static bool DispatchInput(INPUT input)
     {
         Span<INPUT> inputs = [input];
-        _ = SendInput(1, ref MemoryMarshal.GetReference(inputs), Marshal.SizeOf<INPUT>());
+        return SendInput(1, ref MemoryMarshal.GetReference(inputs), Marshal.SizeOf<INPUT>()) == 1;
     }
 
     [DllImport("user32.dll", SetLastError = true)]

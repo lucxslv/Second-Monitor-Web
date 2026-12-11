@@ -6,6 +6,54 @@ const BUTTON_MAP = {
   2: 'right'
 };
 
+// PointerEvent.buttons: bit de cada botao (ev.button 0/1/2 -> bits 1/4/2).
+const BUTTON_BITS = {
+  0: 1,
+  1: 4,
+  2: 2
+};
+
+// Um "dente" da roda do mouse vale 120 no Windows (WHEEL_DELTA). O Chrome
+// informa o dente em wheelDeltaX/Y ja nessa escala.
+const WHEEL_NOTCH = 120;
+const PIXEL_WHEEL_GAIN = 3.5;     // touchpad (deltas em px, sem dente)
+
+/**
+ * Converte um WheelEvent do navegador para mouse_wheel do Windows
+ * (positivo = rolar para cima / para a direita).
+ *
+ * Mouse com roda: o Chrome informa deltaMode 0 (pixels, ~100 por dente) e
+ * wheelDeltaY = ±120 por dente. Antes o pixel era multiplicado por 3.5 e cada
+ * dente virava ~350 (quase 3 dentes no PC): a rolagem pulava demais e perdia
+ * a precisao. Agora o dente vai como 1 dente. Touchpad (sem dente inteiro)
+ * continua com o ganho em pixels.
+ */
+export function computeWheelDelta(ev) {
+  const notchX = Number(ev.wheelDeltaX) || 0;
+  const notchY = Number(ev.wheelDeltaY) || 0;
+  const isNotched = (ev.deltaMode ?? 0) === 0 &&
+    (notchX !== 0 || notchY !== 0) &&
+    notchX % WHEEL_NOTCH === 0 && notchY % WHEEL_NOTCH === 0;
+
+  if (isNotched) {
+    // wheelDelta tem o sinal invertido em relacao a delta: Y ja e "para cima
+    // positivo" como no Windows; X precisa inverter (Windows: direita positivo).
+    return { deltaX: notchX === 0 ? 0 : -notchX, deltaY: notchY };
+  }
+
+  let scale;
+  if (ev.deltaMode === 1) {        // linhas
+    scale = WHEEL_NOTCH;
+  } else if (ev.deltaMode === 2) { // paginas
+    scale = WHEEL_NOTCH * 3;
+  } else {                         // pixels (touchpad)
+    scale = PIXEL_WHEEL_GAIN;
+  }
+  const deltaX = Math.round((Number(ev.deltaX) || 0) * scale);
+  const deltaY = Math.round(-(Number(ev.deltaY) || 0) * scale);
+  return { deltaX: deltaX === 0 ? 0 : deltaX, deltaY: deltaY === 0 ? 0 : deltaY };
+}
+
 // Toque. Valores em px CSS / ms.
 const TOUCH_SLOP_PX = 14;          // dedo parado treme alguns px; acima disso vira arrasto
 const LONG_PRESS_MS = 500;         // segurar parado = clique direito
@@ -425,6 +473,10 @@ export class RemoteInputController {
       }
 
       // Mouse / stylus
+      // Um mouse_move ainda na fila de cadencia sairia DEPOIS do mouse_down e
+      // levaria o cursor de volta a uma posicao antiga com o botao apertado:
+      // o clique virava um micro-arrasto (selecao de texto, slider, janela).
+      this.#clearPendingMove();
       const button = BUTTON_MAP[ev.button] || 'left';
       this.#pressedMouseButtons.add(button);
       this.sendInputAction('mouse_down', { button, normX, normY }, now, true);
@@ -528,7 +580,25 @@ export class RemoteInputController {
         return;
       }
 
-      // Mouse
+      // Mouse. Apertar/soltar um botao enquanto OUTRO ja esta apertado nao gera
+      // pointerdown/pointerup (spec de Pointer Events, "chorded buttons"): chega
+      // como pointermove com ev.button >= 0. Sem isto o segundo botao se perdia
+      // e podia ficar preso no PC.
+      if (typeof ev.button === 'number' && ev.button >= 0 && BUTTON_MAP[ev.button]) {
+        const button = BUTTON_MAP[ev.button];
+        const isDown = (Number(ev.buttons) & BUTTON_BITS[ev.button]) !== 0;
+        if (isDown !== this.#pressedMouseButtons.has(button)) {
+          this.#clearPendingMove();
+          if (isDown) {
+            this.#pressedMouseButtons.add(button);
+          } else {
+            this.#pressedMouseButtons.delete(button);
+          }
+          this.sendInputAction(isDown ? 'mouse_down' : 'mouse_up', { button, normX, normY }, now, true);
+          return;
+        }
+      }
+
       this.#sendMovePaced(normX, normY, now);
     });
 
@@ -682,17 +752,7 @@ export class RemoteInputController {
       ev.preventDefault();
       this.#stopFling();
 
-      let scale = 1.0;
-      if (ev.deltaMode === 1) { // Line delta
-        scale = 120.0;
-      } else if (ev.deltaMode === 2) { // Page delta
-        scale = 360.0;
-      } else { // Pixel delta (touchpad two-finger scroll)
-        scale = 3.5;
-      }
-
-      const deltaX = Math.round(ev.deltaX * scale);
-      const deltaY = Math.round(-ev.deltaY * scale);
+      const { deltaX, deltaY } = computeWheelDelta(ev);
       if (deltaX !== 0 || deltaY !== 0) {
         this.sendInputAction('mouse_wheel', { deltaX, deltaY }, Date.now(), false);
       }

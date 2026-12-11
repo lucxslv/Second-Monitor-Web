@@ -2,6 +2,7 @@ using System.Diagnostics;
 using SecondMonitor.Agent.Capture;
 using SecondMonitor.Agent.Configuration;
 using SecondMonitor.Agent.Session;
+using SecondMonitor.Agent.Streaming;
 
 namespace SecondMonitor.Agent.Input;
 
@@ -199,10 +200,23 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
             return false;
         }
 
+        // O cliente normaliza sobre o quadro que RECEBEU, que pode ser menor que
+        // o capturado (o encoder corta a largura para múltiplo de 16: 1366 ->
+        // 1360). Sem esta escala, clicar na borda direita do vídeo caía alguns
+        // pixels à direita do que se via — botões de fechar, barras de rolagem.
+        double scaledX = normX.Value;
+        double scaledY = normY.Value;
+        SessionContext? session = _sessionManager.ActiveSession;
+        if (session is not null)
+        {
+            scaledX *= VideoFrameGeometry.VisibleFractionX(session.Width);
+            scaledY *= VideoFrameGeometry.VisibleFractionY(session.Height);
+        }
+
         VirtualDesktopBounds virtualDesktop = _inputSender.GetVirtualDesktopBounds();
         if (!DisplayCoordinateMapper.TryMapToVirtualDesktop(
-                normX.Value,
-                normY.Value,
+                scaledX,
+                scaledY,
                 targetDisplay,
                 virtualDesktop,
                 out MappedMousePosition mapped))

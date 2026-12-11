@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="dark" />
   <title>Second Monitor</title>
-  <link rel="stylesheet" href="/styles.css?v=20261209a" />
+  <link rel="stylesheet" href="/styles.css?v=20261211a" />
 </head>
 <body data-phase="pairing">
   <!-- Barra superior: fixa antes da transmissão; flutuante e recolhível durante -->
@@ -33,13 +33,20 @@
     </nav>
   </header>
 
-  <!-- Avisos: sobrepostos ao palco, sem empurrar o vídeo -->
+  <!-- Avisos: sobrepostos ao palco, sem empurrar o vídeo. Não capturam toque
+       nem clique (só o botão de fechar), para nunca bloquear o PC por baixo. -->
   <div class="notices" aria-live="polite">
     <div id="offline-banner" class="notice notice-warn" hidden>
-      O PC parou de responder. Tentando reconectar…
+      <span class="notice-text">O PC parou de responder. Tentando reconectar…</span>
     </div>
-    <div id="error-banner" class="notice notice-error" hidden></div>
-    <div id="rtc-warning" class="notice rtc-warning" style="display:none"></div>
+    <div id="error-banner" class="notice notice-error" hidden>
+      <span class="notice-text" id="error-banner-text"></span>
+      <button type="button" class="notice-close" id="error-banner-close" aria-label="Fechar aviso">×</button>
+    </div>
+    <div id="rtc-warning" class="notice rtc-warning" hidden>
+      <span class="notice-text" id="rtc-warning-text"></span>
+      <button type="button" class="notice-close" id="rtc-warning-close" aria-label="Fechar aviso">×</button>
+    </div>
   </div>
 
   <main class="stage">
@@ -163,6 +170,6 @@
     </div>
   </div>
 
-  <script type="module" src="/src/app.js?v=20261209a"></script>
+  <script type="module" src="/src/app.js?v=20261211a"></script>
 </body>
 </html>

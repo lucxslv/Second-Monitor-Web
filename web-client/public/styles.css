@@ -412,7 +412,10 @@ body:not([data-phase="streaming"]) #config-cancel-btn { display: none; }
 body[data-phase="streaming"] .notices { top: 12px; }
 body[data-phase="streaming"].toolbar-visible .notices { top: 64px; }
 .notice {
-  padding: 10px 14px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 8px 10px 14px;
   border: 1px solid var(--line-strong);
   border-left-width: 3px;
   border-radius: 6px;
@@ -421,12 +424,39 @@ body[data-phase="streaming"].toolbar-visible .notices { top: 64px; }
   font-size: 13.5px;
   line-height: 1.45;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  /* O aviso fica por cima do vídeo: toque e clique atravessam até o PC.
+     Só o botão de fechar recebe eventos. */
+  pointer-events: none;
+  animation: notice-in 0.18s var(--ease);
+}
+.notice-text { flex: 1; min-width: 0; padding-top: 1px; }
+.notice-close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin: -4px 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
   pointer-events: auto;
 }
+.notice-close:hover { background: var(--surface-hover); color: var(--text); }
+@keyframes notice-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) { .notice { animation: none; } }
 .notice-warn { border-left-color: var(--warn); }
 .notice-error { border-left-color: var(--err); }
+.notice-info { border-left-color: var(--accent); }
 .rtc-warning { border-left-color: var(--err); }
 .rtc-warning.ok { border-left-color: var(--ok); }
+#offline-banner .notice-text { padding-right: 6px; }
 
 /* ---------- Métricas ---------- */
 .metrics-hud {

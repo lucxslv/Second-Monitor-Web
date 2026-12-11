@@ -4,7 +4,7 @@ import { ClientStateMachine, SessionStates } from '../src/state-machine.js';
 import { PendingIceQueue } from '../src/ice-queue.js';
 import { classifyStreamHealth, parseWebRtcStatsReport } from '../src/metrics-collector.js';
 import { computeNormalizedVideoCoordinates } from '../src/input-coordinates.js';
-import { RemoteInputController } from '../src/input-controller.js';
+import { RemoteInputController, computeWheelDelta } from '../src/input-controller.js';
 import { normalizeIceCandidate, applyZeroPlayoutDelay } from '../src/webrtc-receiver.js';
 import { buildStartSessionPayload } from '../src/session-builder.js';
 
@@ -695,4 +695,48 @@ test('lifting both fingers a few ms apart still starts the fling', async () => {
   const atLastLift = wheels();
   await sleep(100);
   assert.ok(wheels() > atLastLift + 2, 'inercia comeca quando o ultimo dedo sai');
+});
+
+test('a mouse click never turns into a micro-drag: a paced move still queued is dropped before mouse_down', async () => {
+  const { sent, listeners, video, sleep } = createTouchHarness();
+  const mouse = (type, x, extra = {}) =>
+    listeners[type]({ preventDefault: () => {}, pointerId: 1, pointerType: 'mouse', button: -1, buttons: 0, clientX: x, clientY: 100, target: video, ...extra });
+  mouse('pointermove', 100);
+  mouse('pointermove', 110); // fica na fila de cadencia
+  mouse('pointerdown', 120, { button: 0, buttons: 1 });
+  await sleep(30);
+  const afterDown = sent.slice(sent.findIndex((m) => m.action === 'mouse_down') + 1);
+  assert.equal(afterDown.filter((m) => m.action === 'mouse_move').length, 0,
+    'nenhum mouse_move antigo sai depois do botao descer');
+});
+
+test('pressing a second mouse button while one is held (chorded) is sent, and released cleanly', () => {
+  const { sent, listeners, video } = createTouchHarness();
+  const mouse = (type, extra) =>
+    listeners[type]({ preventDefault: () => {}, pointerId: 1, pointerType: 'mouse', clientX: 500, clientY: 500, target: video, ...extra });
+  mouse('pointerdown', { button: 0, buttons: 1 });
+  // Direito apertado com o esquerdo ainda seguro: chega como pointermove.
+  mouse('pointermove', { button: 2, buttons: 3 });
+  mouse('pointermove', { button: 2, buttons: 1 });
+  mouse('pointerup', { button: 0, buttons: 0 });
+
+  const clicks = sent.filter((m) => m.action === 'mouse_down' || m.action === 'mouse_up')
+    .map((m) => `${m.action}:${m.button}`);
+  assert.deepEqual(clicks, ['mouse_down:left', 'mouse_down:right', 'mouse_up:right', 'mouse_up:left']);
+});
+
+test('computeWheelDelta sends one Windows notch per mouse-wheel notch instead of ~3', () => {
+  // Chrome: dente de roda = deltaY 100 px e wheelDeltaY -120 (rolar para baixo).
+  assert.deepEqual(computeWheelDelta({ deltaMode: 0, deltaX: 0, deltaY: 100, wheelDeltaX: 0, wheelDeltaY: -120 }),
+    { deltaX: 0, deltaY: -120 });
+  assert.deepEqual(computeWheelDelta({ deltaMode: 0, deltaX: 0, deltaY: -100, wheelDeltaX: 0, wheelDeltaY: 120 }),
+    { deltaX: 0, deltaY: 120 });
+  // Horizontal: rolar para a direita = positivo no Windows.
+  assert.deepEqual(computeWheelDelta({ deltaMode: 0, deltaX: 100, deltaY: 0, wheelDeltaX: -120, wheelDeltaY: 0 }),
+    { deltaX: 120, deltaY: 0 });
+  // Touchpad (sem dente inteiro) mantem o ganho em pixels.
+  assert.deepEqual(computeWheelDelta({ deltaMode: 0, deltaX: 0, deltaY: 10, wheelDeltaX: 0, wheelDeltaY: -12 }),
+    { deltaX: 0, deltaY: -35 });
+  // Linhas (Firefox): 3 linhas = 3 dentes.
+  assert.deepEqual(computeWheelDelta({ deltaMode: 1, deltaX: 0, deltaY: 3 }), { deltaX: 0, deltaY: -360 });
 });
