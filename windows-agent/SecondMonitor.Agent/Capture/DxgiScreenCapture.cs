@@ -145,6 +145,21 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     private int _lastFrameStride;
     private uint[]? _downscaleLineBuffer;
 
+    // Vigia da captura. Uma duplicação recém-criada sempre entrega o quadro
+    // atual da tela; se não entrega nada, ficou presa a uma saída que não
+    // atualiza (comum logo depois do arranjo de monitores mudar, quando o
+    // monitor virtual entra/sai) e o agente reenviaria o último quadro para
+    // sempre: vídeo a 60 fps com a imagem parada no Chromebook.
+    private const int FirstFrameTimeoutMs = 1000;
+    private const int MaxStaleReinits = 3;
+    private const int StatsIntervalSeconds = 10;
+    private long _initTimestamp;
+    private int _framesSinceInit;
+    private int _staleReinits;
+    private long _statsTimestamp;
+    private int _statsNewFrames;
+    private int _statsCalls;
+
     public bool IsRunning => _isRunning;
 
     public IReadOnlyList<DisplayInfo> GetAvailableDisplays() =>
@@ -201,6 +216,13 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
 
             using (factory)
             {
+                var wanted = FindOutput(factory, display);
+                if (wanted is null)
+                {
+                    Console.Error.WriteLine($"[capture] nenhuma saida DXGI corresponde a {display.Name}");
+                    return false;
+                }
+
                 for (uint a = 0; factory.EnumAdapters1(a, out IDXGIAdapter1? adapter).Success; a++)
                 {
                     if (adapter is null) continue;
@@ -215,11 +237,8 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                                 string cleanName = oDesc.DeviceName.Replace(@"\\.\", "").Trim();
                                 string targetClean = display.Name.Replace(@"\\.\", "").Trim();
 
-                                bool match = string.Equals(cleanName, targetClean, StringComparison.OrdinalIgnoreCase) ||
-                                             (oDesc.DesktopCoordinates.Left == display.BoundsX && oDesc.DesktopCoordinates.Top == display.BoundsY) ||
-                                             (display.IsPrimary && oDesc.AttachedToDesktop && a == 0 && o == 0);
-
-                                if (!match) continue;
+                                // Saída escolhida por FindOutput (nome > posição > 1a saída).
+                                if (a != wanted.Value.Adapter || o != wanted.Value.Output) continue;
 
                                 var resCreate = D3D11CreateDevice(
                                     adapter,
@@ -277,6 +296,9 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                                 _stagingTexture1 = _d3dDevice!.CreateTexture2D(stagingDesc);
                                 _stagingIndex = 0;
                                 _hasStagedFrame = false;
+                                _initTimestamp = Stopwatch.GetTimestamp();
+                                _framesSinceInit = 0;
+                                Console.Error.WriteLine($"[capture] DXGI ativo: {cleanName} ({_sourceWidth}x{_sourceHeight}) -> {_targetWidth}x{_targetHeight} (pedido {targetClean})");
                                 Console.WriteLine($"[DxgiScreenCapture] Aceleração DXGI Desktop Duplication (Double-Buffered) ATIVA: {cleanName} ({_sourceWidth}x{_sourceHeight}) -> Alvo: ({_targetWidth}x{_targetHeight})");
                                 return true;
                             }
@@ -321,6 +343,33 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                 return ValueTask.FromResult<RawFrame?>(null);
             }
 
+            _statsCalls++;
+            if (Stopwatch.GetElapsedTime(_statsTimestamp).TotalSeconds >= StatsIntervalSeconds)
+            {
+                if (_statsTimestamp != 0)
+                {
+                    Console.Error.WriteLine($"[capture] {_selectedDisplay.Name} DXGI: {_statsNewFrames} quadros novos, {_statsCalls - _statsNewFrames} repetidos em {StatsIntervalSeconds} s");
+                }
+                _statsTimestamp = Stopwatch.GetTimestamp();
+                _statsNewFrames = 0;
+                _statsCalls = 0;
+            }
+
+            if (_framesSinceInit == 0 && Stopwatch.GetElapsedTime(_initTimestamp).TotalMilliseconds > FirstFrameTimeoutMs)
+            {
+                _staleReinits++;
+                Console.Error.WriteLine($"[capture] DXGI sem nenhum quadro em {FirstFrameTimeoutMs} ms ({_selectedDisplay.Name}); refazendo a captura ({_staleReinits}/{MaxStaleReinits})");
+                CleanupDxgi();
+                _selectedDisplay = RefreshDisplay(_selectedDisplay);
+                if (_staleReinits >= MaxStaleReinits || !TryInitializeDxgi(_selectedDisplay))
+                {
+                    Console.Error.WriteLine($"[capture] trocando para captura GDI ({_selectedDisplay.Name})");
+                    _useDxgi = false;
+                    _fallbackCapture.StartAsync(_selectedDisplay.Index, _targetWidth, _targetHeight, ct).GetAwaiter().GetResult();
+                    return _fallbackCapture.CaptureFrameAsync(ct);
+                }
+            }
+
             long startTimestamp = Stopwatch.GetTimestamp();
 
             try
@@ -346,6 +395,9 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
 
                             _hasStagedFrame = true;
                             _stagingIndex = 1 - _stagingIndex;
+                            _framesSinceInit++;
+                            _statsNewFrames++;
+                            _staleReinits = 0;
 
                             MappedSubresource mapped;
                             try
@@ -531,8 +583,11 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                     // Tenta ReleaseFrame caso tenha ficado preso:
                     try { _duplication.ReleaseFrame(); } catch { }
 
-                    Console.WriteLine($"[DxgiScreenCapture] DXGI falhou ({res.Code:X8}: {res.Description}). Tentando reinicializar duplicação...");
+                    Console.Error.WriteLine($"[capture] DXGI falhou ({res.Code:X8}); refazendo a captura de {_selectedDisplay.Name}");
                     CleanupDxgi();
+                    // O arranjo de monitores pode ter mudado (monitor virtual
+                    // entrou/saiu): posição e tamanho atuais, não os do início.
+                    _selectedDisplay = RefreshDisplay(_selectedDisplay);
                     if (!TryInitializeDxgi(_selectedDisplay))
                     {
                         _useDxgi = false;
@@ -693,6 +748,67 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
         }
     }
 
+    /// <summary>
+    /// Saída DXGI do monitor pedido. Antes qualquer critério valia e o laço
+    /// pegava a PRIMEIRA saída que casasse — inclusive "é o principal e é a
+    /// 1a saída do 1o adaptador", que pode ser outro monitor (o virtual)
+    /// logo depois de o arranjo mudar. Agora: nome exato, senão a posição na
+    /// área de trabalho, e só então a 1a saída.
+    /// </summary>
+    private static (uint Adapter, uint Output)? FindOutput(IDXGIFactory1 factory, DisplayInfo display)
+    {
+        string target = display.Name.Replace(@"\\.\", "").Trim();
+        (uint, uint)? byPosition = null;
+        (uint, uint)? firstOutput = null;
+        for (uint a = 0; factory.EnumAdapters1(a, out IDXGIAdapter1? adapter).Success; a++)
+        {
+            if (adapter is null) continue;
+            using (adapter)
+            {
+                for (uint o = 0; adapter.EnumOutputs(o, out IDXGIOutput? output).Success; o++)
+                {
+                    if (output is null) continue;
+                    using (output)
+                    {
+                        var desc = output.Description;
+                        string name = desc.DeviceName.Replace(@"\\.\", "").Trim();
+                        if (string.Equals(name, target, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return (a, o);
+                        }
+
+                        if (byPosition is null && desc.AttachedToDesktop &&
+                            desc.DesktopCoordinates.Left == display.BoundsX && desc.DesktopCoordinates.Top == display.BoundsY)
+                        {
+                            byPosition = (a, o);
+                        }
+
+                        if (firstOutput is null && display.IsPrimary && desc.AttachedToDesktop && a == 0 && o == 0)
+                        {
+                            firstOutput = (a, o);
+                        }
+                    }
+                }
+            }
+        }
+
+        return byPosition ?? firstOutput;
+    }
+
+    /// <summary>Geometria atual do monitor (pelo nome); a antiga se ele sumiu.</summary>
+    private DisplayInfo RefreshDisplay(DisplayInfo display)
+    {
+        try
+        {
+            return _fallbackCapture.GetAvailableDisplays()
+                .FirstOrDefault(d => string.Equals(d.Name, display.Name, StringComparison.OrdinalIgnoreCase)) ?? display;
+        }
+        catch
+        {
+            return display;
+        }
+    }
+
     public ValueTask StopAsync()
     {
         lock (_sync)
@@ -711,6 +827,8 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
         _lastFrameBuffer = null;
         _lastFrameBytes = 0;
         _downscaleLineBuffer = null;
+        _staleReinits = 0;
+        _statsTimestamp = 0;
 
         CleanupDxgi();
         CleanupCursorResources();

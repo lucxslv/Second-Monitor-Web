@@ -189,7 +189,9 @@ export function chooseRecommendedResolution(screenWidth, screenHeight, options =
 
   const wanted = screenWidth / screenHeight;
   const aspectDistance = (o) => Math.round(Math.abs(Math.log(o.width / o.height / wanted)) * 100) / 100;
-  const fitting = usable.filter((o) => o.width <= screenWidth && o.height <= screenHeight);
+  // 1% de folga: com zoom no ChromeOS, pixels CSS x devicePixelRatio dá 1365
+  // numa tela de 1366, e 1366 x 768 deixava de "caber".
+  const fitting = usable.filter((o) => o.width <= screenWidth * 1.01 && o.height <= screenHeight * 1.01);
   const pool = fitting.length > 0 ? fitting : usable;
   const preferLarger = fitting.length > 0;
   return [...pool].sort((x, y) => {

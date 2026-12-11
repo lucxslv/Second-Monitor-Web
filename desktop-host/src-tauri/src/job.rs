@@ -244,11 +244,21 @@ fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
     sink: LineSink,
 ) {
     thread::spawn(move || {
-        for line in BufReader::new(pipe).lines() {
-            if let Ok(line) = line {
-                let trimmed = line.trim_end();
-                if !trimmed.is_empty() {
-                    sink(format!("[{prefix}] {trimmed}"));
+        // Lê bytes e converte com perda: `lines()` devolvia erro em linha que
+        // não fosse UTF-8 válido (acentos na página de código do console) e
+        // ela sumia do log.
+        let mut reader = BufReader::new(pipe);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buf);
+                    let trimmed = line.trim_end();
+                    if !trimmed.is_empty() {
+                        sink(format!("[{prefix}] {trimmed}"));
+                    }
                 }
             }
         }

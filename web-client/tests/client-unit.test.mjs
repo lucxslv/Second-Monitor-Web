@@ -856,6 +856,11 @@ test('recommended mode never makes the PC desktop bigger than the screen (tiny t
   assert.equal(rec(1440, 900), '1366x768');
 });
 
+test('recommended mode tolerates the rounding of CSS pixels x zoom (1365 x 767 is a 1366 x 768 screen)', () => {
+  assert.equal(rec(1365, 767), '1366x768');
+  assert.equal(rec(1279, 719), '1280x720');
+});
+
 test('recommended mode for a tiny screen is the smallest of the closest aspect', () => {
   assert.equal(rec(1024, 576), '1280x720');
 });
