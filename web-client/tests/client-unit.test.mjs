@@ -6,7 +6,7 @@ import { classifyStreamHealth, parseWebRtcStatsReport } from '../src/metrics-col
 import { computeNormalizedVideoCoordinates } from '../src/input-coordinates.js';
 import { RemoteInputController, computeWheelDelta } from '../src/input-controller.js';
 import { normalizeIceCandidate, applyZeroPlayoutDelay } from '../src/webrtc-receiver.js';
-import { buildStartSessionPayload } from '../src/session-builder.js';
+import { buildStartSessionPayload, computeNativeResolution, MAX_STREAM_PIXELS } from '../src/session-builder.js';
 
 test('PendingIceQueue buffers candidates before remote SDP and drains FIFO when set', () => {
   const queue = new PendingIceQueue(64);
@@ -807,4 +807,110 @@ test('Alt+click sends Alt before the mouse button', () => {
   listeners.pointerdown({ preventDefault: () => {}, pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, altKey: true, clientX: 10, clientY: 10, target: video });
   const order = sent.filter((m) => m.action === 'key_down' || m.action === 'mouse_down').map((m) => m.action);
   assert.deepEqual(order, ['key_down', 'mouse_down']);
+});
+
+// ---------- Resolução nativa ----------
+
+test('native resolution uses the real pixels of the screen (CSS size x devicePixelRatio)', () => {
+  assert.deepEqual(computeNativeResolution(1366, 768, 1), { width: 1366, height: 768 });
+  // Chromebook Full HD com zoom do sistema de 125%.
+  assert.deepEqual(computeNativeResolution(1536, 864, 1.25), { width: 1920, height: 1080 });
+  // 16:10 cabe no limite e vem inteiro.
+  assert.deepEqual(computeNativeResolution(1280, 800, 1.5), { width: 1920, height: 1200 });
+});
+
+test('very dense screens shrink keeping the exact aspect ratio, so the image still fills the screen', () => {
+  // Chromebook 3:2 (2256 x 1504).
+  const { width, height } = computeNativeResolution(1128, 752, 2);
+  assert.ok(width * height <= MAX_STREAM_PIXELS);
+  assert.ok(Math.abs(width / height - 1.5) < 0.003, `proporção ${width}/${height}`);
+  assert.equal(width % 2, 0);
+  assert.equal(height % 2, 0);
+});
+
+test('native resolution falls back to 1366x768 when the screen size is unknown', () => {
+  assert.deepEqual(computeNativeResolution(0, 0, 1), { width: 1366, height: 768 });
+  assert.deepEqual(computeNativeResolution(undefined, undefined, undefined), { width: 1366, height: 768 });
+});
+
+// ---------- Modo jogo (Pointer Lock) ----------
+
+function createGameHarness() {
+  const h = createTouchHarness();
+  const doc = { pointerLockElement: null };
+  let lockRequests = 0;
+  h.video.requestPointerLock = () => { lockRequests += 1; return Promise.resolve(); };
+  // Recria o controlador com um document que sabe de Pointer Lock.
+  const sent = [];
+  const listeners = {};
+  const controller = new RemoteInputController({
+    getSessionToken: () => 'token-test',
+    isSessionConnected: () => true,
+    signaling: { send: (msg) => sent.push(msg) }
+  });
+  const video = { ...h.video, addEventListener: (e, fn) => { listeners[e] = fn; } };
+  doc.addEventListener = (e, fn) => { listeners['doc_' + e] = fn; };
+  doc.exitPointerLock = () => { doc.pointerLockElement = null; listeners.doc_pointerlockchange(); };
+  controller.attachToDom(video, { addEventListener: (e, fn) => { listeners['win_' + e] = fn; } }, doc);
+  const lock = () => { doc.pointerLockElement = video; listeners.doc_pointerlockchange(); };
+  const mouse = (type, fields = {}) => listeners[type]({
+    preventDefault: () => {}, pointerId: 1, pointerType: 'mouse', button: -1, buttons: 0,
+    clientX: 500, clientY: 500, movementX: 0, movementY: 0, target: video, ...fields
+  });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  return { sent, controller, lock, mouse, sleep, doc, lockRequests: () => lockRequests };
+}
+
+test('game mode: the click that locks the cursor is not sent to the PC (no accidental shot)', () => {
+  const { sent, controller, mouse, lockRequests } = createGameHarness();
+  controller.setGameMode(true);
+  mouse('pointerdown', { button: 0, buttons: 1 });
+  assert.equal(lockRequests(), 1);
+  assert.equal(sent.filter((m) => m.action === 'mouse_down').length, 0);
+});
+
+test('game mode: with the cursor locked the mouse sends movement deltas, summed and never lost', async () => {
+  const { sent, controller, lock, mouse, sleep } = createGameHarness();
+  controller.setGameMode(true);
+  lock();
+  mouse('pointermove', { movementX: 3, movementY: -2 });
+  mouse('pointermove', { movementX: 4, movementY: -1 });
+  mouse('pointermove', { movementX: 0.5, movementY: 0 });
+  await sleep(20);
+  const rel = sent.filter((m) => m.action === 'mouse_move_relative');
+  const total = rel.reduce((a, m) => ({ x: a.x + m.deltaX, y: a.y + m.deltaY }), { x: 0, y: 0 });
+  assert.deepEqual(total, { x: 7, y: -3 });
+  assert.equal(sent.filter((m) => m.action === 'mouse_move').length, 0, 'nenhuma posição absoluta');
+});
+
+test('game mode: clicks while locked carry no position and movement before the click goes first', () => {
+  const { sent, controller, lock, mouse } = createGameHarness();
+  controller.setGameMode(true);
+  lock();
+  mouse('pointermove', { movementX: 10, movementY: 0 });
+  mouse('pointerdown', { button: 0, buttons: 1 });
+  mouse('pointerup', { button: 0, buttons: 0 });
+  const actions = sent.map((m) => m.action);
+  assert.deepEqual(actions, ['mouse_move_relative', 'mouse_down', 'mouse_up']);
+  const down = sent.find((m) => m.action === 'mouse_down');
+  assert.equal(down.normX, undefined);
+  assert.equal(down.button, 'left');
+});
+
+test('game mode: losing the lock (Esc) releases a held button on the PC', () => {
+  const { sent, controller, lock, mouse, doc } = createGameHarness();
+  controller.setGameMode(true);
+  lock();
+  mouse('pointerdown', { button: 0, buttons: 1 });
+  doc.exitPointerLock();
+  assert.deepEqual(sent.filter((m) => m.action.startsWith('mouse_')).map((m) => m.action), ['mouse_down', 'mouse_up']);
+  assert.equal(controller.isPointerLocked, false);
+});
+
+test('without game mode the mouse keeps sending absolute positions as before', () => {
+  const { sent, mouse } = createGameHarness();
+  mouse('pointerdown', { button: 0, buttons: 1, clientX: 250, clientY: 750 });
+  const down = sent.find((m) => m.action === 'mouse_down');
+  assert.equal(down.normX, 0.25);
+  assert.equal(down.normY, 0.75);
 });

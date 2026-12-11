@@ -5,6 +5,7 @@ import { classifyStreamHealth, parseWebRtcStatsReport } from './metrics-collecto
 import { RemoteInputController } from './input-controller.js';
 import {
   buildStartSessionPayload,
+  computeNativeResolution,
   buildClientMetricsPayload,
   determineIceTransportPolicy,
   shouldPerformIceRestart,
@@ -30,6 +31,7 @@ const els = {
   startStreamBtn: document.getElementById('start-stream-btn'),
   settingsToggleBtn: document.getElementById('settings-toggle-btn'),
   toggleInputBtn: document.getElementById('toggle-input-btn'),
+  gameModeBtn: document.getElementById('game-mode-btn'),
   endSessionBtn: document.getElementById('end-session-btn'),
   fullscreenBtn: document.getElementById('fullscreen-btn'),
   displaySelect: document.getElementById('display-select'),
@@ -358,8 +360,48 @@ const inputController = new RemoteInputController({
   isSessionConnected: () => stateMachine.state === SessionStates.Connected || stateMachine.state === SessionStates.Recovering,
   signaling,
   onAckStats: (stats) => updateInputUi(inputController.isEnabled, stats),
-  onModeChange: (enabled) => updateInputUi(enabled)
+  onModeChange: (enabled) => updateInputUi(enabled),
+  onPointerLockChange: ({ locked, error }) => atualizarModoJogo({ locked, error })
 });
+
+// ---------- Modo jogo (Pointer Lock) ----------
+// Jogos em primeira pessoa prendem a mira no centro e leem só o deslocamento
+// do mouse. Com o cursor travado no vídeo, o navegador some com o cursor do
+// Chromebook e o mouse passa a mandar deslocamento (movimento relativo) ao PC.
+function atualizarModoJogo({ locked = inputController.isPointerLocked, error = null } = {}) {
+  const ligado = inputController.isGameMode;
+  if (els.gameModeBtn) {
+    els.gameModeBtn.setAttribute('aria-pressed', String(ligado));
+    els.gameModeBtn.textContent = ligado ? (locked ? 'Mouse travado' : 'Modo jogo: clique no vídeo') : 'Modo jogo';
+  }
+  document.body.classList.toggle('pointer-locked', Boolean(locked));
+
+  if (error) {
+    mostrarAviso(error === 'unsupported'
+      ? 'Este navegador não deixa travar o mouse.'
+      : 'O navegador não travou o mouse. Clique no vídeo de novo (o Chrome espera um instante depois de soltar).', { tom: 'alerta', duracaoMs: 6000 });
+    return;
+  }
+  if (locked) {
+    mostrarAviso('Mouse travado no PC: a câmera do jogo gira livre. Esc solta o mouse.', { tom: 'info', duracaoMs: 4000 });
+  } else if (ligado) {
+    mostrarAviso('Mouse solto. Clique no vídeo para travar de novo, ou desligue o Modo jogo na barra.', { tom: 'info', duracaoMs: 5000 });
+  }
+}
+
+if (els.gameModeBtn) {
+  els.gameModeBtn.addEventListener('click', () => {
+    inputController.setGameMode(!inputController.isGameMode);
+    if (inputController.isGameMode) {
+      // O clique no botão é um gesto do usuário: já dá para travar aqui.
+      try {
+        const r = els.video.requestPointerLock?.({ unadjustedMovement: true });
+        r?.catch?.(() => { try { els.video.requestPointerLock?.(); } catch {} });
+      } catch {}
+    }
+    atualizarModoJogo();
+  });
+}
 
 inputController.attachToDom(els.video);
 
@@ -511,24 +553,11 @@ signaling.on('auth_response', (msg) => {
     els.displaySelect.appendChild(grupoDuplicar);
   }
 
-  // Auto-detect client screen resolution: default to comfortable 1366x768 for Chromebooks/laptops
+  // Padrão: a resolução real desta tela, na proporção dela. Antes todo
+  // Chromebook recebia 1366x768 (16:9): em telas 3:2/16:10 sobravam faixas
+  // pretas e em telas Full HD a imagem ficava borrada.
   if (els.resolutionSelect) {
-    const isChromebook = navigator.userAgent.includes('CrOS') || /Chromebook/i.test(navigator.userAgent);
-    const screenWidth = window.screen ? Math.round(window.screen.width * (window.devicePixelRatio || 1)) : 1366;
-    const screenHeight = window.screen ? Math.round(window.screen.height * (window.devicePixelRatio || 1)) : 768;
-    if (els.resolutionHint) {
-      els.resolutionHint.textContent = `A tela deste aparelho tem ${screenWidth} × ${screenHeight} pixels.`;
-    }
-
-    if (isChromebook || screenWidth <= 1500 || screenHeight <= 850) {
-      els.resolutionSelect.value = '1366x768';
-    } else if (screenWidth >= 1920 && screenHeight >= 1080) {
-      els.resolutionSelect.value = '1920x1080';
-    } else if (screenWidth >= 1600) {
-      els.resolutionSelect.value = '1600x900';
-    } else {
-      els.resolutionSelect.value = '1366x768';
-    }
+    selecionarResolucaoNativa();
   }
   if (els.fpsSelect) {
     els.fpsSelect.value = '60';
@@ -541,6 +570,35 @@ signaling.on('auth_response', (msg) => {
   updatePlacementVisibility();
   stateMachine.transitionTo(SessionStates.Authorized, 'Session authorized');
 });
+
+function selecionarResolucaoNativa() {
+  const scr = window.screen || {};
+  const dpr = window.devicePixelRatio || 1;
+  const fisicaW = Math.round((scr.width || 1366) * dpr);
+  const fisicaH = Math.round((scr.height || 768) * dpr);
+  const { width, height } = computeNativeResolution(scr.width || 1366, scr.height || 768, dpr);
+  const valor = `${width}x${height}`;
+
+  let opcao = els.resolutionSelect.querySelector('option[data-nativa]');
+  if (!opcao) {
+    opcao = document.createElement('option');
+    opcao.dataset.nativa = '1';
+    els.resolutionSelect.prepend(opcao);
+  }
+  // Uma opção fixa com o mesmo tamanho ficaria duplicada na lista.
+  for (const o of els.resolutionSelect.options) {
+    if (o !== opcao) o.hidden = o.value === valor;
+  }
+  opcao.value = valor;
+  opcao.textContent = `${width} × ${height} · tela deste aparelho (recomendado)`;
+  els.resolutionSelect.value = valor;
+
+  if (els.resolutionHint) {
+    els.resolutionHint.textContent = width === fisicaW && height === fisicaH
+      ? `Preenche a tela inteira (${fisicaW} × ${fisicaH}) em tela cheia (F4).`
+      : `Tela de ${fisicaW} × ${fisicaH}: o vídeo vem em ${width} × ${height}, na mesma proporção, para o PC dar conta de 60 fps.`;
+  }
+}
 
 function updatePlacementVisibility() {
   // A posição só existe para o monitor virtual (estender); duplicar não tem lado.
@@ -731,6 +789,8 @@ function stopMetricsReporting() {
 }
 
 function teardownClient(targetState, reason) {
+  inputController.setGameMode(false);
+  atualizarModoJogo();
   setStreamingUi(false);
   inputController.sendReleaseAll();
   inputController.setDataChannel(null);

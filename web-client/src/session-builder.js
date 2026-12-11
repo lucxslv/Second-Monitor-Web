@@ -146,3 +146,31 @@ export function clearPairedToken(storage = null) {
 }
 
 
+
+// Acima disso o encoder VP8 em CPU do PC nao segura 60 fps (≈ 1920 x 1200).
+export const MAX_STREAM_PIXELS = 1920 * 1200;
+
+/**
+ * Resolução que preenche a tela deste aparelho: pixels reais (CSS x
+ * devicePixelRatio), na proporção exata da tela. Telas muito densas
+ * (ex.: 2400 x 1600) descem na MESMA proporção até MAX_STREAM_PIXELS: o
+ * navegador amplia sem faixas pretas, só com um pouco menos de nitidez.
+ */
+export function computeNativeResolution(cssWidth, cssHeight, devicePixelRatio = 1, maxPixels = MAX_STREAM_PIXELS) {
+  const dpr = Number(devicePixelRatio) > 0 ? Number(devicePixelRatio) : 1;
+  let width = Math.round(Number(cssWidth) * dpr);
+  let height = Math.round(Number(cssHeight) * dpr);
+  if (!(width > 0) || !(height > 0)) {
+    return { width: 1366, height: 768 };
+  }
+
+  const area = width * height;
+  if (area > maxPixels) {
+    const scale = Math.sqrt(maxPixels / area);
+    width = Math.floor(width * scale);
+    height = Math.floor(height * scale);
+  }
+
+  // Par: o croma do VP8 (4:2:0) anda de 2 em 2 pixels.
+  return { width: width - (width % 2), height: height - (height % 2) };
+}

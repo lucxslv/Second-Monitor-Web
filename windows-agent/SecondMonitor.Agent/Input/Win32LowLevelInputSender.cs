@@ -95,6 +95,35 @@ public sealed class Win32LowLevelInputSender : ILowLevelInputSender
         return DispatchInput(input);
     }
 
+    public void SendMouseMoveRelative(int deltaX, int deltaY)
+    {
+        if (deltaX == 0 && deltaY == 0)
+        {
+            return;
+        }
+
+        // Sem MOUSEEVENTF_ABSOLUTE o Windows trata como um mouse físico: o
+        // Raw Input (WM_INPUT) recebe o delta exato e jogos giram a câmera.
+        var input = new INPUT
+        {
+            Type = InputMouse,
+            Data = new InputUnion
+            {
+                Mouse = new MOUSEINPUT
+                {
+                    Dx = deltaX,
+                    Dy = deltaY,
+                    MouseData = 0,
+                    DwFlags = MouseEventFMove,
+                    Time = 0,
+                    DwExtraInfo = nint.Zero,
+                },
+            },
+        };
+
+        DispatchInput(input);
+    }
+
     public void SendMouseButton(MouseButton button, bool isDown)
     {
         uint flags = (button, isDown) switch

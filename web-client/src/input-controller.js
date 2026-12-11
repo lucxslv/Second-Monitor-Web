@@ -72,6 +72,7 @@ const LONG_PRESS_MS = 500;         // segurar parado = clique direito
 const DOUBLE_TAP_MS = 500;
 const DOUBLE_TAP_SLOP_PX = 32;
 const MOVE_INTERVAL_MS = 14;       // ~70 Hz de mouse_move
+const RELATIVE_INTERVAL_MS = 8;    // modo jogo: deltas somados e enviados a ~125 Hz
 const GESTURE_DECIDE_PX = 12;      // 2 dedos: quanto andar antes de decidir rolar x pinca
 const SCROLL_GAIN = 4.5;           // unidades de roda (120 = 1 "dente") por px de dedo
 const PINCH_GAIN = 3;              // 40 px de pinca = 1 passo de zoom (Ctrl+roda 120)
@@ -92,6 +93,13 @@ export class RemoteInputController {
   #lastMoveSentAtMs = 0;
   #lastTimestampSentAtMs = 0;
   #pressedMouseButtons = new Set();
+  #gameMode = false;            // modo jogo: clique no video trava o cursor (Pointer Lock)
+  #pointerLocked = false;       // cursor travado: o mouse manda deslocamento, nao posicao
+  #relX = 0;                    // deslocamento ainda nao enviado (fracao incluida)
+  #relY = 0;
+  #relTimer = null;
+  #onPointerLockChange = null;
+  #exitPointerLock = null;
   #touchPointers = new Map();
   #twoFingerScrollStartX = 0;
   #twoFingerScrollStartY = 0;
@@ -119,13 +127,66 @@ export class RemoteInputController {
     isSessionConnected,
     signaling,
     onAckStats = null,
-    onModeChange = null
+    onModeChange = null,
+    onPointerLockChange = null
   }) {
     this.#getSessionToken = getSessionToken;
     this.#isSessionConnected = isSessionConnected;
     this.#signaling = signaling;
     this.#onAckStats = onAckStats;
     this.#onModeChange = onModeChange;
+    this.#onPointerLockChange = onPointerLockChange;
+  }
+
+  get isGameMode() {
+    return this.#gameMode;
+  }
+
+  get isPointerLocked() {
+    return this.#pointerLocked;
+  }
+
+  // Modo jogo: o proximo clique do mouse no video trava o cursor nele. Sai
+  // dele soltando a trava (Esc do navegador) ou desligando o modo.
+  setGameMode(on) {
+    this.#gameMode = Boolean(on);
+    if (!this.#gameMode && this.#pointerLocked) {
+      this.#exitPointerLock?.();
+    }
+  }
+
+  // Soma o movimento e envia no maximo a cada RELATIVE_INTERVAL_MS. Nada e
+  // descartado (diferente da posicao absoluta, aqui cada pixel conta para a
+  // camera) e a fracao fica para o proximo envio.
+  #queueRelativeMove(dx, dy) {
+    this.#relX += dx;
+    this.#relY += dy;
+    if (!this.#relTimer) {
+      this.#relTimer = setTimeout(() => {
+        this.#relTimer = null;
+        this.#flushRelativeMove(Date.now());
+      }, RELATIVE_INTERVAL_MS);
+    }
+  }
+
+  #flushRelativeMove(now) {
+    if (this.#relTimer) {
+      clearTimeout(this.#relTimer);
+      this.#relTimer = null;
+    }
+    const dx = Math.trunc(this.#relX);
+    const dy = Math.trunc(this.#relY);
+    if (dx === 0 && dy === 0) return;
+    this.#relX -= dx;
+    this.#relY -= dy;
+    this.sendInputAction('mouse_move_relative', { deltaX: dx, deltaY: dy }, now, false);
+  }
+
+  #resetRelativeMove() {
+    if (this.#relTimer) clearTimeout(this.#relTimer);
+    this.#relTimer = null;
+    this.#relX = 0;
+    this.#relY = 0;
   }
 
   get isEnabled() {
@@ -255,6 +316,7 @@ export class RemoteInputController {
     this.#touchPointers.clear();
     this.#stopFling();
     this.#clearPendingMove();
+    this.#resetRelativeMove();
     this.#gestureMode = null;
     this.#pinchCtrlDown = false; // o release_all do agente solta o Ctrl da pinca
     return this.sendInputAction('release_all', {}, nowMs, true);
@@ -434,10 +496,75 @@ export class RemoteInputController {
       );
     const coordsFromEvent = (ev) => coordsFromPoint(ev.clientX, ev.clientY);
 
+    // ---- Pointer Lock (modo jogo) ----
+    const requestLock = () => {
+      if (typeof videoElement.requestPointerLock !== 'function') {
+        this.#onPointerLockChange?.({ locked: false, error: 'unsupported' });
+        return;
+      }
+      const fail = () => this.#onPointerLockChange?.({ locked: false, error: 'denied' });
+      try {
+        // unadjustedMovement: deltas crus do mouse, sem a aceleracao do
+        // ChromeOS (a mira acompanharia a velocidade, nao a distancia).
+        const result = videoElement.requestPointerLock({ unadjustedMovement: true });
+        if (result && typeof result.catch === 'function') {
+          result.catch(() => {
+            // Sistema sem suporte a movimento cru: trava assim mesmo.
+            try {
+              const retry = videoElement.requestPointerLock();
+              if (retry && typeof retry.catch === 'function') retry.catch(fail);
+            } catch { fail(); }
+          });
+        }
+      } catch {
+        fail();
+      }
+    };
+    this.#exitPointerLock = () => {
+      try { doc.exitPointerLock?.(); } catch {}
+    };
+
+    doc.addEventListener?.('pointerlockchange', () => {
+      const locked = doc.pointerLockElement === videoElement;
+      if (locked === this.#pointerLocked) return;
+      this.#pointerLocked = locked;
+      if (!locked) {
+        // Esc no meio de um tiro: o botao nao pode ficar preso no PC.
+        this.#flushRelativeMove(Date.now());
+        this.#resetRelativeMove();
+        for (const btn of Array.from(this.#pressedMouseButtons)) {
+          this.sendInputAction('mouse_up', { button: btn }, Date.now(), true);
+        }
+        this.#pressedMouseButtons.clear();
+      }
+      this.#onPointerLockChange?.({ locked });
+    });
+    doc.addEventListener?.('pointerlockerror', () => {
+      this.#onPointerLockChange?.({ locked: false, error: 'denied' });
+    });
+
     videoElement.addEventListener('pointerdown', (ev) => {
       videoElement.focus?.();
       ev.preventDefault();
       if (!this.#enabled || !this.#isSessionConnected()) return;
+
+      if (ev.pointerType === 'mouse' && this.#pointerLocked) {
+        // Cursor travado: botao vai sem posicao (a mira fica onde o jogo
+        // deixou). O movimento que veio antes sai primeiro.
+        const now = Date.now();
+        this.#flushRelativeMove(now);
+        this.#flushDeferredModifiers(ev, now);
+        const button = BUTTON_MAP[ev.button] || 'left';
+        this.#pressedMouseButtons.add(button);
+        this.sendInputAction('mouse_down', { button }, now, true);
+        return;
+      }
+
+      if (ev.pointerType === 'mouse' && this.#gameMode) {
+        // Este clique so trava o cursor; nao chega ao PC (nao dispara no jogo).
+        requestLock();
+        return;
+      }
 
       if (typeof videoElement.setPointerCapture === 'function') {
         try {
@@ -528,6 +655,24 @@ export class RemoteInputController {
     videoElement.addEventListener('pointermove', (ev) => {
       ev.preventDefault();
       if (!this.#enabled || !this.#isSessionConnected()) return;
+
+      if (ev.pointerType === 'mouse' && this.#pointerLocked) {
+        const now = Date.now();
+        if (typeof ev.button === 'number' && ev.button >= 0 && BUTTON_MAP[ev.button]) {
+          const button = BUTTON_MAP[ev.button];
+          const isDown = (Number(ev.buttons) & BUTTON_BITS[ev.button]) !== 0;
+          if (isDown !== this.#pressedMouseButtons.has(button)) {
+            this.#flushRelativeMove(now);
+            if (isDown) this.#pressedMouseButtons.add(button);
+            else this.#pressedMouseButtons.delete(button);
+            this.sendInputAction(isDown ? 'mouse_down' : 'mouse_up', { button }, now, true);
+          }
+        }
+        const dx = Number(ev.movementX) || 0;
+        const dy = Number(ev.movementY) || 0;
+        if (dx !== 0 || dy !== 0) this.#queueRelativeMove(dx, dy);
+        return;
+      }
 
       const now = Date.now();
       const { normX, normY } = coordsFromEvent(ev);
@@ -720,6 +865,11 @@ export class RemoteInputController {
       this.#clearPendingMove();
       const button = BUTTON_MAP[ev.button] || 'left';
       this.#pressedMouseButtons.delete(button);
+      if (this.#pointerLocked) {
+        this.#flushRelativeMove(now);
+        this.sendInputAction('mouse_up', { button }, now, true);
+        return;
+      }
       this.sendInputAction('mouse_up', { button, normX, normY }, now, true);
     });
 

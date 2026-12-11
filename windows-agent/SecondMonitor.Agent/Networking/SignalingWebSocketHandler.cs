@@ -529,6 +529,28 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         };
     }
 
+    private async Task<(int Width, int Height)> ResolveStreamSizeAsync(int displayIndex, int requestedWidth, int requestedHeight)
+    {
+        int sourceWidth = 0;
+        int sourceHeight = 0;
+        try
+        {
+            await using var source = _captureFactory.CreateCaptureSource();
+            var display = source.GetAvailableDisplays().FirstOrDefault(d => d.Index == displayIndex);
+            if (display is not null)
+            {
+                sourceWidth = display.Width;
+                sourceHeight = display.Height;
+            }
+        }
+        catch
+        {
+            // Sem a geometria da tela: usa o tamanho pedido, como antes.
+        }
+
+        return VideoFrameGeometry.FitToSource(requestedWidth, requestedHeight, sourceWidth, sourceHeight);
+    }
+
     private async Task<SignalingResponseEnvelope> HandleStartSessionAsync(
         string sessionToken,
         JsonElement root,
@@ -582,6 +604,10 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 virtualDisplayStatusMessage = vddResult.StatusMessage;
                 virtualDisplayDriverName = vddResult.DriverName;
             }
+
+            // O cliente manda o tamanho real da tela dele; o vídeo sai na
+            // proporção da tela capturada, cabendo nela (sem esticar).
+            (width, height) = await ResolveStreamSizeAsync(targetDisplayIndex, width, height).ConfigureAwait(false);
 
             try
             {

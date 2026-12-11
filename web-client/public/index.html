@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="dark" />
   <title>Second Monitor</title>
-  <link rel="stylesheet" href="/styles.css?v=20261211b" />
+  <link rel="stylesheet" href="/styles.css?v=20261211c" />
 </head>
 <body data-phase="pairing">
   <!-- Barra superior: fixa antes da transmissão; flutuante e recolhível durante -->
@@ -22,6 +22,8 @@
           title="Quando desligado, a tela só mostra o PC: cliques e teclas não são enviados">Controle ligado</button>
         <button id="metrics-btn" type="button" class="tool" aria-pressed="false">Métricas</button>
         <button id="fullscreen-btn" type="button" class="tool" title="Tela cheia (F4)">Tela cheia</button>
+        <button id="game-mode-btn" type="button" class="tool" aria-pressed="false"
+          title="Trava o mouse no vídeo para jogos em primeira pessoa (mira no centro). Esc solta.">Modo jogo</button>
         <span class="tool-sep" aria-hidden="true"></span>
         <button id="end-session-btn" type="button" class="tool tool-danger">Encerrar</button>
       </div>
@@ -106,7 +108,7 @@
         <div class="field">
           <label class="field-label" for="resolution-select">Resolução</label>
           <select id="resolution-select" class="select">
-            <option value="1366x768" selected>1366 × 768 · padrão do Chromebook</option>
+            <option value="1366x768">1366 × 768 · Chromebook HD</option>
             <option value="1280x720">1280 × 720 · texto maior</option>
             <option value="1600x900">1600 × 900 · mais espaço</option>
             <option value="1920x1080">1920 × 1080 · mais nitidez</option>
@@ -159,6 +161,8 @@
         <dd>Entra e sai da tela cheia. Segure <kbd>Esc</kbd> para sair dela.</dd>
         <dt><kbd>Alt</kbd> <kbd>Tab</kbd> e atalhos do sistema</dt>
         <dd>Em tela cheia, vão só para o PC: o Chromebook não troca de janela. Precisa do endereço https do painel; no endereço http da rede local o Chromebook continua com os atalhos dele.</dd>
+        <dt>Modo jogo</dt>
+        <dd>Trava o mouse no vídeo para jogos em primeira pessoa: o cursor some e a câmera gira livre. <kbd>Esc</kbd> solta o mouse; clique no vídeo para travar de novo.</dd>
         <dt>Topo da tela</dt>
         <dd>Encoste o mouse na borda de cima para ver a barra de controles.</dd>
         <dt><kbd>Ctrl</kbd> <kbd>C</kbd> / <kbd>V</kbd></dt>
@@ -170,6 +174,6 @@
     </div>
   </div>
 
-  <script type="module" src="/src/app.js?v=20261211b"></script>
+  <script type="module" src="/src/app.js?v=20261211c"></script>
 </body>
 </html>
