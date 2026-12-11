@@ -2,12 +2,12 @@ import { ClientStateMachine, SessionStates } from './state-machine.js';
 import { SignalingClient } from './signaling-client.js';
 import { WebRtcReceiver } from './webrtc-receiver.js';
 import { classifyStreamHealth, parseWebRtcStatsReport } from './metrics-collector.js';
+import { VideoPresentationMonitor, shouldRecoverPresentation } from './video-presentation-monitor.js';
 import { RemoteInputController } from './input-controller.js';
 import {
   buildStartSessionPayload,
-  chooseRecommendedResolution,
+  buildResolutionChoices,
   physicalScreenSize,
-  RESOLUTION_OPTIONS,
   buildClientMetricsPayload,
   determineIceTransportPolicy,
   shouldPerformIceRestart,
@@ -36,7 +36,12 @@ const els = {
   gameModeBtn: document.getElementById('game-mode-btn'),
   endSessionBtn: document.getElementById('end-session-btn'),
   fullscreenBtn: document.getElementById('fullscreen-btn'),
-  displaySelect: document.getElementById('display-select'),
+  modeTabs: document.querySelectorAll('.mode-tab'),
+  modeHint: document.getElementById('mode-hint'),
+  configGroup: document.getElementById('config-group'),
+  sourceField: document.getElementById('source-field'),
+  sourceSelect: document.getElementById('source-select'),
+  gameModeBadge: document.getElementById('game-mode-badge'),
   placementSelect: document.getElementById('placement-select'),
   resolutionSelect: document.getElementById('resolution-select'),
   fpsSelect: document.getElementById('fps-select'),
@@ -82,6 +87,8 @@ function aplicarLayout() {
   document.body.dataset.phase = fase;
   if (els.pairingBar) els.pairingBar.hidden = fase !== 'pairing';
   if (els.sessionControls) els.sessionControls.hidden = fase === 'pairing';
+  // Encerrar fica isolado no fim da barra, fora do grupo de controles.
+  if (els.endSessionBtn) els.endSessionBtn.hidden = fase === 'pairing';
   if (els.configPanel) {
     els.configPanel.hidden = !(fase === 'setup' || (fase === 'streaming' && ajustesAbertos));
   }
@@ -248,6 +255,9 @@ let prevStatsSample = null;
 let consecutiveStallTicks = 0;
 let linkStallTicks = 0;
 let avisoStallExibido = false;
+let presentationMonitor = null;
+let presentationRecoveries = 0;
+let lastPresentationRecoveryAt = 0;
 
 // ---------- Avisos ----------
 // Nenhum aviso bloqueia o vídeo: todos deixam toque/clique passar (CSS) e
@@ -377,7 +387,14 @@ function atualizarModoJogo({ locked = inputController.isPointerLocked, error = n
   const ligado = inputController.isGameMode;
   if (els.gameModeBtn) {
     els.gameModeBtn.setAttribute('aria-pressed', String(ligado));
-    els.gameModeBtn.textContent = ligado ? (locked ? 'Mouse travado' : 'Modo jogo: clique no vídeo') : 'Modo jogo';
+    // O rótulo fica fixo; o selo mostra o estado (ligado / mouse travado).
+    els.gameModeBtn.title = ligado
+      ? (locked ? 'Mouse travado no vídeo. Esc solta o mouse.' : 'Modo jogo ligado: clique no vídeo para travar o mouse.')
+      : 'Trava o mouse no vídeo para jogos em primeira pessoa (mira no centro). Esc solta.';
+  }
+  if (els.gameModeBadge) {
+    els.gameModeBadge.hidden = !ligado;
+    els.gameModeBadge.textContent = locked ? 'travado' : 'ativo';
   }
   document.body.classList.toggle('pointer-locked', Boolean(locked));
 
@@ -529,39 +546,12 @@ signaling.on('auth_response', (msg) => {
   }
 
   // Estender (monitor virtual) x duplicar um monitor que já existe no PC.
-  els.displaySelect.innerHTML = '';
-  if (msg.virtualDisplaySupported) {
-    const grupoEstender = document.createElement('optgroup');
-    grupoEstender.label = 'Estender a área de trabalho';
-    const vOpt = document.createElement('option');
-    vOpt.value = 'virtual';
-    vOpt.textContent = 'Novo monitor ao lado do PC';
-    vOpt.title = `Driver: ${msg.virtualDisplayDriverName || 'IDD'}`;
-    vOpt.selected = true;
-    grupoEstender.appendChild(vOpt);
-    els.displaySelect.appendChild(grupoEstender);
-  }
-
-  const grupoDuplicar = document.createElement('optgroup');
-  grupoDuplicar.label = 'Duplicar um monitor do PC';
-  for (const d of msg.displays || []) {
-    const opt = document.createElement('option');
-    opt.value = String(d.index);
-    const nome = String(d.name || `Monitor ${d.index + 1}`).replace(/^\\\\\.\\/, '');
-    opt.textContent = `${nome} · ${d.width} × ${d.height}${d.isPrimary ? ' · principal' : ''}`;
-    if (!msg.virtualDisplaySupported && d.isPrimary) {
-      opt.selected = true;
-    }
-    grupoDuplicar.appendChild(opt);
-  }
-  if (grupoDuplicar.children.length) {
-    els.displaySelect.appendChild(grupoDuplicar);
-  }
+  estenderDisponivel = Boolean(msg.virtualDisplaySupported);
+  monitoresDoPc = Array.isArray(msg.displays) ? msg.displays : [];
+  preencherMonitores();
 
   // Um seletor de resolução por modo (ver preencherResolucoes).
-  if (els.resolutionSelect) {
-    preencherResolucoes();
-  }
+  preencherResolucoes();
   if (els.fpsSelect) {
     els.fpsSelect.value = '60';
   }
@@ -570,58 +560,163 @@ signaling.on('auth_response', (msg) => {
 
   fase = 'setup';
   setStreamingUi(false);
-  updatePlacementVisibility();
+  // Mantém o modo que a pessoa escolheu (reconexão); o padrão é estender.
+  definirModo(modoPreferido);
   stateMachine.transitionTo(SessionStates.Authorized, 'Session authorized');
 });
 
+// ---------- Modo: abas "Estender tela" / "Duplicar tela" ----------
+// Cada modo mostra só os campos dele, sempre em duas colunas:
+// - Estender: Posição em relação ao PC | Resolução do novo monitor + FPS.
+// - Duplicar: Monitor do PC            | Resolução da transmissão + FPS.
+let modoTela = 'extend';        // modo mostrado agora
+let modoPreferido = 'extend';   // último escolhido pela pessoa nas abas
+let estenderDisponivel = true;
+let monitoresDoPc = [];
+
+const DICAS_MODO = {
+  extend: 'Esta tela vira um monitor a mais, ao lado do PC.',
+  duplicate: 'Esta tela mostra a mesma imagem de um monitor do PC.'
+};
+
+function definirModo(modo, { focar = false } = {}) {
+  const alvo = modo === 'extend' && estenderDisponivel ? 'extend' : 'duplicate';
+  modoTela = alvo;
+  els.modeTabs.forEach((aba) => {
+    const ativa = aba.dataset.mode === alvo;
+    aba.setAttribute('aria-selected', String(ativa));
+    aba.tabIndex = ativa ? 0 : -1;
+    if (aba.dataset.mode === 'extend') {
+      aba.disabled = !estenderDisponivel;
+      aba.title = estenderDisponivel ? '' : 'O driver de monitor virtual não está instalado no PC.';
+    }
+    if (ativa && focar) aba.focus();
+  });
+  if (els.configGroup) {
+    els.configGroup.dataset.mode = alvo;
+    els.configGroup.setAttribute('aria-labelledby', `mode-tab-${alvo}`);
+  }
+  if (els.modeHint) {
+    els.modeHint.textContent = !estenderDisponivel
+      ? `${DICAS_MODO.duplicate} Para estender, instale o driver de monitor virtual no PC.`
+      : DICAS_MODO[alvo];
+  }
+  updatePlacementVisibility();
+}
+
+els.modeTabs.forEach((aba) => {
+  aba.addEventListener('click', () => {
+    modoPreferido = aba.dataset.mode;
+    definirModo(modoPreferido);
+  });
+  aba.addEventListener('keydown', (ev) => {
+    const teclas = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+    if (!teclas.includes(ev.key)) return;
+    ev.preventDefault();
+    ev.stopPropagation(); // setas trocam de aba; não vão para o PC
+    const abas = [...els.modeTabs].filter((t) => !t.disabled);
+    if (abas.length === 0) return;
+    const i = Math.max(0, abas.indexOf(aba));
+    const proxima = ev.key === 'Home' ? abas[0]
+      : ev.key === 'End' ? abas[abas.length - 1]
+      : abas[(i + (ev.key === 'ArrowRight' ? 1 : abas.length - 1)) % abas.length];
+    modoPreferido = proxima.dataset.mode;
+    definirModo(modoPreferido, { focar: true });
+  });
+});
+
+// "Monitor do PC" (só ao duplicar): os monitores que o agente informou.
+function preencherMonitores() {
+  if (!els.sourceSelect) return;
+  const anterior = els.sourceSelect.value;
+  els.sourceSelect.innerHTML = '';
+  for (const d of monitoresDoPc) {
+    const opt = document.createElement('option');
+    opt.value = String(d.index);
+    const nome = String(d.name || `Monitor ${d.index + 1}`).replace(/^\\\\\.\\/, '');
+    opt.textContent = `${nome} · ${d.width} × ${d.height}${d.isPrimary ? ' · principal' : ''}`;
+    opt.title = opt.textContent;
+    els.sourceSelect.appendChild(opt);
+  }
+  const principal = monitoresDoPc.find((d) => d.isPrimary) || monitoresDoPc[0];
+  const manter = monitoresDoPc.some((d) => String(d.index) === anterior);
+  els.sourceSelect.value = manter ? anterior : (principal ? String(principal.index) : '');
+}
+
+function monitorEscolhido() {
+  const valor = els.sourceSelect ? els.sourceSelect.value : '';
+  return monitoresDoPc.find((d) => String(d.index) === valor) || null;
+}
+
 // Resolução: um seletor para cada modo, só o do modo ativo aparece.
-// - "Duplicar um monitor do PC": tamanho da transmissão (o agente reduz a
-//   captura). Vem selecionado o modo que melhor cabe na tela deste aparelho.
-// - "Novo monitor ao lado do PC" (segundo monitor): tamanho do monitor que o
-//   Windows cria. Vem 1366 x 768, o mais estável no Chromebook.
+// - Estender: tamanho do monitor que o Windows cria (modos do driver).
+//   Vem 1366 x 768, o mais estável no Chromebook.
+// - Duplicar: tamanho da transmissão (o agente reduz a captura). Vem o
+//   tamanho que melhor cabe na tela deste aparelho.
 const RESOLUCAO_PADRAO_MONITOR_VIRTUAL = '1366x768';
 
-function preencherSeletor(select, padrao, marca) {
+function telaDesteAparelho() {
+  const scr = window.screen || {};
+  return physicalScreenSize(scr.width, scr.height, window.devicePixelRatio || 1);
+}
+
+function preencherSeletor(select, { options, selected }) {
   if (!select) return;
   select.innerHTML = '';
-  for (const o of RESOLUTION_OPTIONS) {
+  for (const o of options) {
     const opt = document.createElement('option');
-    opt.value = `${o.width}x${o.height}`;
-    opt.textContent = `${o.width} × ${o.height} · ${o.label}${opt.value === padrao ? ` (${marca})` : ''}`;
+    opt.value = o.value;
+    opt.textContent = o.text;
     select.appendChild(opt);
   }
-  select.value = padrao;
+  select.value = selected;
+}
+
+function preencherResolucaoDaTransmissao() {
+  const tela = telaDesteAparelho();
+  const monitor = monitorEscolhido();
+  const escolhas = buildResolutionChoices({
+    mode: 'duplicate',
+    screenWidth: tela.width,
+    screenHeight: tela.height,
+    source: monitor,
+    current: els.resolutionSelect ? els.resolutionSelect.value : null
+  });
+  preencherSeletor(els.resolutionSelect, escolhas);
+  if (els.resolutionHint) {
+    els.resolutionHint.textContent = monitor
+      ? `Esta tela: ${tela.width} × ${tela.height}. A imagem segue a proporção do monitor do PC.`
+      : `Esta tela: ${tela.width} × ${tela.height}.`;
+  }
 }
 
 function preencherResolucoes() {
-  const scr = window.screen || {};
-  const tela = physicalScreenSize(scr.width, scr.height, window.devicePixelRatio || 1);
-  const recomendada = chooseRecommendedResolution(tela.width, tela.height);
-  const valorRecomendado = `${recomendada.width}x${recomendada.height}`;
-
-  preencherSeletor(els.resolutionSelect, valorRecomendado, 'recomendado');
-  preencherSeletor(els.virtualResolutionSelect, RESOLUCAO_PADRAO_MONITOR_VIRTUAL, 'mais estável');
-
-  if (els.resolutionHint) {
-    const exata = recomendada.width === tela.width && recomendada.height === tela.height;
-    els.resolutionHint.textContent = exata
-      ? `Igual à tela deste aparelho (${tela.width} × ${tela.height}): preenche tudo em tela cheia (F4).`
-      : `Tela deste aparelho: ${tela.width} × ${tela.height}. O recomendado é o modo mais próximo que cabe nela.`;
-  }
+  const tela = telaDesteAparelho();
+  preencherSeletor(els.virtualResolutionSelect, buildResolutionChoices({
+    mode: 'extend',
+    screenWidth: tela.width,
+    screenHeight: tela.height,
+    defaultValue: RESOLUCAO_PADRAO_MONITOR_VIRTUAL,
+    current: els.virtualResolutionSelect ? els.virtualResolutionSelect.value : null
+  }));
+  preencherResolucaoDaTransmissao();
 }
 
 function resolucaoPedida() {
-  if (els.displaySelect.value === 'virtual') {
+  if (modoTela === 'extend') {
     return els.virtualResolutionSelect?.value || RESOLUCAO_PADRAO_MONITOR_VIRTUAL;
   }
-  return els.resolutionSelect.value;
+  return els.resolutionSelect?.value || '1280x720';
 }
 
 function updatePlacementVisibility() {
-  // Cada modo mostra só os controles dele. Posição: só o novo monitor tem lado.
-  const estender = els.displaySelect.value === 'virtual';
+  // Cada modo mostra só os controles dele, nas mesmas duas colunas.
+  const estender = modoTela === 'extend';
   if (els.placementField) {
     els.placementField.hidden = !estender;
+  }
+  if (els.sourceField) {
+    els.sourceField.hidden = estender;
   }
   if (els.virtualResolutionField) {
     els.virtualResolutionField.hidden = !estender;
@@ -631,7 +726,10 @@ function updatePlacementVisibility() {
   }
 }
 
-els.displaySelect.addEventListener('change', updatePlacementVisibility);
+if (els.sourceSelect) {
+  // Outro monitor = outra resolução nativa: refaz a lista da transmissão.
+  els.sourceSelect.addEventListener('change', preencherResolucaoDaTransmissao);
+}
 
 signaling.on('webrtc_offer', async (msg) => {
   try {
@@ -702,7 +800,7 @@ signaling.on('server_metrics', (msg) => {
   els.mEncode.textContent = `${m.encodeDurationMs?.toFixed(2) ?? '–'} ms · ${m.encodedFps ?? 0} fps`;
   els.mTransport.textContent = `RTT ${m.rttMs ?? '–'} ms · jitter ${m.jitterMs ?? '–'} ms · perdas ${m.packetsLost ?? 0} · ${m.bitrateKbps ?? 0} kbps`;
   els.mDecode.textContent = `${m.avgDecodeTimeMs ?? '–'} ms/quadro · ${m.framesDecoded ?? 0} quadros`;
-  els.mRender.textContent = `${m.renderedFps ?? '–'} fps · ${m.framesDropped ?? 0} descartados`;
+  els.mRender.textContent = `${m.renderedFps ?? '–'} fps decodificados · ${m.presentedFps ?? '–'} exibidos · ${m.framesDropped ?? 0} descartados`;
   els.mAgent.textContent = `CPU ${m.agentCpuPercent ?? 0}% · ${m.agentMemoryMb ?? 0} MB`;
 });
 
@@ -730,9 +828,42 @@ signaling.on('close', () => {
   }
 });
 
+// O <video> esta a mostra (nao some atras do painel de pareamento nem com display:none).
+function videoVisivel() {
+  const v = els.video;
+  if (!v || !v.isConnected) return false;
+  if (v.getClientRects().length === 0) return false;
+  return getComputedStyle(v).visibility !== 'hidden';
+}
+
+// Decoder anda e a tela nao: o elemento <video> parou de pintar (visto como
+// "imagem congelada" com 60 fps decodificados). Reanexa o mesmo stream — nao
+// derruba a conexao — e pede um keyframe para o primeiro quadro sair inteiro.
+function recuperarExibicaoDoVideo(msSemPintar) {
+  const v = els.video;
+  if (!v) return;
+  presentationRecoveries += 1;
+  lastPresentationRecoveryAt = performance.now();
+  console.warn(`[video] decodificando mas sem pintar ha ${Math.round(msSemPintar)} ms; reanexando o stream (${presentationRecoveries}x)`);
+  const stream = v.srcObject;
+  if (stream && !v.paused) {
+    v.srcObject = null;
+    v.srcObject = stream;
+  }
+  v.play().catch(() => {});
+  presentationMonitor?.restart();
+  if (sessionToken) {
+    signaling.send({ type: 'request_keyframe', sessionToken });
+  }
+}
+
 function startMetricsReporting() {
   stopMetricsReporting();
   prevStatsSample = null;
+  presentationRecoveries = 0;
+  lastPresentationRecoveryAt = 0;
+  presentationMonitor ??= els.video ? new VideoPresentationMonitor(els.video) : null;
+  presentationMonitor?.restart();
   consecutiveStallTicks = 0;
   linkStallTicks = 0;
   avisoStallExibido = false;
@@ -797,6 +928,26 @@ function startMetricsReporting() {
         }
       }
 
+      const presentedFps = presentationMonitor?.sample() ?? null;
+      if (typeof presentedFps === 'number') {
+        payload.presentedFps = presentedFps;
+      }
+      payload.presentationRecoveries = presentationRecoveries;
+
+      if (streamLive && prevStatsSample && presentationMonitor?.running) {
+        const agora = performance.now();
+        const msSemPintar = presentationMonitor.msSinceLastPresented(agora);
+        if (shouldRecoverPresentation({
+          decodedDelta: (payload.framesDecoded ?? 0) - (prevStatsSample.framesDecoded ?? 0),
+          msSinceLastPresented: msSemPintar,
+          pageVisible: document.visibilityState === 'visible',
+          videoShown: videoVisivel(),
+          msSinceLastRecovery: lastPresentationRecoveryAt ? agora - lastPresentationRecoveryAt : Infinity
+        })) {
+          recuperarExibicaoDoVideo(msSemPintar);
+        }
+      }
+
       prevStatsSample = nextSample;
       signaling.send(buildClientMetricsPayload(sessionToken, payload));
     } catch {
@@ -806,6 +957,7 @@ function startMetricsReporting() {
 }
 
 function stopMetricsReporting() {
+  presentationMonitor?.stop();
   if (statsTimer) {
     clearInterval(statsTimer);
     statsTimer = null;
@@ -862,12 +1014,14 @@ let modoPedido = null;
 els.startStreamBtn.addEventListener('click', () => {
   if (!sessionToken) return;
 
-  modoPedido = els.displaySelect.value;
+  // Estender = monitor virtual; duplicar = índice do monitor escolhido.
+  const selecionado = modoTela === 'extend' ? 'virtual' : (els.sourceSelect?.value || '0');
+  modoPedido = selecionado;
   setStreamingUi(true);
 
   const payload = buildStartSessionPayload({
     sessionToken,
-    selectedDisplay: els.displaySelect.value,
+    selectedDisplay: selecionado,
     resolution: resolucaoPedida(),
     fps: Number(els.fpsSelect.value) || 30,
     placement: els.placementSelect ? els.placementSelect.value : 'Right',
