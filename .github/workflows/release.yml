@@ -1,0 +1,83 @@
+name: Release
+
+# Uma tag de versao (ex.: 1.0.2, sem "v", como as releases anteriores) gera o
+# instalador e publica a release no GitHub com o .exe e o .msi.
+# Para refazer os pacotes de uma tag que ja existe: Actions > Release > Run workflow.
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag ja existente a empacotar de novo (ex.: 1.0.2)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  installer:
+    name: Instalador Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      # Dentro do workspace para o rust-cache aproveitar entre releases.
+      CARGO_TARGET_DIR: ${{ github.workspace }}\desktop-host\src-tauri\target
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      # A versao do app (tauri.conf.json) aparece no instalador e no painel.
+      # Tag e versao divergentes = release com numero errado: aborta antes.
+      - name: Conferir versao da tag
+        shell: pwsh
+        run: |
+          $versao = (Get-Content desktop-host/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($versao -ne $env:TAG) {
+            throw "A tag $env:TAG nao bate com a versao $versao do desktop-host/src-tauri/tauri.conf.json. Suba a versao (tauri.conf.json e Cargo.toml) antes de criar a tag."
+          }
+          Write-Host "Versao $versao confere com a tag."
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-host/src-tauri
+
+      - name: Gerar instalador
+        shell: pwsh
+        run: ./scripts/build-installer.ps1 -Configuration Release
+
+      - name: Guardar instaladores
+        uses: actions/upload-artifact@v4
+        with:
+          name: SecondMonitor-${{ env.TAG }}
+          path: dist/installer/*
+          if-no-files-found: error
+
+      - name: Publicar release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $pacotes = Get-ChildItem dist/installer -File | ForEach-Object { $_.FullName }
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $env:TAG ja existe: substituindo os pacotes."
+            gh release upload $env:TAG @pacotes --clobber
+          } else {
+            gh release create $env:TAG @pacotes --verify-tag --title "Second Monitor Web" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Falha ao publicar a release $env:TAG." }
