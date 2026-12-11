@@ -740,3 +740,13 @@ test('computeWheelDelta sends one Windows notch per mouse-wheel notch instead of
   // Linhas (Firefox): 3 linhas = 3 dentes.
   assert.deepEqual(computeWheelDelta({ deltaMode: 1, deltaX: 0, deltaY: 3 }), { deltaX: 0, deltaY: -360 });
 });
+
+test('app.js never declares the same function twice (the last one would silently win)', async () => {
+  // Uma segunda `function showError` mais abaixo anulava o toast novo: os
+  // avisos voltavam a ficar fixos e perdiam o botao de fechar.
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
+  const names = [...source.matchAll(/^\s*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/gm)].map((m) => m[1]);
+  const duplicates = names.filter((name, i) => names.indexOf(name) !== i);
+  assert.deepEqual(duplicates, []);
+});

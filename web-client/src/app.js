@@ -445,13 +445,6 @@ stateMachine.onChange((newState, _prev, reason) => {
   }
 });
 
-function showError(msg) {
-  if (els.errorBanner) {
-    els.errorBanner.textContent = msg;
-    els.errorBanner.hidden = !msg;
-  }
-}
-
 signaling.on('auth_response', (msg) => {
   if (!msg.success) {
     if (msg.errorCode === 'UNAUTHORIZED' || msg.errorCode === 'INVALID_PIN') {
