@@ -104,6 +104,10 @@ public sealed class Win32LowLevelInputSender : ILowLevelInputSender
 
         // Sem MOUSEEVENTF_ABSOLUTE o Windows trata como um mouse físico: o
         // Raw Input (WM_INPUT) recebe o delta exato e jogos giram a câmera.
+        // Conferido: chega como RAWMOUSE relativo (usFlags 0, lLastX/lLastY
+        // iguais ao delta), com hDevice 0. Só jogos que recusam entrada
+        // injetada de propósito (anti-cheat) ignoram; para esses, só um
+        // driver de mouse virtual em modo kernel resolveria.
         var input = new INPUT
         {
             Type = InputMouse,

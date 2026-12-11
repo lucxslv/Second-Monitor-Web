@@ -166,11 +166,10 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     private const int StaticCheckMs = 3000;
     private const int StallCooldownMs = 2000;
     private const double StaticMismatchThreshold = 0.03;
-    private long _lastUpdateTimestamp;
-    private long _lastStaticCheckTimestamp;
+    private readonly CaptureActivityTracker _activity = new();
     private long _lastStallRecoveryTimestamp;
-    private POINT _cursorAtLastUpdate;
-    private long _cursorMovedSinceUpdateTimestamp;
+    private POINT _cursorAtLastAcquire;
+    private long _cursorMovedSinceAcquireTimestamp;
     private readonly GdiScreenProbe _probe = new();
 
     // Se o DXGI cair (troca de modo, tela do UAC), a captura vai para o GDI e
@@ -326,10 +325,9 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                                 long now = Stopwatch.GetTimestamp();
                                 _initTimestamp = now;
                                 _framesSinceInit = 0;
-                                _lastUpdateTimestamp = now;
-                                _lastStaticCheckTimestamp = now;
-                                _cursorAtLastUpdate = CursorPosition(out _);
-                                _cursorMovedSinceUpdateTimestamp = 0;
+                                _activity.Reset(now);
+                                _cursorAtLastAcquire = CursorPosition(out _);
+                                _cursorMovedSinceAcquireTimestamp = 0;
                                 Console.Error.WriteLine($"[capture] DXGI ativo: {cleanName} ({_sourceWidth}x{_sourceHeight}) -> {_targetWidth}x{_targetHeight} (pedido {targetClean})");
                                 return true;
                             }
@@ -403,14 +401,16 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                 {
                     try
                     {
-                        _lastUpdateTimestamp = Stopwatch.GetTimestamp();
-                        _cursorAtLastUpdate = CursorPosition(out _);
-                        _cursorMovedSinceUpdateTimestamp = 0;
+                        // LastPresentTime 0 = só o cursor mudou; a imagem em cache já é a atual.
+                        bool imageUpdated = desktopResource is not null && (frameInfo.LastPresentTime != 0 || _lastFrameBuffer is null);
+                        long acquiredAt = Stopwatch.GetTimestamp();
+                        _activity.OnAcquire(acquiredAt, imageUpdated);
+                        _cursorAtLastAcquire = CursorPosition(out _);
+                        _cursorMovedSinceAcquireTimestamp = 0;
                         _framesSinceInit++;
                         _staleReinits = 0;
 
-                        // LastPresentTime 0 = só o cursor mudou; a imagem em cache já é a atual.
-                        if (desktopResource is not null && (frameInfo.LastPresentTime != 0 || _lastFrameBuffer is null))
+                        if (imageUpdated)
                         {
                             using (desktopResource)
                             {
@@ -438,7 +438,10 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                         _duplication.ReleaseFrame();
                     }
 
-                    return CachedFrame(startTimestamp);
+                    // Só o cursor: o vigia roda aqui também. Com o mouse em
+                    // movimento o DXGI nunca chega ao WaitTimeout, e a imagem
+                    // parada passaria despercebida.
+                    return CachedFrameOrRecover(startTimestamp, ct);
                 }
 
                 if (res.Code == Vortice.DXGI.ResultCode.WaitTimeout.Code)
@@ -448,19 +451,7 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                         return SeedFromGdi(ct);
                     }
 
-                    string? stall = DetectStall();
-                    if (stall is not null)
-                    {
-                        _statsRecoveries++;
-                        _lastStallRecoveryTimestamp = Stopwatch.GetTimestamp();
-                        Console.Error.WriteLine($"[capture] DXGI parado em {_selectedDisplay.Name}: {stall}; refazendo a captura");
-                        if (!RestartDxgi())
-                        {
-                            return SwitchToGdi(ct);
-                        }
-                    }
-
-                    return CachedFrame(startTimestamp);
+                    return CachedFrameOrRecover(startTimestamp, ct);
                 }
 
                 // Qualquer outro erro (AccessLost, InvalidCall, DeviceRemoved...): refaz a duplicação.
@@ -607,6 +598,24 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     ///  2. depois de 3 s de silêncio, uma foto GDI da tela diferente do
     ///     último quadro enviado (um vídeo tocando, por exemplo).
     /// </summary>
+    /// <summary>Quadro em cache, ou refaz a captura se o vigia acusar travamento.</summary>
+    private ValueTask<RawFrame?> CachedFrameOrRecover(long startTimestamp, CancellationToken ct)
+    {
+        string? stall = DetectStall();
+        if (stall is not null)
+        {
+            _statsRecoveries++;
+            _lastStallRecoveryTimestamp = Stopwatch.GetTimestamp();
+            Console.Error.WriteLine($"[capture] DXGI parado em {_selectedDisplay!.Name}: {stall}; refazendo a captura");
+            if (!RestartDxgi())
+            {
+                return SwitchToGdi(ct);
+            }
+        }
+
+        return CachedFrame(startTimestamp);
+    }
+
     private string? DetectStall()
     {
         if (_selectedDisplay is null || _lastFrameBuffer is null ||
@@ -616,29 +625,31 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
         }
 
         long now = Stopwatch.GetTimestamp();
-        double idleMs = Stopwatch.GetElapsedTime(_lastUpdateTimestamp, now).TotalMilliseconds;
 
+        // 1. DXGI mudo de todo: o cursor andou e nem o aviso do cursor chegou.
+        double acquireIdleMs = Stopwatch.GetElapsedTime(_activity.LastAcquire, now).TotalMilliseconds;
         var cursor = CursorPosition(out bool cursorShowing);
-        bool cursorMoved = cursor.x != _cursorAtLastUpdate.x || cursor.y != _cursorAtLastUpdate.y;
-        if (cursorMoved && cursorShowing && (IsOnDisplay(cursor) || IsOnDisplay(_cursorAtLastUpdate)))
+        bool cursorMoved = cursor.x != _cursorAtLastAcquire.x || cursor.y != _cursorAtLastAcquire.y;
+        if (cursorMoved && cursorShowing && (IsOnDisplay(cursor) || IsOnDisplay(_cursorAtLastAcquire)))
         {
-            if (_cursorMovedSinceUpdateTimestamp == 0)
+            if (_cursorMovedSinceAcquireTimestamp == 0)
             {
-                _cursorMovedSinceUpdateTimestamp = now;
+                _cursorMovedSinceAcquireTimestamp = now;
             }
-            else if (Stopwatch.GetElapsedTime(_cursorMovedSinceUpdateTimestamp, now).TotalMilliseconds >= CursorStallMs)
+            else if (Stopwatch.GetElapsedTime(_cursorMovedSinceAcquireTimestamp, now).TotalMilliseconds >= CursorStallMs)
             {
-                return $"o cursor andou e nada chegou em {idleMs:F0} ms";
+                return $"o cursor andou e nada chegou em {acquireIdleMs:F0} ms";
             }
         }
 
-        if (idleMs < StaticCheckMs ||
-            Stopwatch.GetElapsedTime(_lastStaticCheckTimestamp, now).TotalMilliseconds < StaticCheckMs)
+        // 2. Imagem sem mudar há 3 s (avisos só do cursor não contam): confere
+        //    com a tela real.
+        if (!_activity.TryBeginStaticCheck(now, MsToTicks(StaticCheckMs)))
         {
             return null;
         }
 
-        _lastStaticCheckTimestamp = now;
+        double idleMs = Stopwatch.GetElapsedTime(_activity.LastImage, now).TotalMilliseconds;
         double mismatch = _probe.CompareWithScreen(
             _selectedDisplay, _sourceWidth, _sourceHeight,
             _lastFrameBuffer, _lastFrameBytes, _targetWidth, _targetHeight, _lastFrameStride);

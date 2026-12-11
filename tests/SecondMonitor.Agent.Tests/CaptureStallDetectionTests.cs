@@ -136,4 +136,49 @@ public sealed class CaptureStallDetectionTests
             }
         }
     }
+    // ---------- Relógios do vigia (CaptureActivityTracker) ----------
+
+    private const long TicksPerMs = 10_000;
+    private static readonly long StaticCheck = 3000 * TicksPerMs;
+
+    [Fact]
+    public void CursorOnlyUpdatesDoNotPostponeTheFrozenImageCheck()
+    {
+        // Revisão do PR: o DXGI segue avisando o cursor depois que a imagem
+        // parou. Esses avisos não podem empurrar a checagem para frente.
+        var tracker = new CaptureActivityTracker();
+        tracker.Reset(0);
+        tracker.OnAcquire(100 * TicksPerMs, imageUpdated: true);
+
+        bool due = false;
+        long now = 100 * TicksPerMs;
+        while (now < 4000 * TicksPerMs && !due)
+        {
+            now += 16 * TicksPerMs;
+            tracker.OnAcquire(now, imageUpdated: false);
+            due = tracker.TryBeginStaticCheck(now, StaticCheck);
+        }
+
+        Assert.True(due);
+        Assert.InRange(now, 3100 * TicksPerMs, 3116 * TicksPerMs);
+        Assert.Equal(now, tracker.LastAcquire);
+        Assert.Equal(100 * TicksPerMs, tracker.LastImage);
+    }
+
+    [Fact]
+    public void NewImagesKeepTheCheckAwayAndChecksAreSpacedOut()
+    {
+        var tracker = new CaptureActivityTracker();
+        tracker.Reset(0);
+        for (long t = 16; t <= 6000; t += 16)
+        {
+            tracker.OnAcquire(t * TicksPerMs, imageUpdated: true);
+            Assert.False(tracker.TryBeginStaticCheck(t * TicksPerMs, StaticCheck));
+        }
+
+        // Imagem parada: uma checagem, e a próxima só 3 s depois.
+        Assert.True(tracker.TryBeginStaticCheck(9100 * TicksPerMs, StaticCheck));
+        Assert.False(tracker.TryBeginStaticCheck(10_000 * TicksPerMs, StaticCheck));
+        Assert.True(tracker.TryBeginStaticCheck(12_100 * TicksPerMs, StaticCheck));
+    }
 }
