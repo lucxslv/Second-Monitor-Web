@@ -173,3 +173,14 @@ test('the config panel offers Auto / Mínimo / Estável and the fps control igno
   assert.match(src, /type: 'set_latency_mode'/);
   assert.match(src, /latencyMode: modoLatenciaAtual\(\)/);
 });
+
+test('auto: jitter ausente não conta como rede limpa', () => {
+  let state = createAutoLatencyState('stable');
+  for (let i = 0; i < AUTO_CLEAN_WINDOWS * 2; i++) {
+    const r = stepAutoLatency(state, { jitterMs: i % 2 ? null : undefined, packetsLost: 0, packetsReceived: 100 * (i + 1) });
+    state = r.state;
+    assert.equal(r.changed, false);
+  }
+  assert.equal(state.mode, 'stable');
+  assert.equal(state.cleanStreak, 0);
+});

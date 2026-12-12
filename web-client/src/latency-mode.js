@@ -81,7 +81,9 @@ export function stepAutoLatency(state, sample = {}) {
     lossRatio = total > 0 ? dLost / total : 0;
   }
 
-  const jitter = Number(sample.jitterMs);
+  // getStats() pode omitir o jitter (null/undefined); Number(null) seria 0 e
+  // contaria como rede limpa. Sem jitter, a janela não é limpa nem ruim.
+  const jitter = typeof sample.jitterMs === 'number' ? sample.jitterMs : NaN;
   const hasJitter = Number.isFinite(jitter);
   const bad = Boolean(sample.stalled) ||
     lossRatio > AUTO_BAD_LOSS_RATIO ||
