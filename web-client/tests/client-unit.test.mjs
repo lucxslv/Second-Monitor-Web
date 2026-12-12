@@ -6,7 +6,7 @@ import { classifyStreamHealth, parseWebRtcStatsReport } from '../src/metrics-col
 import { computeNormalizedVideoCoordinates } from '../src/input-coordinates.js';
 import { RemoteInputController, computeWheelDelta } from '../src/input-controller.js';
 import { normalizeIceCandidate, applyZeroPlayoutDelay } from '../src/webrtc-receiver.js';
-import { buildStartSessionPayload } from '../src/session-builder.js';
+import { buildStartSessionPayload, chooseRecommendedResolution, physicalScreenSize, RESOLUTION_OPTIONS, buildResolutionChoices, fitToSource } from '../src/session-builder.js';
 
 test('PendingIceQueue buffers candidates before remote SDP and drains FIFO when set', () => {
   const queue = new PendingIceQueue(64);
@@ -807,4 +807,282 @@ test('Alt+click sends Alt before the mouse button', () => {
   listeners.pointerdown({ preventDefault: () => {}, pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, altKey: true, clientX: 10, clientY: 10, target: video });
   const order = sent.filter((m) => m.action === 'key_down' || m.action === 'mouse_down').map((m) => m.action);
   assert.deepEqual(order, ['key_down', 'mouse_down']);
+});
+
+// ---------- Resoluções do monitor virtual ----------
+
+const rec = (w, h) => {
+  const r = chooseRecommendedResolution(w, h);
+  return `${r.width}x${r.height}`;
+};
+
+test('resolution list keeps several modes, 1080p included', () => {
+  const valores = RESOLUTION_OPTIONS.map((o) => `${o.width}x${o.height}`);
+  for (const v of ['1280x720', '1366x768', '1600x900', '1920x1080']) assert.ok(valores.includes(v), v);
+  // Larguras que o driver e o encoder aceitam sem sobra.
+  assert.ok(RESOLUTION_OPTIONS.every((o) => o.width % 2 === 0 && o.height % 2 === 0));
+});
+
+test('recommended mode is the screen itself when the list has it', () => {
+  assert.equal(rec(1366, 768), '1366x768');
+  assert.equal(rec(1920, 1080), '1920x1080');
+  assert.equal(rec(1920, 1200), '1920x1200');
+});
+
+test('every offered mode exists in the virtual display driver (no mode switching fallback)', async () => {
+  const fsMod = await import('node:fs');
+  const driver = fsMod.readFileSync(new URL('../../virtual-display/driver/Driver.h', import.meta.url), 'utf8');
+  for (const o of RESOLUTION_OPTIONS) {
+    assert.match(driver, new RegExp(`\\{\\s*${o.width},\\s*${o.height},`), `${o.width}x${o.height} fora do driver`);
+  }
+});
+
+test('recommended mode never asks the virtual display for an odd size the driver lacks', () => {
+  // Chromebook HD com zoom de 125%: 1707 x 960 não existe em driver nenhum.
+  const { width, height } = physicalScreenSize(1366, 768, 1.25);
+  assert.equal(rec(width, height), '1600x900');
+  // 1536 x 864 sem zoom: o maior 16:9 que cabe.
+  assert.equal(rec(1536, 864), '1366x768');
+});
+
+test('recommended mode for 3:2 and 16:10 screens picks the closest aspect, not 16:9', () => {
+  assert.equal(rec(2256, 1504), '1920x1200');
+  assert.equal(rec(2560, 1600), '1920x1200');
+});
+
+test('recommended mode never makes the PC desktop bigger than the screen (tiny text)', () => {
+  // 16:10 pequeno: 1920 x 1200 caberia na proporção, mas encolheria tudo.
+  assert.equal(rec(1280, 800), '1280x720');
+  assert.equal(rec(1440, 900), '1366x768');
+});
+
+test('recommended mode tolerates the rounding of CSS pixels x zoom (1365 x 767 is a 1366 x 768 screen)', () => {
+  assert.equal(rec(1365, 767), '1366x768');
+  assert.equal(rec(1279, 719), '1280x720');
+});
+
+test('recommended mode for a tiny screen is the smallest of the closest aspect', () => {
+  assert.equal(rec(1024, 576), '1280x720');
+});
+
+test('physical screen size multiplies CSS pixels by devicePixelRatio and survives missing data', () => {
+  assert.deepEqual(physicalScreenSize(1536, 864, 1.25), { width: 1920, height: 1080 });
+  assert.deepEqual(physicalScreenSize(undefined, undefined, undefined), { width: 1366, height: 768 });
+});
+
+test('the start payload carries the chosen resolution for both modes', () => {
+  const virtual = buildStartSessionPayload({ sessionToken: 't', selectedDisplay: 'virtual', resolution: '1920x1080', fps: 60 });
+  assert.equal(virtual.width, 1920);
+  assert.equal(virtual.height, 1080);
+  assert.equal(virtual.useVirtualDisplay, true);
+  const duplicar = buildStartSessionPayload({ sessionToken: 't', selectedDisplay: '0', resolution: '1366x768', fps: 60 });
+  assert.equal(duplicar.useVirtualDisplay, false);
+  assert.equal(duplicar.width, 1366);
+});
+
+test('app.js shows one resolution selector per mode', async () => {
+  const fsMod = await import('node:fs');
+  const src = fsMod.readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  // Duplicar: só o seletor da transmissão. Novo monitor: só o dele (e a posição).
+  assert.match(src, /els\.resolutionField\.hidden = estender;/);
+  assert.match(src, /els\.virtualResolutionField\.hidden = !estender;/);
+  assert.match(src, /els\.placementField\.hidden = !estender;/);
+  assert.match(src, /RESOLUCAO_PADRAO_MONITOR_VIRTUAL = '1366x768'/);
+  assert.match(src, /resolution: resolucaoPedida\(\)/);
+  const html = fsMod.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.match(html, /id="resolution-field"/);
+  assert.match(html, /id="virtual-resolution-field"/);
+  assert.match(html, /id="virtual-resolution-select"/);
+});
+
+// ---------- Modo jogo (Pointer Lock) ----------
+
+function createGameHarness() {
+  const h = createTouchHarness();
+  const doc = { pointerLockElement: null };
+  let lockRequests = 0;
+  h.video.requestPointerLock = () => { lockRequests += 1; return Promise.resolve(); };
+  // Recria o controlador com um document que sabe de Pointer Lock.
+  const sent = [];
+  const listeners = {};
+  const controller = new RemoteInputController({
+    getSessionToken: () => 'token-test',
+    isSessionConnected: () => true,
+    signaling: { send: (msg) => sent.push(msg) }
+  });
+  const video = { ...h.video, addEventListener: (e, fn) => { listeners[e] = fn; } };
+  doc.addEventListener = (e, fn) => { listeners['doc_' + e] = fn; };
+  doc.exitPointerLock = () => { doc.pointerLockElement = null; listeners.doc_pointerlockchange(); };
+  controller.attachToDom(video, { addEventListener: (e, fn) => { listeners['win_' + e] = fn; } }, doc);
+  const lock = () => { doc.pointerLockElement = video; listeners.doc_pointerlockchange(); };
+  const mouse = (type, fields = {}) => listeners[type]({
+    preventDefault: () => {}, pointerId: 1, pointerType: 'mouse', button: -1, buttons: 0,
+    clientX: 500, clientY: 500, movementX: 0, movementY: 0, target: video, ...fields
+  });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  return { sent, controller, lock, mouse, sleep, doc, lockRequests: () => lockRequests };
+}
+
+test('game mode: the click that locks the cursor is not sent to the PC (no accidental shot)', () => {
+  const { sent, controller, mouse, lockRequests } = createGameHarness();
+  controller.setGameMode(true);
+  mouse('pointerdown', { button: 0, buttons: 1 });
+  assert.equal(lockRequests(), 1);
+  assert.equal(sent.filter((m) => m.action === 'mouse_down').length, 0);
+});
+
+test('game mode: with the cursor locked the mouse sends movement deltas, summed and never lost', async () => {
+  const { sent, controller, lock, mouse, sleep } = createGameHarness();
+  controller.setGameMode(true);
+  lock();
+  mouse('pointermove', { movementX: 3, movementY: -2 });
+  mouse('pointermove', { movementX: 4, movementY: -1 });
+  mouse('pointermove', { movementX: 0.5, movementY: 0 });
+  await sleep(20);
+  const rel = sent.filter((m) => m.action === 'mouse_move_relative');
+  const total = rel.reduce((a, m) => ({ x: a.x + m.deltaX, y: a.y + m.deltaY }), { x: 0, y: 0 });
+  assert.deepEqual(total, { x: 7, y: -3 });
+  assert.equal(sent.filter((m) => m.action === 'mouse_move').length, 0, 'nenhuma posição absoluta');
+});
+
+test('game mode: clicks while locked carry no position and movement before the click goes first', () => {
+  const { sent, controller, lock, mouse } = createGameHarness();
+  controller.setGameMode(true);
+  lock();
+  mouse('pointermove', { movementX: 10, movementY: 0 });
+  mouse('pointerdown', { button: 0, buttons: 1 });
+  mouse('pointerup', { button: 0, buttons: 0 });
+  const actions = sent.map((m) => m.action);
+  assert.deepEqual(actions, ['mouse_move_relative', 'mouse_down', 'mouse_up']);
+  const down = sent.find((m) => m.action === 'mouse_down');
+  assert.equal(down.normX, undefined);
+  assert.equal(down.button, 'left');
+});
+
+test('game mode: losing the lock (Esc) releases a held button on the PC', () => {
+  const { sent, controller, lock, mouse, doc } = createGameHarness();
+  controller.setGameMode(true);
+  lock();
+  mouse('pointerdown', { button: 0, buttons: 1 });
+  doc.exitPointerLock();
+  assert.deepEqual(sent.filter((m) => m.action.startsWith('mouse_')).map((m) => m.action), ['mouse_down', 'mouse_up']);
+  assert.equal(controller.isPointerLocked, false);
+});
+
+test('without game mode the mouse keeps sending absolute positions as before', () => {
+  const { sent, mouse } = createGameHarness();
+  mouse('pointerdown', { button: 0, buttons: 1, clientX: 250, clientY: 750 });
+  const down = sent.find((m) => m.action === 'mouse_down');
+  assert.equal(down.normX, 0.25);
+  assert.equal(down.normY, 0.75);
+});
+
+// ---------- Painel "Como usar esta tela": abas, colunas e listas ----------
+
+const valoresDe = (escolhas) => escolhas.options.map((o) => o.value);
+const textoDe = (escolhas, valor) => escolhas.options.find((o) => o.value === valor)?.text;
+
+test('fitToSource mirrors the agent (never upscales, keeps the monitor aspect)', () => {
+  assert.deepEqual(fitToSource(1366, 768, 1920, 1080), { width: 1366, height: 768 });
+  assert.deepEqual(fitToSource(1920, 1200, 1920, 1080), { width: 1920, height: 1080 });
+  assert.deepEqual(fitToSource(1600, 900, 1920, 1200), { width: 1440, height: 900 });
+  assert.deepEqual(fitToSource(2560, 1440, 1366, 768), { width: 1366, height: 768 });
+});
+
+test('extend list: driver modes with the standard presets, 1366 x 768 by default', () => {
+  const escolhas = buildResolutionChoices({ mode: 'extend', screenWidth: 1920, screenHeight: 1080, defaultValue: '1366x768' });
+  const valores = valoresDe(escolhas);
+  for (const v of ['1920x1080', '1600x900', '1366x768', '1280x720', '1920x1200']) assert.ok(valores.includes(v), v);
+  assert.equal(escolhas.selected, '1366x768');
+  assert.equal(textoDe(escolhas, '1366x768'), '1366 × 768 · estável');
+  assert.equal(textoDe(escolhas, '1920x1080'), '1920 × 1080 · esta tela');
+  // Do maior para o menor.
+  assert.deepEqual(valores, ['1920x1200', '1920x1080', '1600x900', '1366x768', '1280x720']);
+});
+
+test('extend list keeps the choice the user already made when it is rebuilt', () => {
+  const escolhas = buildResolutionChoices({ mode: 'extend', screenWidth: 1366, screenHeight: 768, current: '1600x900' });
+  assert.equal(escolhas.selected, '1600x900');
+});
+
+test('duplicate list of a 1080p monitor: the four presets, native and recommended marked', () => {
+  const escolhas = buildResolutionChoices({ mode: 'duplicate', screenWidth: 1366, screenHeight: 768, source: { width: 1920, height: 1080 } });
+  assert.deepEqual(valoresDe(escolhas), ['1920x1080', '1600x900', '1366x768', '1280x720']);
+  assert.equal(escolhas.selected, '1366x768');
+  assert.equal(textoDe(escolhas, '1920x1080'), '1920 × 1080 · nativa');
+  assert.equal(textoDe(escolhas, '1366x768'), '1366 × 768 · recomendado');
+});
+
+test('duplicate list shows the size actually sent and never repeats one', () => {
+  // 1440p: a nativa pesa demais para VP8 em software e fica de fora.
+  const grande = buildResolutionChoices({ mode: 'duplicate', screenWidth: 1366, screenHeight: 768, source: { width: 2560, height: 1440 } });
+  assert.ok(!valoresDe(grande).includes('2560x1440'));
+  const textos = grande.options.map((o) => o.text.split(' · ')[0]);
+  assert.equal(new Set(textos).size, textos.length);
+  // 16:10: o preset 1920 x 1080 vira 1728 x 1080 (proporção do monitor).
+  const dezDez = buildResolutionChoices({ mode: 'duplicate', screenWidth: 1366, screenHeight: 768, source: { width: 1920, height: 1200 } });
+  assert.equal(textoDe(dezDez, '1920x1080'), '1728 × 1080');
+  assert.equal(textoDe(dezDez, '1920x1200'), '1920 × 1200 · nativa');
+  // Monitor pequeno: maiores que ele dariam a mesma imagem e somem.
+  const pequeno = buildResolutionChoices({ mode: 'duplicate', screenWidth: 1366, screenHeight: 768, source: { width: 1366, height: 768 } });
+  assert.deepEqual(valoresDe(pequeno), ['1366x768', '1280x720']);
+});
+
+test('resolution labels stay short', () => {
+  const todas = [
+    buildResolutionChoices({ mode: 'extend', screenWidth: 1920, screenHeight: 1080 }),
+    buildResolutionChoices({ mode: 'duplicate', screenWidth: 1366, screenHeight: 768, source: { width: 1920, height: 1080 } })
+  ].flatMap((e) => e.options);
+  for (const o of todas) assert.ok(o.text.length <= 26, o.text);
+});
+
+test('config panel: mode tabs on top, two columns per mode, no hybrid "Modo" dropdown', async () => {
+  const fsMod = await import('node:fs');
+  const html = fsMod.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /id="display-select"/);
+  assert.match(html, /role="tablist"/);
+  assert.match(html, /data-mode="extend"[^>]*>Estender tela</);
+  assert.match(html, /data-mode="duplicate"[^>]*>Duplicar tela</);
+  // Coluna 1: posição (estender) e monitor do PC (duplicar).
+  const col1 = html.split('<div class="config-col">')[1];
+  assert.match(col1, /id="placement-field"/);
+  assert.match(col1, /id="source-select"/);
+  assert.match(col1, />Monitor do PC</);
+  // Coluna 2: as duas resoluções e os quadros por segundo.
+  const col2 = html.split('<div class="config-col">')[2];
+  assert.match(col2, />Resolução do novo monitor</);
+  assert.match(col2, />Resolução da transmissão</);
+  assert.match(col2, /data-fps="30"/);
+  assert.match(col2, /data-fps="60"/);
+
+  const src = fsMod.readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  assert.match(src, /els\.sourceField\.hidden = estender;/);
+  assert.match(src, /modoTela === 'extend' \? 'virtual' : \(els\.sourceSelect\?\.value \|\| '0'\)/);
+});
+
+test('selects truncate long text before the arrow', async () => {
+  const fsMod = await import('node:fs');
+  const css = fsMod.readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const regra = css.slice(css.indexOf('.select {'), css.indexOf('}', css.indexOf('.select {')));
+  assert.match(regra, /overflow: hidden;/);
+  assert.match(regra, /text-overflow: ellipsis;/);
+  assert.match(regra, /white-space: nowrap;/);
+  assert.match(regra, /padding: 0 2rem 0 12px;/);
+});
+
+test('topbar groups: modes, diagnostics, and Encerrar isolated as a destructive action', async () => {
+  const fsMod = await import('node:fs');
+  const html = fsMod.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const grupo = (nome) => {
+    const inicio = html.indexOf(`aria-label="${nome}"`);
+    return html.slice(inicio, html.indexOf('</div>', inicio));
+  };
+  assert.match(grupo('Modos'), /id="fullscreen-btn"/);
+  assert.match(grupo('Modos'), /id="game-mode-btn"/);
+  assert.match(grupo('Modos'), /id="game-mode-badge"/);
+  assert.match(grupo('Diagnóstico'), /id="shortcuts-btn"/);
+  assert.match(grupo('Diagnóstico'), /Marcador de latência/);
+  assert.doesNotMatch(grupo('Modos'), /end-session-btn/);
+  assert.doesNotMatch(grupo('Diagnóstico'), /end-session-btn/);
+  assert.match(html, /id="end-session-btn" type="button" class="tool tool-danger"/);
 });

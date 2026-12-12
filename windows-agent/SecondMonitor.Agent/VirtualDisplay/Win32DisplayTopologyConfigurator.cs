@@ -349,6 +349,32 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
         }
     }
 
+    /// <summary>
+    /// Modo do driver que melhor mostra uma tela de <paramref name="width"/> x
+    /// <paramref name="height"/>: primeiro a proporção mais próxima (faixas
+    /// pretas menores), depois o maior que não passa do tamanho pedido (mais
+    /// nítido sem gastar banda à toa); se todos passam, o menor deles.
+    /// </summary>
+    public static (int Width, int Height)? ChooseClosestMode(int width, int height, IEnumerable<(int Width, int Height)> modes)
+    {
+        if (width <= 0 || height <= 0)
+        {
+            return null;
+        }
+
+        double wanted = (double)width / height;
+        long wantedArea = (long)width * height;
+
+        return modes
+            .Where(m => m.Width >= 640 && m.Height >= 480)
+            .Distinct()
+            .OrderBy(m => Math.Round(Math.Abs(Math.Log((double)m.Width / m.Height / wanted)), 2))
+            .ThenBy(m => (long)m.Width * m.Height <= wantedArea ? 0 : 1)
+            .ThenBy(m => (long)m.Width * m.Height <= wantedArea ? -(long)m.Width * m.Height : (long)m.Width * m.Height)
+            .Select(m => ((int Width, int Height)?)m)
+            .FirstOrDefault();
+    }
+
     private static void TryApplyWin32DisplayMode(
         string deviceName,
         int width,
@@ -422,28 +448,28 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
                             nint.Zero);
                     }
 
-                    // 2ª tentativa: se 1366x768 não estiver no EDID, tenta 1280x720 (formato HD padrão suportado universalmente)
-                    if (staged != DispChangeSuccessful && (targetModeWidth == 1366 || targetModeWidth == 1360))
-                    {
-                        devMode.DmPelsWidth = 1280;
-                        devMode.DmPelsHeight = 720;
-                        devMode.DmFields = DmPosition | DmPelsWidth | DmPelsHeight | DmBitsPerPel;
-                        staged = ChangeDisplaySettingsExW(
-                            win32DeviceName,
-                            ref devMode,
-                            nint.Zero,
-                            CdsUpdateRegistry | CdsNoReset,
-                            nint.Zero);
-                    }
-
+                    // 2ª tentativa: o driver não tem o tamanho exato da tela do
+                    // cliente (ex.: Chromebook 3:2 2256x1504). Usa o modo do
+                    // driver com a proporção mais próxima — o vídeo segue a
+                    // proporção do monitor virtual, então isto decide quanto
+                    // de faixa preta sobra. Antes caía no modo 0 do driver,
+                    // que costuma ser o menor da lista.
                     if (staged != DispChangeSuccessful)
                     {
-                        // 3ª tentativa: se a resolução personalizada não for aceita pelo EDID do driver,
-                        // obtém a resolução nativa do driver (ex: 1920x1080) e aplica a posição desejada
-                        if (EnumDisplaySettingsExW(win32DeviceName, 0, ref devMode, 0))
+                        var modes = new List<(int Width, int Height)>();
+                        var probe = new DEVMODEW { DmSize = (ushort)Marshal.SizeOf<DEVMODEW>() };
+                        for (int i = 0; i < 512 && EnumDisplaySettingsExW(win32DeviceName, i, ref probe, 0); i++)
+                        {
+                            modes.Add(((int)probe.DmPelsWidth, (int)probe.DmPelsHeight));
+                        }
+
+                        var best = ChooseClosestMode(targetModeWidth, targetModeHeight, modes);
+                        if (best is { } mode)
                         {
                             devMode.DmPositionX = positionX;
                             devMode.DmPositionY = positionY;
+                            devMode.DmPelsWidth = (uint)mode.Width;
+                            devMode.DmPelsHeight = (uint)mode.Height;
                             devMode.DmFields = DmPosition | DmPelsWidth | DmPelsHeight | DmBitsPerPel;
                             staged = ChangeDisplaySettingsExW(
                                 win32DeviceName,

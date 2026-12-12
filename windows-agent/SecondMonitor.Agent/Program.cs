@@ -15,6 +15,21 @@ if (OperatingSystem.IsWindows())
     _ = SetProcessDpiAwarenessContext((nint)(-4)); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
 }
 
+// Saída em UTF-8: o painel (desktop-host) lê as linhas como UTF-8, e na página
+// de código do console toda linha com acento era descartada — sumiam
+// "Aceleração DXGI ... ATIVA", "Exceção em CaptureFrameAsync" etc.
+// Cada linha leva a hora: sem ela, não dava para casar o log com as métricas.
+try
+{
+    var utf8 = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    Console.SetOut(new TimestampedTextWriter(new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true }));
+    Console.SetError(new TimestampedTextWriter(new StreamWriter(Console.OpenStandardError(), utf8) { AutoFlush = true }));
+}
+catch
+{
+    // Sem saída padrão: segue com o console padrão.
+}
+
 if (args.Contains("--minimized", StringComparer.OrdinalIgnoreCase))
 {
     WindowVisibilityController.HideConsoleWindow();

@@ -182,6 +182,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     private WebSocket? _activeSocket;
     private long _lastClientPacketsLost;
     private long _lastClientFramesDropped;
+    private long _lastClientPresentationRecoveries;
     private long _lastClientFramesDecoded;
     private DateTimeOffset _lastStallKeyFrameTime = DateTimeOffset.MinValue;
     private int _requestedFps = 60;
@@ -529,6 +530,28 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         };
     }
 
+    private async Task<(int Width, int Height)> ResolveStreamSizeAsync(int displayIndex, int requestedWidth, int requestedHeight)
+    {
+        int sourceWidth = 0;
+        int sourceHeight = 0;
+        try
+        {
+            await using var source = _captureFactory.CreateCaptureSource();
+            var display = source.GetAvailableDisplays().FirstOrDefault(d => d.Index == displayIndex);
+            if (display is not null)
+            {
+                sourceWidth = display.Width;
+                sourceHeight = display.Height;
+            }
+        }
+        catch
+        {
+            // Sem a geometria da tela: usa o tamanho pedido, como antes.
+        }
+
+        return VideoFrameGeometry.FitToSource(requestedWidth, requestedHeight, sourceWidth, sourceHeight);
+    }
+
     private async Task<SignalingResponseEnvelope> HandleStartSessionAsync(
         string sessionToken,
         JsonElement root,
@@ -583,6 +606,10 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 virtualDisplayDriverName = vddResult.DriverName;
             }
 
+            // O cliente manda o tamanho real da tela dele; o vídeo sai na
+            // proporção da tela capturada, cabendo nela (sem esticar).
+            (width, height) = await ResolveStreamSizeAsync(targetDisplayIndex, width, height).ConfigureAwait(false);
+
             try
             {
                 var lease = await _sessionManager.BeginNegotiationAsync(sessionToken, targetDisplayIndex, width, height, fps, nowUtc).ConfigureAwait(false);
@@ -636,6 +663,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
 
                 _lastClientPacketsLost = 0;
                 _lastClientFramesDropped = 0;
+                _lastClientPresentationRecoveries = 0;
                 var streamSession = _streamSessionFactory.CreateSession();
                 long generationId = lease.GenerationId;
 
@@ -790,9 +818,18 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             FramesDecoded: root.TryGetProperty("framesDecoded", out var fd) && fd.TryGetInt64(out long fdVal) ? fdVal : null,
             AvgDecodeTimeMs: root.TryGetProperty("avgDecodeTimeMs", out var ad) && ad.TryGetDouble(out double adVal) ? adVal : null,
             RenderedFps: root.TryGetProperty("renderedFps", out var rfps) && rfps.TryGetDouble(out double rfpsVal) ? rfpsVal : null,
-            FramesDropped: root.TryGetProperty("framesDropped", out var fdrop) && fdrop.TryGetInt64(out long fdropVal) ? fdropVal : null);
+            FramesDropped: root.TryGetProperty("framesDropped", out var fdrop) && fdrop.TryGetInt64(out long fdropVal) ? fdropVal : null,
+            PresentedFps: root.TryGetProperty("presentedFps", out var pfps) && pfps.ValueKind == JsonValueKind.Number && pfps.TryGetDouble(out double pfpsVal) ? pfpsVal : null,
+            PresentationRecoveries: root.TryGetProperty("presentationRecoveries", out var prec) && prec.ValueKind == JsonValueKind.Number && prec.TryGetInt64(out long precVal) ? precVal : null);
 
         _metricsCollector.UpdateClientStats(payload);
+
+        if (payload.PresentationRecoveries is long recoveries && recoveries > _lastClientPresentationRecoveries)
+        {
+            Console.Error.WriteLine($"[cliente] o navegador decodificava mas não exibia o vídeo; reanexado ({recoveries}x nesta sessão)");
+        }
+
+        _lastClientPresentationRecoveries = payload.PresentationRecoveries ?? _lastClientPresentationRecoveries;
 
         if (payload.PacketsLost.HasValue)
         {

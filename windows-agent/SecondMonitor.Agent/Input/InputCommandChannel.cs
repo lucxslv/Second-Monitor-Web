@@ -9,6 +9,8 @@ namespace SecondMonitor.Agent.Input;
 public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
 {
     private static readonly TimeSpan DisplayCacheTtl = TimeSpan.FromSeconds(30);
+    // Um mouse de 8000 DPI em 10 ms de giro rápido não passa disso; acima é lixo.
+    private const int MaxRelativeDelta = 4000;
 
     private readonly AgentOptions _options;
     private readonly SessionManager _sessionManager;
@@ -101,6 +103,17 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
                     return Complete(false, "INVALID_COORDINATES", startStamp, command.ClientTimestampMs);
                 }
 
+                _stateTracker.TouchActivity(nowUtc);
+                return Complete(true, "OK", startStamp, command.ClientTimestampMs);
+            }
+
+            case "mouse_move_relative":
+            {
+                // Cursor travado no navegador (Pointer Lock, modo jogo): vem o
+                // deslocamento do mouse, não uma posição no vídeo.
+                int dx = Math.Clamp(command.DeltaX ?? 0, -MaxRelativeDelta, MaxRelativeDelta);
+                int dy = Math.Clamp(command.DeltaY ?? 0, -MaxRelativeDelta, MaxRelativeDelta);
+                _inputSender.SendMouseMoveRelative(dx, dy);
                 _stateTracker.TouchActivity(nowUtc);
                 return Complete(true, "OK", startStamp, command.ClientTimestampMs);
             }
@@ -200,7 +213,7 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
             return false;
         }
 
-        // O cliente normaliza sobre o quadro que RECEBEU, que pode ser menor que
+        // O cliente normaliza sobre o quadro que RECEBEU, que é menor que
         // o capturado (o encoder corta a largura para múltiplo de 16: 1366 ->
         // 1360). Sem esta escala, clicar na borda direita do vídeo caía alguns
         // pixels à direita do que se via — botões de fechar, barras de rolagem.

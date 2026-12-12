@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="dark" />
   <title>Second Monitor</title>
-  <link rel="stylesheet" href="/styles.css?v=20261211b" />
+  <link rel="stylesheet" href="/styles.css?v=20261211i" />
 </head>
 <body data-phase="pairing">
   <!-- Barra superior: fixa antes da transmissão; flutuante e recolhível durante -->
@@ -15,22 +15,34 @@
       <span id="state-badge" class="badge" data-state="Disconnected">Desconectado</span>
     </div>
 
-    <div id="session-controls" class="session-controls" hidden>
-      <div id="active-stream-group" class="active-stream-group">
-        <button id="settings-toggle-btn" type="button" class="tool" aria-expanded="false">Ajustes</button>
-        <button id="toggle-input-btn" type="button" class="tool" data-enabled="true" aria-pressed="true"
-          title="Quando desligado, a tela só mostra o PC: cliques e teclas não são enviados">Controle ligado</button>
-        <button id="metrics-btn" type="button" class="tool" aria-pressed="false">Métricas</button>
-        <button id="fullscreen-btn" type="button" class="tool" title="Tela cheia (F4)">Tela cheia</button>
-        <span class="tool-sep" aria-hidden="true"></span>
-        <button id="end-session-btn" type="button" class="tool tool-danger">Encerrar</button>
+    <div class="topbar-actions">
+      <!-- Sessão e modos: só com o PC pareado -->
+      <div id="session-controls" class="tool-cluster" hidden>
+        <div class="tool-group tool-group-session" role="group" aria-label="Sessão">
+          <button id="settings-toggle-btn" type="button" class="tool" aria-expanded="false">Ajustes</button>
+        </div>
+        <div class="tool-group" role="group" aria-label="Modos">
+          <button id="toggle-input-btn" type="button" class="tool tool-toggle" data-enabled="true" aria-pressed="true"
+            title="Quando desligado, a tela só mostra o PC: cliques e teclas não são enviados">Controle ligado</button>
+          <button id="fullscreen-btn" type="button" class="tool tool-toggle" aria-pressed="false"
+            title="Tela cheia (F4)">Tela cheia</button>
+          <button id="game-mode-btn" type="button" class="tool tool-toggle" aria-pressed="false"
+            title="Trava o mouse no vídeo para jogos em primeira pessoa (mira no centro). Esc solta.">
+            <span class="tool-label">Modo jogo</span><span id="game-mode-badge" class="tool-badge" hidden>ativo</span>
+          </button>
+        </div>
       </div>
-    </div>
 
-    <nav class="topbar-links">
-      <button id="shortcuts-btn" type="button" class="link">Atalhos</button>
-      <a href="/latency-stamp.html" target="_blank" rel="noopener" class="link stamp-link">Marcador de latência</a>
-    </nav>
+      <!-- Diagnóstico: sempre à mão -->
+      <div class="tool-group" role="group" aria-label="Diagnóstico">
+        <button id="metrics-btn" type="button" class="tool tool-toggle" aria-pressed="false">Métricas</button>
+        <button id="shortcuts-btn" type="button" class="tool">Atalhos</button>
+        <a href="/latency-stamp.html" target="_blank" rel="noopener" class="tool stamp-link">Marcador de latência</a>
+      </div>
+
+      <!-- Ação destrutiva, isolada no fim da barra -->
+      <button id="end-session-btn" type="button" class="tool tool-danger" hidden>Encerrar</button>
+    </div>
   </header>
 
   <!-- Avisos: sobrepostos ao palco, sem empurrar o vídeo. Não capturam toque
@@ -73,59 +85,78 @@
 
     <!-- 2. Configuração da tela (antes de transmitir, ou aberta por "Ajustes") -->
     <section class="panel config-panel" id="config-panel" aria-labelledby="config-title" hidden>
-      <h2 class="panel-title" id="config-title">Como usar esta tela</h2>
+      <div class="config-head">
+        <h2 class="panel-title" id="config-title">Como usar esta tela</h2>
+        <!-- Modo: abas explícitas. app.js guarda o modo e mostra só os campos dele. -->
+        <div class="mode-tabs" role="tablist" aria-label="Modo de uso">
+          <button type="button" class="mode-tab" role="tab" id="mode-tab-extend" data-mode="extend"
+            aria-controls="config-group" aria-selected="true">Estender tela</button>
+          <button type="button" class="mode-tab" role="tab" id="mode-tab-duplicate" data-mode="duplicate"
+            aria-controls="config-group" aria-selected="false" tabindex="-1">Duplicar tela</button>
+        </div>
+      </div>
+      <p class="config-lead" id="mode-hint">Esta tela vira um monitor a mais, ao lado do PC.</p>
 
-      <div id="config-group" class="config-group">
+      <div id="config-group" class="config-group" role="tabpanel" aria-labelledby="mode-tab-extend" data-mode="extend">
+        <!-- Coluna 1: onde fica a tela (estender) ou de onde vem a imagem (duplicar) -->
         <div class="config-col">
-        <div class="field">
-          <label class="field-label" for="display-select">Modo</label>
-          <select id="display-select" class="select"></select>
-        </div>
-
-        <div class="field" id="placement-field">
-          <span class="field-label" id="placement-label">Posição em relação ao PC</span>
-          <div class="arrangement" role="radiogroup" aria-labelledby="placement-label">
-            <button type="button" class="slot slot-above" role="radio" data-placement="Above" aria-label="Acima do PC"></button>
-            <button type="button" class="slot slot-left" role="radio" data-placement="Left" aria-label="À esquerda do PC"></button>
-            <div class="slot-pc" aria-hidden="true">PC</div>
-            <button type="button" class="slot slot-right" role="radio" data-placement="Right" aria-label="À direita do PC"></button>
-            <button type="button" class="slot slot-below" role="radio" data-placement="Below" aria-label="Abaixo do PC"></button>
+          <div class="field" id="placement-field">
+            <span class="field-label" id="placement-label">Posição em relação ao PC</span>
+            <div class="arrangement" role="radiogroup" aria-labelledby="placement-label">
+              <button type="button" class="slot slot-above" role="radio" data-placement="Above" aria-label="Acima do PC"></button>
+              <button type="button" class="slot slot-left" role="radio" data-placement="Left" aria-label="À esquerda do PC"></button>
+              <div class="slot-pc" aria-hidden="true">PC</div>
+              <button type="button" class="slot slot-right" role="radio" data-placement="Right" aria-label="À direita do PC"></button>
+              <button type="button" class="slot slot-below" role="radio" data-placement="Below" aria-label="Abaixo do PC"></button>
+            </div>
+            <select id="placement-select" class="sr-only" tabindex="-1" aria-hidden="true">
+              <option value="Right" selected>Direita</option>
+              <option value="Left">Esquerda</option>
+              <option value="Above">Acima</option>
+              <option value="Below">Abaixo</option>
+            </select>
+            <p class="field-hint" id="placement-hint">O mouse passa para esta tela pela borda direita do PC.</p>
           </div>
-          <select id="placement-select" class="sr-only" tabindex="-1" aria-hidden="true">
-            <option value="Right" selected>Direita</option>
-            <option value="Left">Esquerda</option>
-            <option value="Above">Acima</option>
-            <option value="Below">Abaixo</option>
-          </select>
-          <p class="field-hint" id="placement-hint">O mouse passa para esta tela pela borda direita do PC.</p>
-        </div>
+
+          <div class="field" id="source-field" hidden>
+            <label class="field-label" for="source-select">Monitor do PC</label>
+            <select id="source-select" class="select">
+              <!-- Preenchido por app.js com os monitores que o agente informa. -->
+            </select>
+            <p class="field-hint" id="source-hint">O principal é o que tem a barra de tarefas do Windows.</p>
+          </div>
         </div>
 
+        <!-- Coluna 2: resolução do modo ativo + quadros por segundo -->
         <div class="config-col">
-
-        <div class="field">
-          <label class="field-label" for="resolution-select">Resolução</label>
-          <select id="resolution-select" class="select">
-            <option value="1366x768" selected>1366 × 768 · padrão do Chromebook</option>
-            <option value="1280x720">1280 × 720 · texto maior</option>
-            <option value="1600x900">1600 × 900 · mais espaço</option>
-            <option value="1920x1080">1920 × 1080 · mais nitidez</option>
-          </select>
-          <p class="field-hint" id="resolution-hint"></p>
-        </div>
-
-        <div class="field">
-          <span class="field-label" id="fps-label">Quadros por segundo</span>
-          <div class="segmented" role="radiogroup" aria-labelledby="fps-label">
-            <button type="button" class="seg" role="radio" data-fps="30">30</button>
-            <button type="button" class="seg" role="radio" data-fps="60">60</button>
+          <div class="field" id="virtual-resolution-field">
+            <label class="field-label" for="virtual-resolution-select">Resolução do novo monitor</label>
+            <select id="virtual-resolution-select" class="select">
+              <!-- Preenchido por app.js (buildResolutionChoices em session-builder.js). -->
+            </select>
+            <p class="field-hint">O Windows cria um monitor deste tamanho.</p>
           </div>
-          <select id="fps-select" class="sr-only" tabindex="-1" aria-hidden="true">
-            <option value="30">30</option>
-            <option value="60" selected>60</option>
-          </select>
-          <p class="field-hint">60 deixa o mouse mais suave; 30 pesa menos na rede.</p>
-        </div>
+
+          <div class="field" id="resolution-field" hidden>
+            <label class="field-label" for="resolution-select">Resolução da transmissão</label>
+            <select id="resolution-select" class="select">
+              <!-- Preenchido por app.js (buildResolutionChoices em session-builder.js). -->
+            </select>
+            <p class="field-hint" id="resolution-hint"></p>
+          </div>
+
+          <div class="field">
+            <span class="field-label" id="fps-label">Quadros por segundo</span>
+            <div class="segmented" role="radiogroup" aria-labelledby="fps-label">
+              <button type="button" class="seg" role="radio" data-fps="30">30</button>
+              <button type="button" class="seg" role="radio" data-fps="60">60</button>
+            </div>
+            <select id="fps-select" class="sr-only" tabindex="-1" aria-hidden="true">
+              <option value="30">30</option>
+              <option value="60" selected>60</option>
+            </select>
+            <p class="field-hint">60 deixa o mouse mais suave; 30 pesa menos na rede.</p>
+          </div>
         </div>
       </div>
 
@@ -159,6 +190,8 @@
         <dd>Entra e sai da tela cheia. Segure <kbd>Esc</kbd> para sair dela.</dd>
         <dt><kbd>Alt</kbd> <kbd>Tab</kbd> e atalhos do sistema</dt>
         <dd>Em tela cheia, vão só para o PC: o Chromebook não troca de janela. Precisa do endereço https do painel; no endereço http da rede local o Chromebook continua com os atalhos dele.</dd>
+        <dt>Modo jogo</dt>
+        <dd>Trava o mouse no vídeo para jogos em primeira pessoa: o cursor some e a câmera gira livre. <kbd>Esc</kbd> solta o mouse; clique no vídeo para travar de novo.</dd>
         <dt>Topo da tela</dt>
         <dd>Encoste o mouse na borda de cima para ver a barra de controles.</dd>
         <dt><kbd>Ctrl</kbd> <kbd>C</kbd> / <kbd>V</kbd></dt>
@@ -170,6 +203,6 @@
     </div>
   </div>
 
-  <script type="module" src="/src/app.js?v=20261211b"></script>
+  <script type="module" src="/src/app.js?v=20261211i"></script>
 </body>
 </html>
