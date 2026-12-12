@@ -25,7 +25,12 @@ public sealed record StageMetricsSnapshot(
     [property: JsonPropertyName("agentCpuPercent")] double AgentCpuPercent,
     [property: JsonPropertyName("agentMemoryMb")] double AgentMemoryMb,
     [property: JsonPropertyName("presentedFps")] double? PresentedFps = null,
-    [property: JsonPropertyName("presentationRecoveries")] long? PresentationRecoveries = null);
+    [property: JsonPropertyName("presentationRecoveries")] long? PresentationRecoveries = null,
+    // Quadros com imagem nova (o resto de encodedFps repete o anterior: tela
+    // parada ou refinando a nitidez).
+    [property: JsonPropertyName("changedFps")] double? ChangedFps = null,
+    [property: JsonPropertyName("jitterBufferMs")] double? JitterBufferMs = null,
+    [property: JsonPropertyName("latencyMode")] string? LatencyMode = null);
 
 public sealed class PerformanceMetricsCollector
 {
@@ -44,6 +49,7 @@ public sealed class PerformanceMetricsCollector
     private double _captureSumMs;
     private double _encodeSumMs;
     private int _frameCount;
+    private int _changedFrameCount;
     private int _lastWidth = 1280;
     private int _lastHeight = 720;
     private DateTimeOffset _windowStartUtc = DateTimeOffset.UtcNow;
@@ -116,11 +122,17 @@ public sealed class PerformanceMetricsCollector
         return true;
     }
 
-    public void RecordServerFrame(double captureDurationMs, double encodeDurationMs, int width, int height)
+    public void RecordServerFrame(double captureDurationMs, double encodeDurationMs, int width, int height, bool repeated = false)
     {
         lock (_sync)
         {
-            _captureSumMs += Math.Max(0, captureDurationMs);
+            // Captura media so dos quadros com imagem nova (repetir nao captura).
+            if (!repeated)
+            {
+                _captureSumMs += Math.Max(0, captureDurationMs);
+                _changedFrameCount++;
+            }
+
             _encodeSumMs += Math.Max(0, encodeDurationMs);
             _frameCount++;
             if (width > 0) _lastWidth = width;
@@ -144,13 +156,15 @@ public sealed class PerformanceMetricsCollector
         lock (_sync)
         {
             double elapsedSec = Math.Max(0.1, (nowUtc - _windowStartUtc).TotalSeconds);
-            double avgCapture = _frameCount > 0 ? Math.Round(_captureSumMs / _frameCount, 2) : 0.0;
+            double avgCapture = _changedFrameCount > 0 ? Math.Round(_captureSumMs / _changedFrameCount, 2) : 0.0;
             double avgEncode = _frameCount > 0 ? Math.Round(_encodeSumMs / _frameCount, 2) : 0.0;
             double encodedFps = Math.Round(_frameCount / elapsedSec, 1);
+            double changedFps = Math.Round(_changedFrameCount / elapsedSec, 1);
 
             _captureSumMs = 0;
             _encodeSumMs = 0;
             _frameCount = 0;
+            _changedFrameCount = 0;
             _windowStartUtc = nowUtc;
 
             var (cpuPercent, memoryMb) = SampleProcessResources(nowUtc);
@@ -175,7 +189,10 @@ public sealed class PerformanceMetricsCollector
                 cpuPercent,
                 memoryMb,
                 client?.PresentedFps,
-                client?.PresentationRecoveries);
+                client?.PresentationRecoveries,
+                changedFps,
+                client?.JitterBufferMs,
+                client?.LatencyMode);
         }
 
         if (!string.IsNullOrWhiteSpace(_metricsLogDirectory))

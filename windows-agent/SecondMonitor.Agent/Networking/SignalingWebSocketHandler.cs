@@ -144,6 +144,10 @@ public sealed class SignalingResponseEnvelope
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Reason { get; init; }
 
+    [JsonPropertyName("latencyMode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LatencyMode { get; init; }
+
     [JsonPropertyName("pairedToken")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PairedToken { get; init; }
@@ -186,6 +190,8 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     private long _lastClientFramesDecoded;
     private DateTimeOffset _lastStallKeyFrameTime = DateTimeOffset.MinValue;
     private int _requestedFps = 60;
+    // Atraso de exibicao pedido pelo cliente (start_session / set_latency_mode).
+    private PlayoutLatencyMode _latencyMode = PlayoutLatencyMode.Low;
 
     public SignalingWebSocketHandler(
         AgentOptions options,
@@ -369,6 +375,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 "input_command" => HandleInputCommand(sessionToken!, rawJson, nowUtc),
                 "input_toggle" => HandleInputToggle(root),
                 "request_keyframe" => HandleRequestKeyFrame(),
+                "set_latency_mode" => HandleSetLatencyMode(root),
                 "session_end" => await HandleSessionEndAsync(sessionToken!).ConfigureAwait(false),
                 _ => ErrorResponse("UNKNOWN_COMMAND", $"Unsupported message type '{messageType}'.", shouldClose: false)
             };
@@ -563,6 +570,13 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         int height = root.TryGetProperty("height", out var hProp) && hProp.TryGetInt32(out int hVal) ? hVal : _options.DefaultHeight;
         int fps = root.TryGetProperty("fps", out var fProp) && fProp.TryGetInt32(out int fVal) ? fVal : _options.DefaultFps;
         _requestedFps = fps;
+        if (root.TryGetProperty("latencyMode", out var latencyProp) &&
+            latencyProp.ValueKind == JsonValueKind.String &&
+            PlayoutLatencyModes.TryParse(latencyProp.GetString(), out var requestedLatency))
+        {
+            _latencyMode = requestedLatency;
+        }
+
         bool useVirtualDisplay = root.TryGetProperty("useVirtualDisplay", out var vddProp) &&
                                  (vddProp.ValueKind == JsonValueKind.True || vddProp.ValueKind == JsonValueKind.False)
             ? vddProp.GetBoolean()
@@ -655,7 +669,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                     }
                 }
 
-                _adaptiveQualityController?.Reset(initialProfile);
+                _adaptiveQualityController?.Reset(initialProfile, fps);
                 _iceRestartCoordinator?.CancelActiveRecovery();
                 await TeardownStreamSessionInternalAsync().ConfigureAwait(false);
                 _iceQueue.Reset();
@@ -665,6 +679,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 _lastClientFramesDropped = 0;
                 _lastClientPresentationRecoveries = 0;
                 var streamSession = _streamSessionFactory.CreateSession();
+                streamSession.SetLatencyMode(_latencyMode);
                 long generationId = lease.GenerationId;
 
                 streamSession.OnLocalIceCandidate += candidate =>
@@ -700,9 +715,21 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
 
                 _activeStreamSession = streamSession;
 
+                // Perfil inicial no encoder ANTES do primeiro quadro: antes o
+                // stream comecava com um bitrate fixo por largura (9000 kbps
+                // em 1080p) e so convergia para o perfil na primeira mudanca.
+                if (_adaptiveQualityController is not null)
+                {
+                    await streamSession.SetTargetQualityAsync(
+                        _adaptiveQualityController.CurrentProfile.TargetBitrateKbps,
+                        _adaptiveQualityController.EffectiveFps,
+                        ct).ConfigureAwait(false);
+                }
+
                 return new SignalingResponseEnvelope
                 {
                     Type = "webrtc_offer",
+                    LatencyMode = PlayoutLatencyModes.ToWireName(_latencyMode),
                     SessionId = lease.SessionId,
                     Sdp = offerSdp,
                     State = _sessionManager.CurrentState.ToString(),
@@ -820,7 +847,9 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             RenderedFps: root.TryGetProperty("renderedFps", out var rfps) && rfps.TryGetDouble(out double rfpsVal) ? rfpsVal : null,
             FramesDropped: root.TryGetProperty("framesDropped", out var fdrop) && fdrop.TryGetInt64(out long fdropVal) ? fdropVal : null,
             PresentedFps: root.TryGetProperty("presentedFps", out var pfps) && pfps.ValueKind == JsonValueKind.Number && pfps.TryGetDouble(out double pfpsVal) ? pfpsVal : null,
-            PresentationRecoveries: root.TryGetProperty("presentationRecoveries", out var prec) && prec.ValueKind == JsonValueKind.Number && prec.TryGetInt64(out long precVal) ? precVal : null);
+            PresentationRecoveries: root.TryGetProperty("presentationRecoveries", out var prec) && prec.ValueKind == JsonValueKind.Number && prec.TryGetInt64(out long precVal) ? precVal : null,
+            JitterBufferMs: root.TryGetProperty("jitterBufferMs", out var jbuf) && jbuf.ValueKind == JsonValueKind.Number && jbuf.TryGetDouble(out double jbufVal) ? jbufVal : null,
+            LatencyMode: root.TryGetProperty("latencyMode", out var lmode) && lmode.ValueKind == JsonValueKind.String && PlayoutLatencyModes.TryParse(lmode.GetString(), out var lmodeVal) ? PlayoutLatencyModes.ToWireName(lmodeVal) : null);
 
         _metricsCollector.UpdateClientStats(payload);
 
@@ -841,6 +870,11 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             _lastClientFramesDropped = payload.FramesDropped.Value;
         }
 
+        // A janela do agente fecha aqui (uma por amostra do cliente): o tempo
+        // de captura + codificacao entra na avaliacao de carga abaixo.
+        string sessionId = _sessionManager.ActiveSessionId ?? "default";
+        var snapshot = await _metricsCollector.EmitSnapshotAsync(sessionId, ct).ConfigureAwait(false);
+
         if (_adaptiveQualityController is not null && _activeStreamSession is not null)
         {
             var sample = new SecondMonitor.Agent.Streaming.ClientMetricsSample(
@@ -851,12 +885,14 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 FramesDecoded: payload.FramesDecoded ?? 0,
                 FramesDropped: payload.FramesDropped ?? 0,
                 RenderedFps: payload.RenderedFps ?? 0,
-                AvgDecodeTimeMs: payload.AvgDecodeTimeMs ?? 0);
+                AvgDecodeTimeMs: payload.AvgDecodeTimeMs ?? 0,
+                ServerFrameTimeMs: snapshot.CaptureDurationMs + snapshot.EncodeDurationMs);
 
             var eval = _adaptiveQualityController.ProcessMetricsSample(sample);
-            if (eval.ProfileChanged)
+            if (eval.ProfileChanged || eval.FpsChanged)
             {
-                int targetFps = _requestedFps;
+                int targetFps = eval.EffectiveFps > 0 ? eval.EffectiveFps : _requestedFps;
+                Console.Error.WriteLine($"[quality] {eval.CurrentProfile.Name} @ {targetFps} fps: {eval.Reason}");
                 await _activeStreamSession.SetTargetQualityAsync(
                     eval.CurrentProfile.TargetBitrateKbps,
                     targetFps,
@@ -879,15 +915,34 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             _lastClientFramesDecoded = payload.FramesDecoded.Value;
         }
 
-        string sessionId = _sessionManager.ActiveSessionId ?? "default";
-        var snapshot = await _metricsCollector.EmitSnapshotAsync(sessionId, ct).ConfigureAwait(false);
-
         return new SignalingResponseEnvelope
         {
             Type = "server_metrics",
             SessionId = sessionId,
             Metrics = snapshot,
             State = _sessionManager.CurrentState.ToString()
+        };
+    }
+
+    /// <summary>
+    /// Troca o atraso de exibicao no meio da sessao ("low" = exibe assim que
+    /// decodifica; "stable" = jitter buffer adaptativo do navegador).
+    /// </summary>
+    private SignalingResponseEnvelope HandleSetLatencyMode(JsonElement root)
+    {
+        if (!root.TryGetProperty("mode", out var modeProp) ||
+            modeProp.ValueKind != JsonValueKind.String ||
+            !PlayoutLatencyModes.TryParse(modeProp.GetString(), out var mode))
+        {
+            return ErrorResponse("INVALID_LATENCY_MODE", "Field 'mode' must be 'low' or 'stable'.", shouldClose: false);
+        }
+
+        _latencyMode = mode;
+        _activeStreamSession?.SetLatencyMode(mode);
+        return new SignalingResponseEnvelope
+        {
+            Type = "latency_mode",
+            LatencyMode = PlayoutLatencyModes.ToWireName(mode)
         };
     }
 

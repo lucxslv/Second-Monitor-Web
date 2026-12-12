@@ -4,6 +4,12 @@ namespace SecondMonitor.Agent.Capture;
 
 public sealed class RawFrame : IDisposable
 {
+    /// <summary>
+    /// Nada mudou na tela nem no cursor desde o último quadro entregue: o
+    /// encoder reaproveita o que já converteu (ver IScreenCaptureSource.WaitForFrameAsync).
+    /// </summary>
+    public static readonly RawFrame Unchanged = new(Array.Empty<byte>(), 0, 0, 0, 0, 0, 0, returnToPool: false);
+
     private byte[]? _pooledBuffer;
 
     public RawFrame(
@@ -32,7 +38,10 @@ public sealed class RawFrame : IDisposable
     public int Height { get; }
     public int Stride { get; }
     public double CaptureDurationMs { get; }
+    /// <summary>Stopwatch do momento em que a imagem foi obtida (vira o timestamp RTP).</summary>
     public long TimestampTicks { get; }
+
+    public bool IsUnchanged => ReferenceEquals(this, Unchanged);
 
     public void Dispose()
     {

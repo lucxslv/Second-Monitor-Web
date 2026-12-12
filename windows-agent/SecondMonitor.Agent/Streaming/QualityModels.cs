@@ -1,12 +1,15 @@
 namespace SecondMonitor.Agent.Streaming;
 
+// Valores em AdaptiveQualityController.Profiles. O perfil controla o
+// BITRATE; o fps segue a carga (EffectiveFps) e a resolucao fica fixa na
+// sessao (o libvpx nao aceita mudar de tamanho no meio do stream).
 public enum QualityProfileLevel
 {
-    Constrained = 0, // P0: 1000 kbps, 20 fps, 720p/540p
-    Low = 1,         // P1: 2000 kbps, 25 fps, 720p
-    Balanced = 2,    // P2: 3500 kbps, 30 fps, 720p (Padrão inicial)
-    High = 3,        // P3: 6000 kbps, 30 fps, 1080p
-    Ultra = 4        // P4: 10000 kbps, 60 fps, 1080p
+    Constrained = 0, // P0: 3500 kbps
+    Low = 1,         // P1: 5000 kbps
+    Balanced = 2,    // P2: 7500 kbps
+    High = 3,        // P3: 10000 kbps
+    Ultra = 4        // P4: 14000 kbps
 }
 
 public sealed record QualityProfile(
@@ -25,10 +28,15 @@ public sealed record ClientMetricsSample(
     long FramesDecoded,
     long FramesDropped,
     double RenderedFps,
-    double AvgDecodeTimeMs);
+    double AvgDecodeTimeMs,
+    // Captura + codificacao media por quadro no agente na mesma janela (0 = sem dado).
+    double ServerFrameTimeMs = 0);
 
 public sealed record QualityEvaluationResult(
     QualityProfile PreviousProfile,
     QualityProfile CurrentProfile,
     bool ProfileChanged,
-    string Reason);
+    string Reason,
+    // Teto de fps por carga (decoder do cliente, captura + codificacao no PC).
+    int EffectiveFps = 0,
+    bool FpsChanged = false);

@@ -3,18 +3,16 @@ namespace SecondMonitor.Agent.Streaming;
 /// <summary>
 /// Tamanho do quadro que o encoder VP8 realmente envia, a partir do tamanho
 /// pedido pelo cliente. A largura é alinhada para baixo a múltiplos de 16 e a
-/// altura a número par; o que passa disso é CORTADO na conversão para I420
-/// (não reescalado). Ex.: 1366 x 768 sai como 1360 x 768 — os 6 px da direita
-/// da tela não chegam ao cliente.
+/// altura a número par (o tamanho da 1.0.3, estável no Chromebook: completar a
+/// largura para cima, 1366 -> 1376, ou mandar 1366 exato congelaram o vídeo
+/// no primeiro quadro lá; não voltar a isso sem testar no aparelho).
 ///
-/// É o caminho da 1.0.3, estável no Chromebook. Completar a largura para cima
-/// (1366 -> 1376, sobra escondida pelo cliente) e mandar 1366 exato
-/// congelaram o vídeo no primeiro quadro no Chromebook; não voltar a isso sem
-/// testar lá.
-///
-/// Quem traduz coordenadas do vídeo de volta para a tela precisa saber disso:
-/// o clique na borda direita do vídeo corresponde a 1360/1366 da largura da
-/// tela, não à borda dela.
+/// A captura já sai nesse tamanho: a tela INTEIRA é reduzida para ele. Antes a
+/// captura saía em 1366 e a conversão para I420 cortava a sobra — os 6 px da
+/// direita da tela nunca chegavam ao cliente (meia barra de rolagem, a borda
+/// das janelas maximizadas). Agora 1366 x 768 vira 1360 x 768 com tudo, 0,4%
+/// mais estreito, e o vídeo inteiro corresponde à tela inteira (o clique na
+/// borda direita do vídeo cai na última coluna da tela).
 /// </summary>
 public static class VideoFrameGeometry
 {
@@ -31,32 +29,6 @@ public static class VideoFrameGeometry
 
     /// <summary>Largura de conteúdo (sessão/captura): só par, por causa do croma 4:2:0.</summary>
     public static int EvenWidth(int width) => Math.Max(MinWidth, (width / 2) * 2);
-
-    /// <summary>
-    /// Fração da largura capturada que aparece no vídeo (1.0 = tudo).
-    /// </summary>
-    public static double VisibleFractionX(int captureWidth)
-    {
-        if (captureWidth <= 0)
-        {
-            return 1.0;
-        }
-
-        return Math.Min(1.0, (double)AlignEncodeWidth(captureWidth) / captureWidth);
-    }
-
-    /// <summary>
-    /// Fração da altura capturada que aparece no vídeo (1.0 = tudo).
-    /// </summary>
-    public static double VisibleFractionY(int captureHeight)
-    {
-        if (captureHeight <= 0)
-        {
-            return 1.0;
-        }
-
-        return Math.Min(1.0, (double)AlignEncodeHeight(captureHeight) / captureHeight);
-    }
 
     /// <summary>
     /// Tamanho do vídeo para mostrar a tela de origem na tela do cliente.

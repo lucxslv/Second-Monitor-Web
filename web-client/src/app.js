@@ -5,6 +5,13 @@ import { classifyStreamHealth, parseWebRtcStatsReport } from './metrics-collecto
 import { VideoPresentationMonitor, shouldRecoverPresentation } from './video-presentation-monitor.js';
 import { RemoteInputController } from './input-controller.js';
 import {
+  createAutoLatencyState,
+  readLatencyPreference,
+  resolveLatencyMode,
+  stepAutoLatency,
+  writeLatencyPreference
+} from './latency-mode.js';
+import {
   buildStartSessionPayload,
   buildResolutionChoices,
   physicalScreenSize,
@@ -74,7 +81,9 @@ const els = {
   virtualResolutionSelect: document.getElementById('virtual-resolution-select'),
   virtualResolutionField: document.getElementById('virtual-resolution-field'),
   placementSlots: document.querySelectorAll('.arrangement .slot'),
-  fpsSegs: document.querySelectorAll('.segmented .seg')
+  fpsSegs: document.querySelectorAll('.segmented .seg[data-fps]'),
+  latencySegs: document.querySelectorAll('.segmented .seg[data-latency]'),
+  latencyHint: document.getElementById('latency-hint')
 };
 
 // ---------- Fases da interface ----------
@@ -216,8 +225,46 @@ els.fpsSegs.forEach((seg) => {
   });
 });
 
+// ---------- Atraso do vídeo (segmentado) ----------
+// Preferência persistida; 'auto' decide entre 'low' e 'stable' pela rede
+// (ver latency-mode.js). Vale também no meio da transmissão.
+const DICAS_LATENCIA = {
+  auto: 'Mostra cada quadro assim que ele chega; se a rede oscilar, segura um pouco para o vídeo sair regular.',
+  low: 'Cada quadro vai para a tela assim que chega. Menor atraso; em Wi-Fi instável o movimento fica irregular.',
+  stable: 'O navegador segura o vídeo o necessário para sair em ritmo regular. Mais suave, com um pouco mais de atraso.'
+};
+let preferenciaLatencia = readLatencyPreference(globalThis.localStorage);
+let latenciaAuto = createAutoLatencyState();
+
+function modoLatenciaAtual() {
+  return resolveLatencyMode(preferenciaLatencia, latenciaAuto);
+}
+
+function sincronizarLatencia() {
+  els.latencySegs.forEach((seg) => {
+    seg.setAttribute('aria-checked', String(seg.dataset.latency === preferenciaLatencia));
+  });
+  if (els.latencyHint) els.latencyHint.textContent = DICAS_LATENCIA[preferenciaLatencia] || '';
+}
+
+function enviarModoLatencia() {
+  if (!sessionToken) return;
+  signaling.send({ type: 'set_latency_mode', sessionToken, mode: modoLatenciaAtual() });
+}
+
+els.latencySegs.forEach((seg) => {
+  seg.addEventListener('click', () => {
+    preferenciaLatencia = seg.dataset.latency;
+    writeLatencyPreference(globalThis.localStorage, preferenciaLatencia);
+    latenciaAuto = createAutoLatencyState();
+    sincronizarLatencia();
+    enviarModoLatencia();
+  });
+});
+
 sincronizarPosicao();
 sincronizarFps();
+sincronizarLatencia();
 
 // ---------- Textos de estado e erro em português ----------
 const ROTULOS_ESTADO = {
@@ -485,6 +532,11 @@ const receiver = new WebRtcReceiver(els.video, {
     }
   },
   onDataChannel: (channel) => {
+    if (channel.label === 'input-move') {
+      inputController.setMoveChannel(channel);
+      channel.onclose = () => inputController.setMoveChannel(null);
+      return;
+    }
     inputController.setDataChannel(channel);
     channel.onopen = () => updateInputUi(inputController.isEnabled);
     channel.onclose = () => {
@@ -797,10 +849,15 @@ signaling.on('server_metrics', (msg) => {
   const m = msg.metrics;
   if (!m) return;
   els.mCapture.textContent = `${m.captureDurationMs?.toFixed(2) ?? '–'} ms · ${m.width} × ${m.height}`;
-  els.mEncode.textContent = `${m.encodeDurationMs?.toFixed(2) ?? '–'} ms · ${m.encodedFps ?? 0} fps`;
+  els.mEncode.textContent = typeof m.changedFps === 'number'
+    ? `${m.encodeDurationMs?.toFixed(2) ?? '–'} ms · ${m.encodedFps ?? 0} fps (${m.changedFps} com imagem nova)`
+    : `${m.encodeDurationMs?.toFixed(2) ?? '–'} ms · ${m.encodedFps ?? 0} fps`;
   els.mTransport.textContent = `RTT ${m.rttMs ?? '–'} ms · jitter ${m.jitterMs ?? '–'} ms · perdas ${m.packetsLost ?? 0} · ${m.bitrateKbps ?? 0} kbps`;
   els.mDecode.textContent = `${m.avgDecodeTimeMs ?? '–'} ms/quadro · ${m.framesDecoded ?? 0} quadros`;
-  els.mRender.textContent = `${m.renderedFps ?? '–'} fps decodificados · ${m.presentedFps ?? '–'} exibidos · ${m.framesDropped ?? 0} descartados`;
+  const espera = typeof m.jitterBufferMs === 'number'
+    ? ` · espera ${m.jitterBufferMs} ms (${m.latencyMode === 'stable' ? 'estável' : 'mínimo'})`
+    : '';
+  els.mRender.textContent = `${m.renderedFps ?? '–'} fps decodificados · ${m.presentedFps ?? '–'} exibidos · ${m.framesDropped ?? 0} descartados${espera}`;
   els.mAgent.textContent = `CPU ${m.agentCpuPercent ?? 0}% · ${m.agentMemoryMb ?? 0} MB`;
 });
 
@@ -888,6 +945,22 @@ function startMetricsReporting() {
         // chegam mas nada decodifica (18 drops em producao congelaram 9 min).
         // Nivel 1 (~5s): banner explicativo. Nivel 2 (~15s): reinicio nuclear
         // — recarrega a pagina; com dispositivo pareado a reconexao e imediata.
+        // Modo 'auto' do atraso: rede instável por alguns segundos passa a
+        // segurar o vídeo (estável); rede limpa por bastante tempo volta ao mínimo.
+        if (preferenciaLatencia === 'auto') {
+          const passo = stepAutoLatency(latenciaAuto, {
+            jitterMs: payload.jitterMs,
+            packetsLost: payload.packetsLost,
+            packetsReceived: payload.packetsReceived,
+            stalled: decoderStuck && packetsAreMoving
+          });
+          latenciaAuto = passo.state;
+          if (passo.changed) {
+            console.info(`[WebRTC] atraso do vídeo (auto): ${latenciaAuto.mode}`);
+            enviarModoLatencia();
+          }
+        }
+
         if (decoderStuck || !packetsAreMoving) {
           linkStallTicks += 1;
 
@@ -933,6 +1006,7 @@ function startMetricsReporting() {
         payload.presentedFps = presentedFps;
       }
       payload.presentationRecoveries = presentationRecoveries;
+      payload.latencyMode = modoLatenciaAtual();
 
       if (streamLive && prevStatsSample && presentationMonitor?.running) {
         const agora = performance.now();
@@ -970,6 +1044,7 @@ function teardownClient(targetState, reason) {
   setStreamingUi(false);
   inputController.sendReleaseAll();
   inputController.setDataChannel(null);
+  inputController.setMoveChannel(null);
   stopMetricsReporting();
   receiver.close();
   signaling.close();
@@ -1018,6 +1093,7 @@ els.startStreamBtn.addEventListener('click', () => {
   const selecionado = modoTela === 'extend' ? 'virtual' : (els.sourceSelect?.value || '0');
   modoPedido = selecionado;
   setStreamingUi(true);
+  latenciaAuto = createAutoLatencyState(); // sessão nova começa no mínimo
 
   const payload = buildStartSessionPayload({
     sessionToken,
@@ -1025,7 +1101,8 @@ els.startStreamBtn.addEventListener('click', () => {
     resolution: resolucaoPedida(),
     fps: Number(els.fpsSelect.value) || 30,
     placement: els.placementSelect ? els.placementSelect.value : 'Right',
-    fallbackDisplayIndex: 0
+    fallbackDisplayIndex: 0,
+    latencyMode: modoLatenciaAtual()
   });
 
   signaling.send(payload);

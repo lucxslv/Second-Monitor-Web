@@ -138,7 +138,9 @@ export class WebRtcReceiver {
 
       pc.ondatachannel = (event) => {
         const channel = event.channel;
-        if (channel && channel.label === 'control' && this.#onDataChannel) {
+        // 'control': cliques, teclas e o resto, em ordem. 'input-move': so o
+        // movimento do mouse, sem ordem (um pacote perdido nao segura os seguintes).
+        if (channel && (channel.label === 'control' || channel.label === 'input-move') && this.#onDataChannel) {
           this.#onDataChannel(channel);
         }
       };
