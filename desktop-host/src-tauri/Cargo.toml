@@ -1,6 +1,6 @@
 [package]
 name = "second-monitor-desktop-host"
-version = "1.0.3"
+version = "1.0.4"
 description = "Second Monitor Desktop Host — painel nativo e supervisor do agente Windows"
 authors = ["Second Monitor"]
 edition = "2021"
