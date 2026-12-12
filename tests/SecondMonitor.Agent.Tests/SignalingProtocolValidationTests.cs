@@ -399,6 +399,7 @@ public class SignalingProtocolValidationTests
     private sealed class CapturingVideoStreamSessionFactory : IVideoStreamSessionFactory
     {
         public int? LastInitializedDisplayIndex { get; private set; }
+        public List<bool> AudioEnabledCalls { get; } = new();
 
         public IVideoStreamSession CreateSession() => new CapturingVideoStreamSession(this);
 
@@ -425,8 +426,55 @@ public class SignalingProtocolValidationTests
             public Task SetTargetQualityAsync(int bitrateKbps, int fps, CancellationToken ct) => Task.CompletedTask;
             public Task<string> CreateIceRestartOfferAsync(bool forceRelay, CancellationToken ct) => Task.FromResult("v=0\r\n");
             public void RequestKeyFrame() { }
+            public void SetAudioEnabled(bool enabled) => parent.AudioEnabledCalls.Add(enabled);
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
+    }
+
+    [Fact]
+    public async Task Audio_StartSessionAndSetAudio_ReachTheStreamSession()
+    {
+        var options = new AgentOptions();
+        var pinManager = new PairingPinManager(TimeSpan.FromMinutes(5));
+        var sessionManager = new SessionManager(options, pinManager, new AuthRateLimiter());
+        var streamFactory = new CapturingVideoStreamSessionFactory();
+        var handler = new SignalingWebSocketHandler(
+            options,
+            sessionManager,
+            new IceServerConfigurationService(options),
+            new CompositeScreenCaptureFactory(),
+            new PerformanceMetricsCollector(options),
+            streamFactory);
+
+        var pin = pinManager.GenerateNewPin(DateTimeOffset.UtcNow);
+        var auth = await handler.ProcessMessageAsync(
+            "192.168.1.20",
+            $$"""{"type":"auth_request","pin":"{{pin}}","clientName":"Chromebook"}""",
+            CancellationToken.None);
+        string token = auth.SessionToken!;
+
+        var start = await handler.ProcessMessageAsync(
+            "192.168.1.20",
+            $$"""{"type":"start_session","sessionToken":"{{token}}","displayIndex":0,"width":1280,"height":720,"fps":30,"audioEnabled":false}""",
+            CancellationToken.None);
+        Assert.Equal("webrtc_offer", start.Type);
+        Assert.Equal(new[] { false }, streamFactory.AudioEnabledCalls);
+
+        var on = await handler.ProcessMessageAsync(
+            "192.168.1.20",
+            $$"""{"type":"set_audio","sessionToken":"{{token}}","enabled":true}""",
+            CancellationToken.None);
+        Assert.Equal("audio_state", on.Type);
+        Assert.True(on.AudioEnabled);
+        Assert.Equal(new[] { false, true }, streamFactory.AudioEnabledCalls);
+
+        var invalid = await handler.ProcessMessageAsync(
+            "192.168.1.20",
+            $$"""{"type":"set_audio","sessionToken":"{{token}}","enabled":"sim"}""",
+            CancellationToken.None);
+        Assert.Equal("INVALID_AUDIO_STATE", invalid.ErrorCode);
+        Assert.False(invalid.ShouldCloseConnection);
+        Assert.Equal(2, streamFactory.AudioEnabledCalls.Count);
     }
 
     private sealed class FakeSignalingVirtualDisplayController : SecondMonitor.Agent.VirtualDisplay.IVirtualDisplayController

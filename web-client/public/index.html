@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="dark" />
   <title>Second Monitor</title>
-  <link rel="stylesheet" href="/styles.css?v=20261211i" />
+  <link rel="stylesheet" href="/styles.css?v=20261212a" />
 </head>
 <body data-phase="pairing">
   <!-- Barra superior: fixa antes da transmissão; flutuante e recolhível durante -->
@@ -24,6 +24,8 @@
         <div class="tool-group" role="group" aria-label="Modos">
           <button id="toggle-input-btn" type="button" class="tool tool-toggle" data-enabled="true" aria-pressed="true"
             title="Quando desligado, a tela só mostra o PC: cliques e teclas não são enviados">Controle ligado</button>
+          <button id="audio-btn" type="button" class="tool tool-toggle" data-enabled="true" aria-pressed="true"
+            title="Som do PC neste aparelho. O PC continua tocando: abaixe o volume dele para ouvir só aqui.">Som ligado</button>
           <button id="fullscreen-btn" type="button" class="tool tool-toggle" aria-pressed="false"
             title="Tela cheia (F4)">Tela cheia</button>
           <button id="game-mode-btn" type="button" class="tool tool-toggle" aria-pressed="false"
@@ -64,6 +66,7 @@
   <main class="stage">
     <video id="remote-video" autoplay playsinline muted tabindex="0" disablepictureinpicture
       controlslist="nodownload nofullscreen noremoteplayback noplaybackrate"></video>
+    <audio id="remote-audio" autoplay hidden></audio>
 
     <!-- 1. Pareamento -->
     <section class="panel pairing-bar" id="pairing-panel" aria-labelledby="pairing-title">
@@ -213,6 +216,6 @@
     </div>
   </div>
 
-  <script type="module" src="/src/app.js?v=20261211j"></script>
+  <script type="module" src="/src/app.js?v=20261212a"></script>
 </body>
 </html>

@@ -11,6 +11,7 @@ import {
   stepAutoLatency,
   writeLatencyPreference
 } from './latency-mode.js';
+import { readAudioPreference, writeAudioPreference } from './audio-output.js';
 import {
   buildStartSessionPayload,
   buildResolutionChoices,
@@ -40,6 +41,8 @@ const els = {
   startStreamBtn: document.getElementById('start-stream-btn'),
   settingsToggleBtn: document.getElementById('settings-toggle-btn'),
   toggleInputBtn: document.getElementById('toggle-input-btn'),
+  audioBtn: document.getElementById('audio-btn'),
+  audio: document.getElementById('remote-audio'),
   gameModeBtn: document.getElementById('game-mode-btn'),
   endSessionBtn: document.getElementById('end-session-btn'),
   fullscreenBtn: document.getElementById('fullscreen-btn'),
@@ -266,6 +269,61 @@ sincronizarPosicao();
 sincronizarFps();
 sincronizarLatencia();
 
+// ---------- Som do PC ----------
+// Preferência persistida. Desligado, o agente nem grava o som. O Chrome só
+// deixa tocar som depois de um toque ou tecla na página: se a reprodução for
+// recusada (página recarregada sozinha), o próximo toque libera — o toque
+// continua indo para o PC normalmente.
+let somLigado = readAudioPreference(globalThis.localStorage);
+let somAguardandoToque = false;
+
+function sincronizarBotaoSom() {
+  if (!els.audioBtn) return;
+  els.audioBtn.textContent = !somLigado ? 'Som desligado' : (somAguardandoToque ? 'Som: toque na tela' : 'Som ligado');
+  els.audioBtn.dataset.enabled = String(somLigado);
+  els.audioBtn.setAttribute('aria-pressed', String(somLigado));
+}
+
+function liberarSomNoToque() {
+  document.removeEventListener('pointerdown', liberarSomNoToque, true);
+  document.removeEventListener('keydown', liberarSomNoToque, true);
+  somAguardandoToque = false;
+  tocarSom();
+}
+
+function tocarSom() {
+  if (!els.audio) return;
+  els.audio.muted = !somLigado;
+  if (!somLigado || !els.audio.srcObject) {
+    somAguardandoToque = false;
+    sincronizarBotaoSom();
+    return;
+  }
+  const reproducao = els.audio.play();
+  if (reproducao && typeof reproducao.catch === 'function') {
+    reproducao.then(() => {
+      somAguardandoToque = false;
+      sincronizarBotaoSom();
+    }).catch(() => {
+      somAguardandoToque = true;
+      sincronizarBotaoSom();
+      document.addEventListener('pointerdown', liberarSomNoToque, true);
+      document.addEventListener('keydown', liberarSomNoToque, true);
+    });
+  }
+  sincronizarBotaoSom();
+}
+
+if (els.audioBtn) {
+  els.audioBtn.addEventListener('click', () => {
+    somLigado = !somLigado;
+    writeAudioPreference(globalThis.localStorage, somLigado);
+    tocarSom();
+    if (sessionToken) signaling.send({ type: 'set_audio', sessionToken, enabled: somLigado });
+  });
+}
+sincronizarBotaoSom();
+
 // ---------- Textos de estado e erro em português ----------
 const ROTULOS_ESTADO = {
   Disconnected: 'Desconectado',
@@ -489,6 +547,8 @@ if (els.video) {
 }
 
 const receiver = new WebRtcReceiver(els.video, {
+  audioElement: els.audio,
+  onAudioTrack: () => tocarSom(),
   onLocalCandidate: (cand) => {
     if (!sessionToken) return;
     signaling.send({
@@ -1102,7 +1162,8 @@ els.startStreamBtn.addEventListener('click', () => {
     fps: Number(els.fpsSelect.value) || 30,
     placement: els.placementSelect ? els.placementSelect.value : 'Right',
     fallbackDisplayIndex: 0,
-    latencyMode: modoLatenciaAtual()
+    latencyMode: modoLatenciaAtual(),
+    audioEnabled: somLigado
   });
 
   signaling.send(payload);

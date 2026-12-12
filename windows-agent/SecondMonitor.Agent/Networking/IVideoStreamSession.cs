@@ -31,6 +31,14 @@ public interface IVideoStreamSession : IAsyncDisposable
     void SetLatencyMode(PlayoutLatencyMode mode)
     {
     }
+
+    /// <summary>
+    /// Som do PC ligado ou desligado (o cliente silenciou). Desligado, o agente
+    /// nem grava nem codifica.
+    /// </summary>
+    void SetAudioEnabled(bool enabled)
+    {
+    }
 }
 
 public interface IVideoStreamSessionFactory

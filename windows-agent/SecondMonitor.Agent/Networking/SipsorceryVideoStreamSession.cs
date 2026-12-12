@@ -4,6 +4,7 @@ using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using SecondMonitor.Agent.Audio;
 using SecondMonitor.Agent.Capture;
 using SecondMonitor.Agent.Input;
 using SecondMonitor.Agent.Session;
@@ -80,6 +81,17 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
     private EncodedSampleDelegate? _encodedSampleHandler;
     private RtpIceChannel? _rtpChannel;
     private readonly Vp8EncoderTuner _encoderTuner = new();
+
+    // Som do PC (ver SystemAudioStreamer). Opus estéreo 48 kHz, payload 111
+    // (o mesmo número que o Chrome usa para Opus). stereo=1 pede ao navegador
+    // que decodifique em estéreo; o cliente também marca isso na resposta.
+    private const int OpusPayloadType = 111;
+    private const string OpusFormatParameters = "minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1";
+    private SystemAudioStreamer? _audioStreamer;
+    private volatile bool _audioEnabled = true;
+    // Áudio e vídeo saem por threads diferentes e dividem o mesmo transporte
+    // (BUNDLE): um envio por vez, para não disputarem o contexto SRTP.
+    private readonly object _sendLock = new();
 
     // O Chrome repete o PLI a cada ~200 ms enquanto espera; sem limite cada
     // repeticao viraria outro keyframe de 60-90 KB em sequencia.
@@ -183,6 +195,11 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         videoTrack.HeaderExtensions[_playoutDelay.Id] = _playoutDelay;
         _peerConnection.addTrack(videoTrack);
 
+        var audioTrack = new MediaStreamTrack(
+            new AudioFormat(AudioCodecsEnum.OPUS, OpusPayloadType, OpusPacketizer.SampleRate, OpusPacketizer.Channels, OpusFormatParameters),
+            MediaStreamStatusEnum.SendOnly);
+        _peerConnection.addTrack(audioTrack);
+
         // Sem isto os PLIs do Chrome nunca chegam ao encoder (ver HandleRawTransportPacket).
         _rtpChannel = _peerConnection.GetRtpChannel();
         if (_rtpChannel is not null)
@@ -224,15 +241,18 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
 
             // Roda dentro do ExternalVideoSourceRawSample, na thread do encode.
             var track = pc.VideoStream?.LocalTrack;
-            if (RtpTimestampSetter is not null && track is not null)
+            lock (_sendLock)
             {
-                RtpTimestampSetter(track, NextRtpTimestamp(track, _encodingFrameTicks));
-                pc.SendVideo(0, sample);
-            }
-            else
-            {
-                int fps = Math.Clamp(_currentTargetFps, 10, 60);
-                pc.SendVideo((uint)(90000 / fps), sample);
+                if (RtpTimestampSetter is not null && track is not null)
+                {
+                    RtpTimestampSetter(track, NextRtpTimestamp(track, _encodingFrameTicks));
+                    pc.SendVideo(0, sample);
+                }
+                else
+                {
+                    int fps = Math.Clamp(_currentTargetFps, 10, 60);
+                    pc.SendVideo((uint)(90000 / fps), sample);
+                }
             }
         };
         _videoEncoderEndPoint.OnVideoSourceEncodedSample += _encodedSampleHandler;
@@ -277,6 +297,8 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
 
         var offer = _peerConnection.createOffer(null);
         await _peerConnection.setLocalDescription(offer).ConfigureAwait(false);
+
+        StartAudio();
 
         _captureLoopCts = new CancellationTokenSource();
         // Thread dedicada: com Task.Run o loop saltava para threads comuns do pool
@@ -449,6 +471,58 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
             if (Interlocked.CompareExchange(ref lastPositionSeq, command.Seq, last) == last)
             {
                 return false;
+            }
+        }
+    }
+
+    public void SetAudioEnabled(bool enabled)
+    {
+        _audioEnabled = enabled;
+        _audioStreamer?.SetEnabled(enabled);
+    }
+
+    private void StartAudio()
+    {
+        try
+        {
+            var streamer = new SystemAudioStreamer(SendAudioPacket, (uint)Random.Shared.Next());
+            streamer.SetEnabled(_audioEnabled);
+            streamer.Start();
+            _audioStreamer = streamer;
+        }
+        catch (Exception ex)
+        {
+            // Sem som o vídeo segue igual.
+            Console.Error.WriteLine($"[audio] som do PC indisponível: {ex.Message}");
+        }
+    }
+
+    private void SendAudioPacket(uint rtpTimestamp, ReadOnlySpan<byte> packet)
+    {
+        var pc = _peerConnection;
+        if (pc is null || pc.connectionState != RTCPeerConnectionState.connected || Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        var track = pc.AudioStream?.LocalTrack;
+        if (track is null)
+        {
+            return;
+        }
+
+        byte[] payload = packet.ToArray();
+        lock (_sendLock)
+        {
+            if (RtpTimestampSetter is not null)
+            {
+                // Timestamp do quadro (avança também nas pausas, ver OpusPacketizer).
+                RtpTimestampSetter(track, rtpTimestamp);
+                pc.SendAudio(0, payload);
+            }
+            else
+            {
+                pc.SendAudio(OpusPacketizer.FrameSamples, payload);
             }
         }
     }
@@ -1079,6 +1153,9 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         }
 
         _inputCommandChannel?.ReleaseAllPressedInputs();
+
+        _audioStreamer?.Dispose();
+        _audioStreamer = null;
 
         if (_captureLoopCts is not null)
         {
