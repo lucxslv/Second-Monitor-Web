@@ -1,11 +1,6 @@
 using System.Buffers;
 using System.Diagnostics;
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
-using System.Drawing.Text;
 using System.Runtime.InteropServices;
-using System.Threading.Channels;
 
 namespace SecondMonitor.Agent.Capture;
 
@@ -16,8 +11,6 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
     private const int DISPLAY_DEVICE_PRIMARY_DEVICE = 0x00000004;
     private const int SM_CXSCREEN = 0;
     private const int SM_CYSCREEN = 1;
-    private const int CURSOR_SHOWING = 0x00000001;
-    private const int DI_NORMAL = 0x0003;
     private const uint DESKTOP_ALL_ACCESS = 0x01FF;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -72,22 +65,6 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
         public int dmPanningHeight;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct POINT
-    {
-        public int x;
-        public int y;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct CURSORINFO
-    {
-        public int cbSize;
-        public int flags;
-        public IntPtr hCursor;
-        public POINT ptScreenPos;
-    }
-
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool EnumDisplayDevicesW(string? lpDevice, uint iDevNum, ref DISPLAY_DEVICEW lpDisplayDevice, uint dwFlags);
 
@@ -96,15 +73,6 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
 
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int nIndex);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetCursorInfo(ref CURSORINFO pci);
-
-    [DllImport("user32.dll")]
-    private static extern bool DrawIconEx(IntPtr hdc, int xLeft, int yTop, IntPtr hIcon, int cxWidth, int cyHeight, int istepIfAniCur, IntPtr hbrFlickerFreeDraw, int diFlags);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr OpenDesktopW(string lpszDesktop, int dwFlags, bool fInherit, uint dwDesiredAccess);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
@@ -117,23 +85,6 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
 
     private const int SRCCOPY = 0x00CC0020;
     private const int COLORONCOLOR = 3;
-    private const int HALFTONE = 4;
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ICONINFO
-    {
-        public bool fIcon;
-        public int xHotspot;
-        public int yHotspot;
-        public IntPtr hbmMask;
-        public IntPtr hbmColor;
-    }
-
-    [DllImport("user32.dll")]
-    private static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
-
-    [DllImport("gdi32.dll")]
-    private static extern bool SetBrushOrgEx(IntPtr hdc, int x, int y, IntPtr lppt);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct BITMAPINFOHEADER
@@ -192,30 +143,36 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
     private static extern IntPtr CreateDIBSection(IntPtr hdc, [In] ref BITMAPINFO pbmi, uint iUsage, out IntPtr ppvBits, IntPtr hSection, uint dwOffset);
 
     private readonly object _sync = new();
-    private readonly object _bufferLock = new();
     private volatile bool _isRunning;
     private DisplayInfo? _selectedDisplay;
     private int _targetWidth = 1280;
     private int _targetHeight = 720;
     private int _packedStride;
     private int _totalBytes;
+    private bool _directBlit;
 
-    private byte[]? _cleanDesktopBuffer;
-    private volatile bool _hasInitialFrame;
-    private readonly ManualResetEventSlim _frameReadyEvent = new(false);
+    // Captura sob demanda, na thread de quem pede o quadro. Antes uma thread
+    // copiava a tela sem parar (BitBlt + cópia a cada ~2 ms, ~300 vezes por
+    // segundo, um núcleo inteiro e leituras constantes da composição do DWM,
+    // disputando a GPU com o jogo) e cada quadro passava por mais duas cópias.
+    // O DC da tela é pego e devolvido a cada captura (o ReleaseDC tem de ser
+    // na mesma thread do GetDC); DC de memória e DIB vivem a sessão inteira.
+    private IntPtr _memDc;
+    private IntPtr _dib;
+    private IntPtr _oldDib;
+    private IntPtr _dibBits;
+    private IntPtr _inputDesktop;
+    private int _failedBlits;
+    private bool _everCaptured;
 
-    private Thread? _captureThread;
-    private CancellationTokenSource? _workerCts;
+    // Quadro composto entregue por WaitForFrameAsync (imagem + cursor).
+    private byte[]? _frame;
+    private bool _hasImage;
+    private readonly CursorOverlay _cursor = new();
 
-    // Cursor overlay resources
-    private IntPtr _cursorHdc;
-    private IntPtr _cursorBitmap;
-    private IntPtr _cursorOldBitmap;
-    private IntPtr _cursorBits;
-    private const int CursorSize = 64;
-    private IntPtr _lastCachedCursorHandle;
-    private int _cachedHotX;
-    private int _cachedHotY;
+    // Sem aviso de mudança do Windows, a tela é conferida a cada 10 ms
+    // enquanto o encoder espera (antes: a cada ~2 ms, sempre).
+    private const int PollIntervalMs = 10;
 
     public bool IsRunning => _isRunning;
 
@@ -287,45 +244,46 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
             _targetHeight = targetHeight > 0 ? targetHeight : 720;
             _packedStride = _targetWidth * 4;
             _totalBytes = _packedStride * _targetHeight;
+            // Tamanho diferente sempre reduz a tela inteira (StretchBlt). O atalho
+            // antigo copiava só o canto esquerdo quando a diferença era <= 8 px,
+            // cortando a borda direita (1366 -> 1360).
+            _directBlit = _targetWidth == chosen.Width && _targetHeight == chosen.Height;
 
-            lock (_bufferLock)
+            _memDc = CreateCompatibleDC(IntPtr.Zero);
+            if (_memDc == IntPtr.Zero)
             {
-                _cleanDesktopBuffer = new byte[_totalBytes];
-                _hasInitialFrame = false;
-            }
-            _frameReadyEvent.Reset();
-
-            InitCursorResources();
-
-            _workerCts = new CancellationTokenSource();
-            using var readyEvent = new ManualResetEventSlim(false);
-            Exception? startupEx = null;
-
-            _captureThread = new Thread(() =>
-            {
-                CaptureWorkerLoop(chosen, _targetWidth, _targetHeight, _totalBytes, _workerCts.Token, readyEvent, ref startupEx);
-            })
-            {
-                IsBackground = true,
-                Name = "SecondMonitor-ScreenCapture"
-            };
-
-            _captureThread.SetApartmentState(ApartmentState.MTA);
-            _captureThread.Start();
-
-            readyEvent.Wait(ct);
-
-            if (startupEx is not null)
-            {
-                throw new InvalidOperationException($"Falha ao iniciar thread de captura de tela: {startupEx.Message}", startupEx);
+                throw new InvalidOperationException("Falha ao iniciar a captura de tela: não foi possível criar o DC de memória.");
             }
 
+            var bmi = new BITMAPINFO();
+            bmi.bmiHeader.biSize = Marshal.SizeOf<BITMAPINFOHEADER>();
+            bmi.bmiHeader.biWidth = _targetWidth;
+            bmi.bmiHeader.biHeight = -_targetHeight; // DIB de cima para baixo (BGRA32)
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+
+            _dib = CreateDIBSection(_memDc, ref bmi, 0, out _dibBits, IntPtr.Zero, 0);
+            if (_dib == IntPtr.Zero || _dibBits == IntPtr.Zero)
+            {
+                ReleaseGdiResources();
+                throw new InvalidOperationException("Falha ao iniciar a captura de tela: não foi possível criar a DIBSection.");
+            }
+
+            _oldDib = SelectObject(_memDc, _dib);
+            SetStretchBltMode(_memDc, COLORONCOLOR);
+
+            _frame = new byte[_totalBytes];
+            _hasImage = false;
+            _everCaptured = false;
+            _failedBlits = 0;
+            _cursor.Forget();
             _isRunning = true;
         }
 
         return Task.CompletedTask;
     }
 
+    /// <summary>Quadro avulso com buffer próprio: foto da tela agora, com o cursor.</summary>
     public ValueTask<RawFrame?> CaptureFrameAsync(CancellationToken ct)
     {
         if (ct.IsCancellationRequested || !_isRunning)
@@ -333,356 +291,230 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
             return ValueTask.FromResult<RawFrame?>(null);
         }
 
-        if (!_hasInitialFrame)
+        lock (_sync)
         {
-            try
-            {
-                if (!_frameReadyEvent.Wait(1000, ct))
-                {
-                    return ValueTask.FromResult<RawFrame?>(null);
-                }
-            }
-            catch (OperationCanceledException)
+            DisplayInfo? display = _selectedDisplay;
+            if (!_isRunning || display is null || _dibBits == IntPtr.Zero)
             {
                 return ValueTask.FromResult<RawFrame?>(null);
             }
-        }
 
-        long startTimestamp = Stopwatch.GetTimestamp();
-        int totalBytes = _totalBytes;
-        int targetWidth = _targetWidth;
-        int targetHeight = _targetHeight;
-        int packedStride = _packedStride;
-        DisplayInfo? display = _selectedDisplay;
-
-        if (display is null || totalBytes <= 0)
-        {
-            return ValueTask.FromResult<RawFrame?>(null);
-        }
-
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(totalBytes);
-        lock (_bufferLock)
-        {
-            if (_cleanDesktopBuffer is not null)
+            long startTimestamp = Stopwatch.GetTimestamp();
+            // Blit falhando (troca de desktop, UAC): segue com a última imagem boa, como antes.
+            if (!Blit() && !_everCaptured)
             {
-                Buffer.BlockCopy(_cleanDesktopBuffer, 0, buffer, 0, totalBytes);
+                return ValueTask.FromResult<RawFrame?>(null);
             }
-            else
-            {
-                Array.Clear(buffer, 0, totalBytes);
-            }
+
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(_totalBytes);
+            Marshal.Copy(_dibBits, buffer, 0, _totalBytes);
+            _cursor.DrawOnce(buffer, _targetWidth, _targetHeight, _packedStride,
+                _cursor.Locate(display, _targetWidth, _targetHeight));
+
+            return ValueTask.FromResult<RawFrame?>(new RawFrame(
+                buffer,
+                _totalBytes,
+                _targetWidth,
+                _targetHeight,
+                _packedStride,
+                Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds,
+                startTimestamp));
         }
-
-        DrawCursorOnBgra(buffer, targetWidth, targetHeight, packedStride, display);
-
-        double durationMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
-        return ValueTask.FromResult<RawFrame?>(new RawFrame(
-            buffer,
-            totalBytes,
-            targetWidth,
-            targetHeight,
-            packedStride,
-            durationMs,
-            Stopwatch.GetTimestamp()));
     }
 
-    private void CaptureWorkerLoop(
-        DisplayInfo display,
-        int targetWidth,
-        int targetHeight,
-        int totalBytes,
-        CancellationToken workerCt,
-        ManualResetEventSlim readyEvent,
-        ref Exception? startupEx)
+    /// <summary>
+    /// Confere a tela a cada <see cref="PollIntervalMs"/> ms até ela (ou o
+    /// cursor) mudar, por no máximo <paramref name="maxWaitMs"/>. Devolve o
+    /// quadro interno (válido até a próxima chamada) ou <see cref="RawFrame.Unchanged"/>.
+    /// </summary>
+    public ValueTask<RawFrame?> WaitForFrameAsync(int maxWaitMs, CancellationToken ct)
     {
-        IntPtr hInputDesk = IntPtr.Zero;
-        IntPtr hdcScreen = IntPtr.Zero;
-        IntPtr hdcMem = IntPtr.Zero;
-        IntPtr hBitmap = IntPtr.Zero;
-        IntPtr hOldBitmap = IntPtr.Zero;
-        IntPtr pBits = IntPtr.Zero;
+        long startTimestamp = Stopwatch.GetTimestamp();
+        long deadline = startTimestamp + (Stopwatch.Frequency * Math.Max(0, maxWaitMs) / 1000);
+        while (true)
+        {
+            if (ct.IsCancellationRequested || !_isRunning)
+            {
+                return ValueTask.FromResult<RawFrame?>(null);
+            }
 
+            lock (_sync)
+            {
+                RawFrame? frame = PollOnce();
+                if (frame is null || !frame.IsUnchanged)
+                {
+                    return ValueTask.FromResult(frame);
+                }
+            }
+
+            long remainingTicks = deadline - Stopwatch.GetTimestamp();
+            if (remainingTicks <= 0)
+            {
+                return ValueTask.FromResult<RawFrame?>(RawFrame.Unchanged);
+            }
+
+            int sleepMs = (int)Math.Min(PollIntervalMs, Math.Max(1, remainingTicks * 1000 / Stopwatch.Frequency));
+            Thread.Sleep(sleepMs);
+        }
+    }
+
+    /// <summary>Uma foto da tela comparada com o último quadro entregue.</summary>
+    private unsafe RawFrame? PollOnce()
+    {
+        DisplayInfo? display = _selectedDisplay;
+        if (!_isRunning || display is null || _frame is null || _dibBits == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        long capturedAt = Stopwatch.GetTimestamp();
+        if (!Blit())
+        {
+            // Sem foto nova: o encoder continua com a última imagem.
+            return _hasImage ? RawFrame.Unchanged : null;
+        }
+
+        _everCaptured = true;
+        var drawn = _cursor.Drawn;
+        _cursor.Erase(_frame, _packedStride);
+        var screen = new ReadOnlySpan<byte>((void*)_dibBits, _totalBytes);
+        bool imageChanged = !_hasImage || !screen.SequenceEqual(_frame.AsSpan(0, _totalBytes));
+        var placement = _cursor.Locate(display, _targetWidth, _targetHeight);
+
+        if (imageChanged)
+        {
+            screen.CopyTo(_frame);
+            _hasImage = true;
+            _cursor.Forget();
+            _cursor.Apply(_frame, _targetWidth, _targetHeight, _packedStride, placement);
+            // Duração = foto + comparação + cópia desta checagem (sem a espera).
+            return SharedFrame(capturedAt, capturedAt);
+        }
+
+        if (placement != drawn)
+        {
+            _cursor.Apply(_frame, _targetWidth, _targetHeight, _packedStride, placement);
+            return SharedFrame(capturedAt, capturedAt);
+        }
+
+        _cursor.Apply(_frame, _targetWidth, _targetHeight, _packedStride, drawn);
+        return RawFrame.Unchanged;
+    }
+
+    private RawFrame SharedFrame(long startTimestamp, long capturedAt) => new(
+        _frame!,
+        _totalBytes,
+        _targetWidth,
+        _targetHeight,
+        _packedStride,
+        Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds,
+        capturedAt,
+        returnToPool: false);
+
+    /// <summary>
+    /// Foto da tela sem cursor direto em <paramref name="destination"/> (mesmo
+    /// tamanho). Usada pelo DXGI enquanto uma duplicação nova não entrega imagem.
+    /// </summary>
+    internal bool TryCaptureClean(byte[] destination, out long capturedAt)
+    {
+        lock (_sync)
+        {
+            capturedAt = Stopwatch.GetTimestamp();
+            if (!_isRunning || _dibBits == IntPtr.Zero || destination.Length < _totalBytes || !Blit())
+            {
+                return false;
+            }
+
+            _everCaptured = true;
+            Marshal.Copy(_dibBits, destination, 0, _totalBytes);
+            return true;
+        }
+    }
+
+    /// <summary>O encoder recebeu imagem de outra fonte: o próximo quadro sai inteiro.</summary>
+    internal void ResetChangeTracking()
+    {
+        lock (_sync)
+        {
+            _hasImage = false;
+            _cursor.Forget();
+        }
+    }
+
+    private bool Blit()
+    {
+        var display = _selectedDisplay!;
+        IntPtr screenDc = GetDC(IntPtr.Zero);
+        if (screenDc == IntPtr.Zero)
+        {
+            return OnBlitFailed(display);
+        }
+
+        bool ok;
         try
+        {
+            ok = _directBlit
+                ? BitBlt(_memDc, 0, 0, _targetWidth, _targetHeight, screenDc, display.BoundsX, display.BoundsY, SRCCOPY)
+                : StretchBlt(_memDc, 0, 0, _targetWidth, _targetHeight, screenDc, display.BoundsX, display.BoundsY, display.Width, display.Height, SRCCOPY);
+            GdiFlush();
+        }
+        finally
+        {
+            ReleaseDC(IntPtr.Zero, screenDc);
+        }
+
+        if (!ok)
+        {
+            return OnBlitFailed(display);
+        }
+
+        if (_failedBlits > 0)
+        {
+            Console.Error.WriteLine($"[capture] GDI: captura de {display.Name} voltou depois de {_failedBlits} falhas");
+            _failedBlits = 0;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// O retorno do BitBlt não pode ser ignorado: depois de uma troca de
+    /// desktop (UAC, bloqueio) ele falha até a thread mudar para o desktop de
+    /// entrada atual, e a última imagem boa seguiria indo ao Chromebook.
+    /// </summary>
+    private bool OnBlitFailed(DisplayInfo display)
+    {
+        _failedBlits++;
+        if (_failedBlits == 1 || _failedBlits % 250 == 0)
+        {
+            Console.Error.WriteLine($"[capture] GDI: BitBlt falhando em {display.Name} ({_failedBlits}x); reabrindo o desktop");
+        }
+
+        if (_failedBlits % 25 == 0)
         {
             try
             {
-                hInputDesk = OpenInputDesktop(0, false, 0x01FF);
-                if (hInputDesk == IntPtr.Zero)
+                IntPtr desk = OpenInputDesktop(0, false, DESKTOP_ALL_ACCESS);
+                if (desk != IntPtr.Zero)
                 {
-                    hInputDesk = OpenDesktopW("Default", 0, false, 0x01FF);
-                }
-
-                if (hInputDesk != IntPtr.Zero)
-                {
-                    SetThreadDesktop(hInputDesk);
+                    if (SetThreadDesktop(desk))
+                    {
+                        if (_inputDesktop != IntPtr.Zero) CloseDesktop(_inputDesktop);
+                        _inputDesktop = desk;
+                    }
+                    else
+                    {
+                        CloseDesktop(desk);
+                    }
                 }
             }
             catch
             {
-                // Fallback silencioso caso não possua privilégios para trocar desktop
-            }
-
-            hdcScreen = GetDC(IntPtr.Zero);
-            if (hdcScreen == IntPtr.Zero)
-            {
-                throw new InvalidOperationException("Não foi possível obter o HDC do desktop do Windows.");
-            }
-
-            hdcMem = CreateCompatibleDC(hdcScreen);
-            if (hdcMem == IntPtr.Zero)
-            {
-                throw new InvalidOperationException("Não foi possível criar Device Context compatível na memória.");
-            }
-
-            var bmi = new BITMAPINFO();
-            bmi.bmiHeader.biSize = Marshal.SizeOf<BITMAPINFOHEADER>();
-            bmi.bmiHeader.biWidth = targetWidth;
-            bmi.bmiHeader.biHeight = -targetHeight; // Top-down DIB (BGRA32)
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-
-            hBitmap = CreateDIBSection(hdcMem, ref bmi, 0, out pBits, IntPtr.Zero, 0);
-            if (hBitmap == IntPtr.Zero || pBits == IntPtr.Zero)
-            {
-                throw new InvalidOperationException("Falha ao criar DIBSection acelerada na memória GDI.");
-            }
-
-            hOldBitmap = SelectObject(hdcMem, hBitmap);
-            SetStretchBltMode(hdcMem, COLORONCOLOR);
-
-            readyEvent.Set();
-        }
-        catch (Exception ex)
-        {
-            startupEx = ex;
-            readyEvent.Set();
-            return;
-        }
-
-        try
-        {
-            bool canUseDirectBitBlt = (targetWidth == display.Width && targetHeight == display.Height)
-                || (display.Width >= targetWidth && display.Height >= targetHeight && Math.Abs(display.Width - targetWidth) <= 8 && display.Height == targetHeight);
-
-            int failedBlits = 0;
-            while (!workerCt.IsCancellationRequested)
-            {
-                try
-                {
-                    bool blitOk = canUseDirectBitBlt
-                        ? BitBlt(hdcMem, 0, 0, targetWidth, targetHeight, hdcScreen, display.BoundsX, display.BoundsY, SRCCOPY)
-                        : StretchBlt(hdcMem, 0, 0, targetWidth, targetHeight, hdcScreen, display.BoundsX, display.BoundsY, display.Width, display.Height, SRCCOPY);
-                    GdiFlush();
-
-                    if (!blitOk)
-                    {
-                        // Antes o retorno era ignorado: depois de uma troca de desktop
-                        // (UAC, bloqueio) o BitBlt falhava para sempre e o último
-                        // quadro bom seguia indo ao Chromebook — imagem congelada.
-                        failedBlits++;
-                        if (failedBlits == 1 || failedBlits % 250 == 0)
-                        {
-                            Console.Error.WriteLine($"[capture] GDI: BitBlt falhando em {display.Name} ({failedBlits}x); reabrindo o desktop e o DC da tela");
-                        }
-
-                        if (failedBlits % 25 == 0)
-                        {
-                            ReleaseDC(IntPtr.Zero, hdcScreen);
-                            try
-                            {
-                                IntPtr desk = OpenInputDesktop(0, false, 0x01FF);
-                                if (desk != IntPtr.Zero)
-                                {
-                                    SetThreadDesktop(desk);
-                                    if (hInputDesk != IntPtr.Zero) CloseDesktop(hInputDesk);
-                                    hInputDesk = desk;
-                                }
-                            }
-                            catch
-                            {
-                                // Sem permissão para trocar de desktop: tenta só o DC novo.
-                            }
-
-                            hdcScreen = GetDC(IntPtr.Zero);
-                        }
-
-                        Thread.Sleep(10);
-                        continue;
-                    }
-
-                    if (failedBlits > 0)
-                    {
-                        Console.Error.WriteLine($"[capture] GDI: captura de {display.Name} voltou depois de {failedBlits} falhas");
-                        failedBlits = 0;
-                    }
-
-                    lock (_bufferLock)
-                    {
-                        if (_cleanDesktopBuffer is not null)
-                        {
-                            Marshal.Copy(pBits, _cleanDesktopBuffer, 0, totalBytes);
-                            _hasInitialFrame = true;
-                        }
-                    }
-                    _frameReadyEvent.Set();
-
-                    // Delay adaptativo mínimo (2ms) para permitir alta taxa de atualização sem saturação ociosa de CPU
-                    Thread.Sleep(2);
-                }
-                catch (Exception ex)
-                {
-                    Console.Error.WriteLine($"[GdiScreenCapture-ERROR] Frame capture exception: {ex}");
-                    Thread.Sleep(10);
-                }
+                // Sem permissão para trocar de desktop: tenta de novo mais tarde.
             }
         }
-        finally
-        {
-            if (hdcMem != IntPtr.Zero)
-            {
-                if (hOldBitmap != IntPtr.Zero)
-                {
-                    SelectObject(hdcMem, hOldBitmap);
-                }
-                DeleteDC(hdcMem);
-            }
 
-            if (hBitmap != IntPtr.Zero)
-            {
-                DeleteObject(hBitmap);
-            }
-
-            if (hdcScreen != IntPtr.Zero)
-            {
-                ReleaseDC(IntPtr.Zero, hdcScreen);
-            }
-
-            if (hInputDesk != IntPtr.Zero)
-            {
-                try
-                {
-                    CloseDesktop(hInputDesk);
-                }
-                catch
-                {
-                }
-            }
-        }
-    }
-
-    private void InitCursorResources()
-    {
-        if (_cursorHdc != IntPtr.Zero) return;
-
-        _cursorHdc = CreateCompatibleDC(IntPtr.Zero);
-        var bmi = new BITMAPINFO();
-        bmi.bmiHeader.biSize = Marshal.SizeOf<BITMAPINFOHEADER>();
-        bmi.bmiHeader.biWidth = CursorSize;
-        bmi.bmiHeader.biHeight = -CursorSize;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-
-        _cursorBitmap = CreateDIBSection(_cursorHdc, ref bmi, 0, out _cursorBits, IntPtr.Zero, 0);
-        _cursorOldBitmap = SelectObject(_cursorHdc, _cursorBitmap);
-    }
-
-    private void CleanupCursorResources()
-    {
-        if (_cursorHdc != IntPtr.Zero)
-        {
-            if (_cursorOldBitmap != IntPtr.Zero)
-            {
-                SelectObject(_cursorHdc, _cursorOldBitmap);
-                _cursorOldBitmap = IntPtr.Zero;
-            }
-            DeleteDC(_cursorHdc);
-            _cursorHdc = IntPtr.Zero;
-        }
-        if (_cursorBitmap != IntPtr.Zero)
-        {
-            DeleteObject(_cursorBitmap);
-            _cursorBitmap = IntPtr.Zero;
-            _cursorBits = IntPtr.Zero;
-        }
-    }
-
-    private unsafe void DrawCursorOnBgra(byte[] buffer, int width, int height, int stride, DisplayInfo display)
-    {
-        var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
-        if (!GetCursorInfo(ref ci) || (ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero)
-        {
-            return;
-        }
-
-        int relX = ci.ptScreenPos.x - display.BoundsX;
-        int relY = ci.ptScreenPos.y - display.BoundsY;
-        if (relX < -CursorSize || relY < -CursorSize || relX >= display.Width || relY >= display.Height)
-        {
-            return;
-        }
-
-        if (width != display.Width || height != display.Height)
-        {
-            relX = (int)((double)relX * width / display.Width);
-            relY = (int)((double)relY * height / display.Height);
-        }
-
-        int rawHotX = 0;
-        int rawHotY = 0;
-        if (ci.hCursor == _lastCachedCursorHandle)
-        {
-            rawHotX = _cachedHotX;
-            rawHotY = _cachedHotY;
-        }
-        else if (GetIconInfo(ci.hCursor, out var ii))
-        {
-            rawHotX = ii.xHotspot;
-            rawHotY = ii.yHotspot;
-            if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
-            if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
-            _lastCachedCursorHandle = ci.hCursor;
-            _cachedHotX = rawHotX;
-            _cachedHotY = rawHotY;
-        }
-
-        if (width != display.Width || height != display.Height)
-        {
-            rawHotX = (int)((double)rawHotX * width / display.Width);
-            rawHotY = (int)((double)rawHotY * height / display.Height);
-        }
-
-        relX -= rawHotX;
-        relY -= rawHotY;
-
-        if (_cursorHdc == IntPtr.Zero || _cursorBits == IntPtr.Zero) return;
-
-        // Limpa o DC de cursor para transparência total
-        new Span<byte>((void*)_cursorBits, CursorSize * CursorSize * 4).Clear();
-
-        DrawIconEx(_cursorHdc, 0, 0, ci.hCursor, 0, 0, 0, IntPtr.Zero, DI_NORMAL);
-
-        uint* pCursor = (uint*)_cursorBits;
-        fixed (byte* pDstBase = buffer)
-        {
-            for (int cy = 0; cy < CursorSize; cy++)
-            {
-                int dy = relY + cy;
-                if (dy < 0 || dy >= height) continue;
-
-                uint* pDstRow = (uint*)(pDstBase + (dy * stride));
-                for (int cx = 0; cx < CursorSize; cx++)
-                {
-                    int dx = relX + cx;
-                    if (dx < 0 || dx >= width) continue;
-
-                    uint pixel = pCursor[cy * CursorSize + cx];
-                    if ((pixel & 0xFF000000) != 0 || (pixel & 0x00FFFFFF) != 0)
-                    {
-                        pDstRow[dx] = pixel;
-                    }
-                }
-            }
-        }
+        return false;
     }
 
     public ValueTask StopAsync()
@@ -699,30 +531,49 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
     {
         _isRunning = false;
         _selectedDisplay = null;
+        ReleaseGdiResources();
+        // O array fica com quem ainda o estiver lendo; a próxima sessão cria outro.
+        _frame = null;
+        _hasImage = false;
+        _everCaptured = false;
+        _cursor.Dispose();
 
-        if (_workerCts is not null)
+        if (_inputDesktop != IntPtr.Zero)
         {
-            _workerCts.Cancel();
-            if (_captureThread is not null && _captureThread.IsAlive)
+            try
             {
-                _captureThread.Join(500);
+                CloseDesktop(_inputDesktop);
             }
-            _workerCts.Dispose();
-            _workerCts = null;
+            catch
+            {
+            }
+
+            _inputDesktop = IntPtr.Zero;
         }
-
-        _captureThread = null;
-
-        lock (_bufferLock)
-        {
-            _cleanDesktopBuffer = null;
-            _hasInitialFrame = false;
-        }
-        _frameReadyEvent.Reset();
-
-        CleanupCursorResources();
     }
 
+    private void ReleaseGdiResources()
+    {
+        if (_memDc != IntPtr.Zero)
+        {
+            if (_oldDib != IntPtr.Zero)
+            {
+                SelectObject(_memDc, _oldDib);
+                _oldDib = IntPtr.Zero;
+            }
+
+            DeleteDC(_memDc);
+            _memDc = IntPtr.Zero;
+        }
+
+        if (_dib != IntPtr.Zero)
+        {
+            DeleteObject(_dib);
+            _dib = IntPtr.Zero;
+        }
+
+        _dibBits = IntPtr.Zero;
+    }
 
     public void Dispose()
     {

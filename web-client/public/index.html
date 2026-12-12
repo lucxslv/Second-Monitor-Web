@@ -157,6 +157,16 @@
             </select>
             <p class="field-hint">60 deixa o mouse mais suave; 30 pesa menos na rede.</p>
           </div>
+
+          <div class="field">
+            <span class="field-label" id="latency-label">Atraso do vídeo</span>
+            <div class="segmented" role="radiogroup" aria-labelledby="latency-label">
+              <button type="button" class="seg" role="radio" data-latency="auto">Auto</button>
+              <button type="button" class="seg" role="radio" data-latency="low">Mínimo</button>
+              <button type="button" class="seg" role="radio" data-latency="stable">Estável</button>
+            </div>
+            <p class="field-hint" id="latency-hint"></p>
+          </div>
         </div>
       </div>
 
@@ -203,6 +213,6 @@
     </div>
   </div>
 
-  <script type="module" src="/src/app.js?v=20261211i"></script>
+  <script type="module" src="/src/app.js?v=20261211j"></script>
 </body>
 </html>

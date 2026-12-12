@@ -28,10 +28,14 @@ public sealed class Vp8EncoderTuner
     private const int VpxEncoderAbiVersion = 23; // SIPSorceryMedia.Encoders 8.0.7 (Vp8Codec.VPX_ENCODER_ABI_VERSION)
 
     // Quantizador maximo: 24 (o valor antigo) segurava a nitidez a qualquer
-    // custo e fazia o bitrate explodir em cenas de jogo. 36 limita o pico;
-    // conteudo parado (texto) volta a ficar nitido em poucos quadros porque o
-    // controle de taxa sobra orcamento e o static threshold e baixo.
-    public const uint MaxQuantizer = 36;
+    // custo e fazia o bitrate explodir em cenas de jogo. Com 36 o controle de
+    // taxa ainda batia no teto em movimento forte (rolagem de pagina, jogo):
+    // sem poder comprimir mais, o quadro saia 2-3x maior que o orcamento, e
+    // quadro grande e o que atrasa no Wi-Fi (mais tempo no ar, fila no
+    // roteador, perda). 48 deixa o encoder segurar o tamanho em movimento
+    // (WebRTC usa 56). Conteudo parado volta a ficar nitido em poucos quadros:
+    // o controle de taxa sobra orcamento e o loop recodifica a tela parada.
+    public const uint MaxQuantizer = 48;
     public const uint MinQuantizer = 2;
 
     // Keyframe limitado a 6x o quadro medio: sem teto, um keyframe de jogo
@@ -139,9 +143,13 @@ public sealed class Vp8EncoderTuner
         cfg.RcDropframeThresh = 0;
         cfg.RcEndUsage = vpxmd.VpxRcMode.VPX_CBR;
         cfg.KfMode = vpxmd.VpxKfMode.VPX_KF_DISABLED; // keyframe so sob pedido (PLI, arranque, resize)
-        cfg.RcBufInitialSz = 300;
-        cfg.RcBufOptimalSz = 400;
-        cfg.RcBufSz = 600;
+        // Buffer do controle de taxa em ms de bitrate: quanto o tamanho dos
+        // quadros pode oscilar em torno da media. Menor = rajadas menores na
+        // rede (menos fila) a custo de um pouco mais de variacao de qualidade.
+        // Era 300/400/600 (o WebRTC usa 500/600/1000, pensado para camera).
+        cfg.RcBufInitialSz = 200;
+        cfg.RcBufOptimalSz = 300;
+        cfg.RcBufSz = 500;
         cfg.RcUndershootPct = 95;
         cfg.RcOvershootPct = 105;
 

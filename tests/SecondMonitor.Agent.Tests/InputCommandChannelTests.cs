@@ -405,11 +405,11 @@ public sealed class InputCommandChannelTests
     }
 
     [Fact]
-    public async Task ProcessCommand_At1366Wide_RightEdgeOfVideoMapsToLastVisibleColumnNotScreenEdge()
+    public async Task ProcessCommand_At1366Wide_RightEdgeOfVideoReachesTheLastColumnOfTheScreen()
     {
-        // 1366x768 é o padrão do Chromebook. O encoder envia 1360 de largura
-        // (corta os 6 px da direita), então a borda direita do vídeo é a coluna
-        // 1360/1366 da tela, não a última coluna.
+        // 1366x768 é o padrão do Chromebook. O encoder envia 1360 de largura,
+        // mas a captura reduz a tela INTEIRA para esse tamanho (antes cortava
+        // os 6 px da direita): a borda direita do vídeo é a borda da tela.
         var options = new AgentOptions();
         var (sessionManager, token, now) = await CreateConnectedSessionAsync(options, displayIndex: 0, width: 1366, height: 768);
         var capture = new FakeScreenCaptureSource();
@@ -424,10 +424,10 @@ public sealed class InputCommandChannelTests
             NormY = 1.0,
         }, now).Accepted);
 
-        // Display 0: 1920x1080 em (0,0). 1.0 * 1360/1366 * 1919 = 1910.57 -> 1911.
+        // Display 0: 1920x1080 em (0,0): última coluna e última linha.
         var move = Assert.Single(sender.MouseMovesWithPixels);
-        Assert.Equal(1911, move.PixelX);
-        Assert.Equal(1079, move.PixelY); // altura par: nada cortado
+        Assert.Equal(1919, move.PixelX);
+        Assert.Equal(1079, move.PixelY);
     }
 
     [Theory]
@@ -438,12 +438,12 @@ public sealed class InputCommandChannelTests
     [InlineData(200, 320)]
     public void VideoFrameGeometry_AlignEncodeWidth_MatchesEncoderAndNeverReportsMoreThanCaptured(int width, int expected)
     {
-        // Caminho da 1.0.3 (corta para baixo). Completar para cima congelava
-        // o vídeo no Chromebook.
+        // Tamanho da 1.0.3 (alinha para baixo). Completar para cima congelava
+        // o vídeo no Chromebook. A captura é reduzida para esse tamanho.
         int encoded = SecondMonitor.Agent.Streaming.VideoFrameGeometry.AlignEncodeWidth(width);
         Assert.Equal(expected, encoded);
         Assert.Equal(0, encoded % 16);
-        Assert.InRange(SecondMonitor.Agent.Streaming.VideoFrameGeometry.VisibleFractionX(width), 0.0, 1.0);
+        Assert.True(encoded <= Math.Max(width, 320));
     }
 
     [Theory]

@@ -8,11 +8,15 @@ export function buildStartSessionPayload({
   resolution = '1280x720',
   fps = 30,
   placement = 'Right',
-  fallbackDisplayIndex = 0
+  fallbackDisplayIndex = 0,
+  latencyMode = null
 }) {
   const [width, height] = (resolution || '1280x720').split('x').map(Number);
   const parsedFps = Number(fps) || 30;
   const isVirtual = String(selectedDisplay).toLowerCase() === 'virtual';
+
+  // Atraso de exibicao pedido ao agente ('low' | 'stable'); sem ele, o padrao do agente.
+  const latency = latencyMode === 'low' || latencyMode === 'stable' ? { latencyMode } : {};
 
   const validPlacements = ['Left', 'Right', 'Above', 'Below'];
   const resolvedPlacement = validPlacements.includes(placement) ? placement : 'Right';
@@ -26,7 +30,8 @@ export function buildStartSessionPayload({
       displayIndex: Number(fallbackDisplayIndex) || 0,
       width: width || 1280,
       height: height || 720,
-      fps: parsedFps
+      fps: parsedFps,
+      ...latency
     };
   }
 
@@ -37,7 +42,8 @@ export function buildStartSessionPayload({
     displayIndex: Number(selectedDisplay) || 0,
     width: width || 1280,
     height: height || 720,
-    fps: parsedFps
+    fps: parsedFps,
+    ...latency
   };
 }
 
@@ -60,7 +66,9 @@ export function buildClientMetricsPayload(sessionToken, stats = {}) {
     // Quadros PINTADOS pelo <video> (so quando o navegador mede); o agente
     // grava no JSONL ao lado de renderedFps, que e o que o decoder entrega.
     ...(typeof stats.presentedFps === 'number' ? { presentedFps: stats.presentedFps } : {}),
-    presentationRecoveries: stats.presentationRecoveries ?? 0
+    presentationRecoveries: stats.presentationRecoveries ?? 0,
+    ...(typeof stats.jitterBufferMs === 'number' ? { jitterBufferMs: stats.jitterBufferMs } : {}),
+    ...(stats.latencyMode === 'low' || stats.latencyMode === 'stable' ? { latencyMode: stats.latencyMode } : {})
   };
 }
 

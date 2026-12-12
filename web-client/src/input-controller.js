@@ -71,7 +71,7 @@ const TOUCH_SLOP_PX = 14;          // dedo parado treme alguns px; acima disso v
 const LONG_PRESS_MS = 500;         // segurar parado = clique direito
 const DOUBLE_TAP_MS = 500;
 const DOUBLE_TAP_SLOP_PX = 32;
-const MOVE_INTERVAL_MS = 14;       // ~70 Hz de mouse_move
+const MOVE_INTERVAL_MS = 8;        // ate ~125 Hz de mouse_move (o Chrome ja agrupa por quadro)
 const RELATIVE_INTERVAL_MS = 8;    // modo jogo: deltas somados e enviados a ~125 Hz
 const GESTURE_DECIDE_PX = 12;      // 2 dedos: quanto andar antes de decidir rolar x pinca
 const SCROLL_GAIN = 4.5;           // unidades de roda (120 = 1 "dente") por px de dedo
@@ -88,6 +88,7 @@ export class RemoteInputController {
   #onAckStats;
   #onModeChange;
   #dataChannel = null;
+  #moveChannel = null;          // 'input-move': so mouse_move, sem ordem
   #enabled = true;
   #seq = 0;
   #lastMoveSentAtMs = 0;
@@ -226,18 +227,29 @@ export class RemoteInputController {
 
   setDataChannel(channel) {
     this.#dataChannel = channel || null;
-    if (this.#dataChannel) {
-      this.#dataChannel.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg && msg.type === 'input_ack') {
-            this.handleInputAck(msg, Date.now());
-          }
-        } catch {
-          // Ignore malformed ack
+    this.#listenForAcks(this.#dataChannel);
+  }
+
+  /// Canal so do movimento absoluto do mouse, confiavel e SEM ordem: um
+  /// pacote perdido nao segura os movimentos seguintes nem os cliques (que vao
+  /// pelo 'control'). O agente descarta movimento atrasado pelo seq.
+  setMoveChannel(channel) {
+    this.#moveChannel = channel || null;
+    this.#listenForAcks(this.#moveChannel);
+  }
+
+  #listenForAcks(channel) {
+    if (!channel) return;
+    channel.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg && msg.type === 'input_ack') {
+          this.handleInputAck(msg, Date.now());
         }
-      };
-    }
+      } catch {
+        // Ignore malformed ack
+      }
+    };
   }
 
   setEnabled(enabled, notifyServer = false) {
@@ -288,9 +300,19 @@ export class RemoteInputController {
       payload.clientTimestampMs = nowMs;
     }
 
+    const json = JSON.stringify(payload);
+    if (action === 'mouse_move' && this.#moveChannel && this.#moveChannel.readyState === 'open') {
+      try {
+        this.#moveChannel.send(json);
+        return true;
+      } catch {
+        // Cai para o canal 'control' abaixo
+      }
+    }
+
     if (this.#dataChannel && this.#dataChannel.readyState === 'open') {
       try {
-        this.#dataChannel.send(JSON.stringify(payload));
+        this.#dataChannel.send(json);
         return true;
       } catch {
         // Fallback to WebSocket below
@@ -486,11 +508,25 @@ export class RemoteInputController {
   attachToDom(videoElement, win = window, doc = document) {
     if (!videoElement) return;
 
+    // Um getBoundingClientRect por quadro de animacao: varios eventos no
+    // mesmo quadro (toque com 2 dedos, ponteiro + clique) reaproveitam a
+    // medida, e ela nunca fica velha mais de um quadro (a barra do topo e a
+    // tela cheia mudam o video de lugar sem mudar o tamanho).
+    const raf = typeof win?.requestAnimationFrame === 'function' ? win.requestAnimationFrame.bind(win) : null;
+    let cachedRect = null;
+    const videoRect = () => {
+      if (!raf) return videoElement.getBoundingClientRect();
+      if (!cachedRect) {
+        cachedRect = videoElement.getBoundingClientRect();
+        raf(() => { cachedRect = null; });
+      }
+      return cachedRect;
+    };
     const coordsFromPoint = (clientX, clientY) =>
       computeNormalizedVideoCoordinates(
         clientX,
         clientY,
-        videoElement.getBoundingClientRect(),
+        videoRect(),
         videoElement.videoWidth,
         videoElement.videoHeight
       );

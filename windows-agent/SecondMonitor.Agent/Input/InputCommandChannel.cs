@@ -213,23 +213,13 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
             return false;
         }
 
-        // O cliente normaliza sobre o quadro que RECEBEU, que é menor que
-        // o capturado (o encoder corta a largura para múltiplo de 16: 1366 ->
-        // 1360). Sem esta escala, clicar na borda direita do vídeo caía alguns
-        // pixels à direita do que se via — botões de fechar, barras de rolagem.
-        double scaledX = normX.Value;
-        double scaledY = normY.Value;
-        SessionContext? session = _sessionManager.ActiveSession;
-        if (session is not null)
-        {
-            scaledX *= VideoFrameGeometry.VisibleFractionX(session.Width);
-            scaledY *= VideoFrameGeometry.VisibleFractionY(session.Height);
-        }
-
+        // O cliente normaliza sobre o vídeo que recebeu, e o vídeo é a tela
+        // inteira (a captura reduz a tela para o tamanho codificado em vez de
+        // cortar a sobra; ver VideoFrameGeometry): 0..1 cobre a tela de ponta a ponta.
         VirtualDesktopBounds virtualDesktop = _inputSender.GetVirtualDesktopBounds();
         if (!DisplayCoordinateMapper.TryMapToVirtualDesktop(
-                scaledX,
-                scaledY,
+                normX.Value,
+                normY.Value,
                 targetDisplay,
                 virtualDesktop,
                 out MappedMousePosition mapped))

@@ -56,12 +56,24 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
 
     private RTCPeerConnection? _peerConnection;
     private RTCDataChannel? _controlDataChannel;
+    private RTCDataChannel? _moveDataChannel;
+    // Maior seq de comando com posicao ja aplicado (mouse_move ou clique com
+    // coordenadas). O cliente numera tudo numa sequencia so.
+    private long _lastPositionSeq;
+    // Id 1 na oferta; o Chrome responde com o mesmo id (RFC 8285).
+    private readonly PlayoutDelayExtension _playoutDelay = new(1);
     private VideoEncoderEndPoint? _videoEncoderEndPoint;
     private CancellationTokenSource? _captureLoopCts;
     private Task? _captureLoopTask;
     private int _disposed;
     private volatile int _currentTargetFps = 30;
     private volatile int _currentTargetBitrateKbps = 3500;
+    // Timebase do libvpx (o fps pedido no inicio). Fica fixo na sessao: mudar
+    // o timebase exige recriar o encoder (keyframe) e reescrever a config do
+    // libvpx no meio do stream ja gerou quadros indecodificaveis (6a1c185).
+    // Quando o perfil baixa o fps, o bitrate entregue ao libvpx e compensado
+    // (ver EncoderBitrateKbps) — so o RcTargetBitrate muda em voo.
+    private volatile int _encoderTimebaseFps = 30;
     private volatile bool _forceKeyFrameRequested;
     private volatile bool _bitrateUpdatePending;
     private volatile int _pendingBitrateKbps;
@@ -72,7 +84,45 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
     // O Chrome repete o PLI a cada ~200 ms enquanto espera; sem limite cada
     // repeticao viraria outro keyframe de 60-90 KB em sequencia.
     private const double MinKeyFrameIntervalMs = 250;
-    private const double PeriodicKeyFrameIntervalMs = 2000;
+
+    // Keyframe de seguranca. Era a cada 2 s desde outubro, quando os PLIs do
+    // Chrome nunca chegavam ao encoder (bug do SIPSorcery corrigido em
+    // HandleRawTransportPacket): o periodico era o unico jeito de o decoder se
+    // recuperar. Com o PLI funcionando ele so precisa cobrir um decoder que
+    // perca a sincronia em silencio. A cada 2 s ele custava uma rajada de
+    // 60-90 KB (o quadro chegava atrasado no Wi-Fi: um tranco a cada 2 s) e um
+    // "pulso" de nitidez na imagem parada.
+    private const double PeriodicKeyFrameIntervalMs = 10000;
+
+    // Ritmo guiado por mudanca (ver RunCaptureAndEncodeLoop).
+    // Tela sem mudar por QuietFrames quadros: o quadro anterior e recodificado
+    // no ritmo cheio ate SettleMs depois da ultima mudanca — o VP8 refina a
+    // imagem parada quadro a quadro (o texto fica nitido). Esperar o sossego
+    // evita repetir quadro no meio de um video ou jogo abaixo do fps pedido.
+    private const int QuietFrames = 3;
+    private const int SettleMs = 400;
+    // Tela parada: um quadro a cada 100 ms mantem o decoder e o vigia do
+    // cliente (pede keyframe/recarrega quando o video para) alimentados.
+    private const int KeepAliveMs = 100;
+    // Folga para pegar um quadro do DWM que chega um pouco antes da hora.
+    private const double PacingSlackMs = 1.5;
+    // Teto de fps: uma ficha por intervalo, acumulando no maximo 1,5.
+    private const double MaxFrameTokens = 1.5;
+    // A espera por mudanca volta a cada 25 ms para atender keyframe pedido.
+    private const int MaxWaitSliceMs = 25;
+
+    // Timestamp RTP do quadro = instante em que a imagem foi obtida. O
+    // SIPSorcery soma uma duracao fixa a cada quadro (90000/fps); com isso
+    // qualquer atraso do loop (encode lento, quadro repetido, tela parada)
+    // virava "jitter" falso no Chrome, que aumentava o buffer de reproducao.
+    // O setter e interno no SIPSorcery 8.0.23: delegate por reflection, criado
+    // uma vez. Sem ele o loop volta ao ritmo fixo (sem pular quadros).
+    private static readonly Action<MediaStreamTrack, uint>? RtpTimestampSetter = CreateRtpTimestampSetter();
+    private long _encodingFrameTicks;
+    private long _rtpStartTicks;
+    private uint _rtpBaseTimestamp;
+    private uint _lastRtpTimestamp;
+    private bool _rtpClockStarted;
 
     public event Action<IceCandidateDto>? OnLocalIceCandidate;
     public event Action<string>? OnConnectionStateChanged;
@@ -119,12 +169,18 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         _videoEncoderEndPoint.RestrictFormats(fmt => fmt.Codec == VideoCodecsEnum.VP8);
 
         _currentTargetFps = Math.Clamp(fps, 10, 60);
+        _encoderTimebaseFps = _currentTargetFps;
+        // Valor provisorio: o SignalingWebSocketHandler aplica o perfil inicial
+        // (SetTargetQualityAsync) logo depois, antes do primeiro quadro.
         int baseBitrate = (width >= 1920) ? 9000 : (width >= 1600 ? 7500 : 6000);
         _currentTargetBitrateKbps = fps >= 60 ? (int)(baseBitrate * 1.25) : baseBitrate;
 
         var videoTrack = new MediaStreamTrack(
             _videoEncoderEndPoint.GetVideoSourceFormats(),
             MediaStreamStatusEnum.SendOnly);
+        // playout-delay vai na oferta (a=extmap) e em todo pacote de video: e
+        // o que tira o jitter buffer do Chrome do caminho (ver PlayoutDelayExtension).
+        videoTrack.HeaderExtensions[_playoutDelay.Id] = _playoutDelay;
         _peerConnection.addTrack(videoTrack);
 
         // Sem isto os PLIs do Chrome nunca chegam ao encoder (ver HandleRawTransportPacket).
@@ -144,13 +200,39 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
             _controlDataChannel.onclose += () => _inputCommandChannel?.ReleaseAllPressedInputs();
         }
 
+        // Movimento absoluto do mouse num canal proprio, confiavel mas SEM
+        // ordem. No canal ordenado um pacote perdido segurava todos os
+        // seguintes ate a retransmissao (e cliques/teclas esperavam atras do
+        // movimento). Aqui o movimento seguinte passa direto; o atrasado que
+        // chega depois e descartado pelo seq (ver IsStaleMove).
+        _moveDataChannel = await _peerConnection.createDataChannel(
+            "input-move",
+            new RTCDataChannelInit { ordered = false }).ConfigureAwait(false);
+
+        if (_moveDataChannel is not null)
+        {
+            _moveDataChannel.onmessage += HandleControlDataChannelMessage;
+        }
+
         _encodedSampleHandler = (durationRtp, sample) =>
         {
-            if (_peerConnection is not null && _peerConnection.connectionState == RTCPeerConnectionState.connected)
+            var pc = _peerConnection;
+            if (pc is null || pc.connectionState != RTCPeerConnectionState.connected)
+            {
+                return;
+            }
+
+            // Roda dentro do ExternalVideoSourceRawSample, na thread do encode.
+            var track = pc.VideoStream?.LocalTrack;
+            if (RtpTimestampSetter is not null && track is not null)
+            {
+                RtpTimestampSetter(track, NextRtpTimestamp(track, _encodingFrameTicks));
+                pc.SendVideo(0, sample);
+            }
+            else
             {
                 int fps = Math.Clamp(_currentTargetFps, 10, 60);
-                uint exactRtpUnits = (uint)(90000 / fps);
-                _peerConnection.SendVideo(exactRtpUnits, sample);
+                pc.SendVideo((uint)(90000 / fps), sample);
             }
         };
         _videoEncoderEndPoint.OnVideoSourceEncodedSample += _encodedSampleHandler;
@@ -185,7 +267,13 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
             OnConnectionStateChanged?.Invoke(normalized);
         };
 
-        await _captureSource.StartAsync(displayIndex, width, height, ct).ConfigureAwait(false);
+        // Captura direto no tamanho codificado: a tela inteira reduzida para ele
+        // (1366 -> 1360), sem cortar a borda direita (ver VideoFrameGeometry).
+        await _captureSource.StartAsync(
+            displayIndex,
+            VideoFrameGeometry.AlignEncodeWidth(width),
+            VideoFrameGeometry.AlignEncodeHeight(height),
+            ct).ConfigureAwait(false);
 
         var offer = _peerConnection.createOffer(null);
         await _peerConnection.setLocalDescription(offer).ConfigureAwait(false);
@@ -310,6 +398,11 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                 command = command with { SessionToken = _sessionManager.ActiveSession.SessionToken };
             }
 
+            if (IsStaleMove(command, ref _lastPositionSeq))
+            {
+                return;
+            }
+
             var result = _inputCommandChannel.ProcessCommand(command, DateTimeOffset.UtcNow);
             if (command.ClientTimestampMs.HasValue || !result.Accepted)
             {
@@ -330,6 +423,46 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         {
             // Ignore malformed DataChannel frame without crashing WebRTC thread
         }
+    }
+
+    /// <summary>
+    /// Movimento mais velho que a ultima posicao aplicada chegou atrasado
+    /// (retransmissao no canal sem ordem): aplicar faria o cursor voltar.
+    /// Comandos com posicao atualizam a marca; os demais passam direto.
+    /// </summary>
+    internal static bool IsStaleMove(InputCommandDto command, ref long lastPositionSeq)
+    {
+        if (command.Seq <= 0 || !command.NormX.HasValue || !command.NormY.HasValue)
+        {
+            return false;
+        }
+
+        bool isMove = string.Equals(command.Action?.Trim(), "mouse_move", StringComparison.OrdinalIgnoreCase);
+        while (true)
+        {
+            long last = Interlocked.Read(ref lastPositionSeq);
+            if (command.Seq <= last)
+            {
+                return isMove;
+            }
+
+            if (Interlocked.CompareExchange(ref lastPositionSeq, command.Seq, last) == last)
+            {
+                return false;
+            }
+        }
+    }
+
+    public void SetLatencyMode(PlayoutLatencyMode mode)
+    {
+        if (_playoutDelay.Mode == mode)
+        {
+            return;
+        }
+
+        _playoutDelay.Mode = mode;
+        (int minMs, int maxMs) = PlayoutDelayExtension.DelayLimits(mode);
+        Console.Error.WriteLine($"[session] atraso de exibicao: {PlayoutLatencyModes.ToWireName(mode)} (playout-delay {minMs}-{maxMs} ms)");
     }
 
     public Task ApplyRemoteAnswerAsync(string sdpAnswer, CancellationToken ct)
@@ -372,8 +505,11 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
 
     public Task SetTargetQualityAsync(int bitrateKbps, int fps, CancellationToken ct)
     {
-        _currentTargetBitrateKbps = Math.Clamp(bitrateKbps, 4000, 30000);
-        _currentTargetFps = Math.Clamp(fps, 10, 60);
+        // O minimo era 4000 kbps: o perfil Constrained (3500) nunca chegava ao
+        // encoder e a "descida" para ele nao aliviava a rede.
+        _currentTargetBitrateKbps = Math.Clamp(bitrateKbps, 1000, 30000);
+        // O fps do perfil vale como teto do loop (nunca acima do pedido no inicio).
+        _currentTargetFps = Math.Clamp(fps, 10, Math.Max(10, _encoderTimebaseFps));
         // NUNCA toca o encoder nativo aqui. Este metodo roda na thread do
         // WebSocket; a config do libvpx nao e thread-safe contra encode
         // concorrente — a chamada direta corrompia memoria nativa e derrubava
@@ -382,10 +518,22 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         // remoto piorava). O loop de encode aplica o valor pendente entre
         // frames, na unica thread que possui o contexto nativo — mesmo padrao
         // ja usado por _forceKeyFrameRequested.
-        _pendingBitrateKbps = _currentTargetBitrateKbps;
+        _pendingBitrateKbps = EncoderBitrateKbps();
         _bitrateUpdatePending = true;
-        Console.Error.WriteLine($"[session] qualidade alvo: {bitrateKbps} kbps @ {fps} fps (aplicado so o bitrate no encoder)");
+        Console.Error.WriteLine($"[session] qualidade alvo: {_currentTargetBitrateKbps} kbps @ {_currentTargetFps} fps (libvpx: {_pendingBitrateKbps} kbps em timebase 1/{_encoderTimebaseFps})");
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Bitrate para o libvpx: o SIPSorcery manda todo quadro com duracao 1 e o
+    /// libvpx da a cada quadro bitrate/timebase. Com o loop a menos fps que o
+    /// timebase, o alvo e escalado para cada quadro receber bitrate/fps.
+    /// </summary>
+    private int EncoderBitrateKbps()
+    {
+        int timebase = Math.Max(1, _encoderTimebaseFps);
+        int fps = Math.Clamp(_currentTargetFps, 1, timebase);
+        return Math.Clamp((int)Math.Round((double)_currentTargetBitrateKbps * timebase / fps), 1000, 30000);
     }
 
     public static unsafe void FastBgrToI420(
@@ -452,69 +600,16 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         }
     }
 
-    public static unsafe void FastBgraToI420(
+    /// <summary>BGRA -> I420 (AVX2 quando disponivel; ver I420Conversion).</summary>
+    public static void FastBgraToI420(
         byte[] bgra,
         byte[] i420,
         int srcWidth,
         int srcHeight,
         int targetWidth,
         int targetHeight,
-        int srcStride = 0)
-    {
-        int ySize = targetWidth * targetHeight;
-        int uvStride = targetWidth >> 1;
-        int uOffset = ySize;
-        int vOffset = ySize + (ySize >> 2);
-
-        fixed (byte* pBgraBase = bgra)
-        fixed (byte* pI420Base = i420)
-        {
-            byte* pY = pI420Base;
-            byte* pU = pI420Base + uOffset;
-            byte* pV = pI420Base + vOffset;
-
-            int bgraStride = srcStride > 0 ? srcStride : srcWidth * 4;
-            int copyWidth = Math.Min(srcWidth, targetWidth);
-            int copyHeight = Math.Min(srcHeight, targetHeight);
-
-            for (int y = 0; y < copyHeight; y += 2)
-            {
-                byte* row0 = pBgraBase + (y * bgraStride);
-                byte* row1 = row0 + bgraStride;
-
-                byte* yRow0 = pY + (y * targetWidth);
-                byte* yRow1 = yRow0 + targetWidth;
-
-                byte* uRow = pU + ((y >> 1) * uvStride);
-                byte* vRow = pV + ((y >> 1) * uvStride);
-
-                for (int x = 0; x < copyWidth; x += 2)
-                {
-                    int b00 = row0[0]; int g00 = row0[1]; int r00 = row0[2];
-                    int b01 = row0[4]; int g01 = row0[5]; int r01 = row0[6];
-                    int b10 = row1[0]; int g10 = row1[1]; int r10 = row1[2];
-                    int b11 = row1[4]; int g11 = row1[5]; int r11 = row1[6];
-
-                    // Fixed-point BT.601 conversion:
-                    yRow0[x]     = (byte)(((66 * r00 + 129 * g00 +  25 * b00 + 128) >> 8) + 16);
-                    yRow0[x + 1] = (byte)(((66 * r01 + 129 * g01 +  25 * b01 + 128) >> 8) + 16);
-                    yRow1[x]     = (byte)(((66 * r10 + 129 * g10 +  25 * b10 + 128) >> 8) + 16);
-                    yRow1[x + 1] = (byte)(((66 * r11 + 129 * g11 +  25 * b11 + 128) >> 8) + 16);
-
-                    int rAvg = (r00 + r01 + r10 + r11) >> 2;
-                    int gAvg = (g00 + g01 + g10 + g11) >> 2;
-                    int bAvg = (b00 + b01 + b10 + b11) >> 2;
-
-                    int uvX = x >> 1;
-                    uRow[uvX] = (byte)(((-38 * rAvg - 74 * gAvg + 112 * bAvg + 128) >> 8) + 128);
-                    vRow[uvX] = (byte)(((112 * rAvg -  94 * gAvg -  18 * bAvg + 128) >> 8) + 128);
-
-                    row0 += 8;
-                    row1 += 8;
-                }
-            }
-        }
-    }
+        int srcStride = 0) =>
+        I420Conversion.BgraToI420(bgra, i420, srcWidth, srcHeight, targetWidth, targetHeight, srcStride);
 
     public static int CalculatePacedDelay(double targetFrameDurationMs, double elapsedWorkMs)
     {
@@ -563,6 +658,107 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         ct.ThrowIfCancellationRequested();
     }
 
+    private static Action<MediaStreamTrack, uint>? CreateRtpTimestampSetter()
+    {
+        try
+        {
+            var setter = typeof(MediaStreamTrack).GetProperty("Timestamp")?.GetSetMethod(nonPublic: true);
+            return setter is null
+                ? null
+                : (Action<MediaStreamTrack, uint>)Delegate.CreateDelegate(typeof(Action<MediaStreamTrack, uint>), setter);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Timestamp RTP (90 kHz) do quadro obtido em <paramref name="frameTicks"/>,
+    /// sempre crescente. Parte do valor aleatorio que o SIPSorcery sorteou.
+    /// </summary>
+    private uint NextRtpTimestamp(MediaStreamTrack track, long frameTicks)
+    {
+        if (frameTicks == 0)
+        {
+            frameTicks = Stopwatch.GetTimestamp();
+        }
+
+        if (!_rtpClockStarted)
+        {
+            _rtpClockStarted = true;
+            _rtpStartTicks = frameTicks;
+            _rtpBaseTimestamp = track.Timestamp;
+            _lastRtpTimestamp = _rtpBaseTimestamp;
+            return _rtpBaseTimestamp;
+        }
+
+        long elapsedTicks = frameTicks - _rtpStartTicks;
+        uint timestamp = unchecked(_rtpBaseTimestamp + (uint)(long)(elapsedTicks * (90000.0 / Stopwatch.Frequency)));
+        if (unchecked((int)(timestamp - _lastRtpTimestamp)) <= 0)
+        {
+            timestamp = unchecked(_lastRtpTimestamp + 1);
+        }
+
+        _lastRtpTimestamp = timestamp;
+        return timestamp;
+    }
+
+    /// <summary>Dorme ate <paramref name="deadlineTicks"/> com o timer de alta resolucao.</summary>
+    private static void WaitUntil(long deadlineTicks, IntPtr hHighResTimer, CancellationToken ct)
+    {
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            long remainingTicks = deadlineTicks - Stopwatch.GetTimestamp();
+            double remainingMs = remainingTicks * 1000.0 / Stopwatch.Frequency;
+            if (remainingMs <= 0.5)
+            {
+                break;
+            }
+
+            if (hHighResTimer != IntPtr.Zero)
+            {
+                long dueTime = -(long)(remainingMs * 10000.0);
+                SetWaitableTimer(hHighResTimer, ref dueTime, 0, IntPtr.Zero, IntPtr.Zero, false);
+                WaitForSingleObject(hHighResTimer, (uint)Math.Min(100, remainingMs + 5));
+            }
+            else
+            {
+                int sleepMs = (int)Math.Floor(remainingMs - 1.0);
+                if (sleepMs <= 0)
+                {
+                    break;
+                }
+
+                SleepOrThrowIfCancelled(sleepMs, ct);
+            }
+        }
+
+        while (Stopwatch.GetTimestamp() < deadlineTicks)
+        {
+            Thread.SpinWait(10);
+        }
+    }
+
+    /// <summary>
+    /// Loop de captura e encode, guiado por mudanca na tela.
+    ///
+    /// Antes era um relogio fixo: a cada 1/fps pedia um quadro ao DXGI sem
+    /// esperar (timeout 0). Dois problemas no caminho de cada quadro:
+    ///  - atraso: o quadro novo do DWM esperava o proximo tique, em media meio
+    ///    intervalo (8 ms a 60 fps, 16 ms a 30 fps);
+    ///  - tranco: o relogio do loop e o do DWM andam quase na mesma frequencia
+    ///    sem fase fixa, entao de tempos em tempos dois tiques caiam no mesmo
+    ///    quadro do DWM (repetido) e o seguinte era pulado.
+    /// Agora o loop ESPERA o proximo quadro do DWM (ou do cursor) e o codifica
+    /// na hora em que chega. O teto de fps e um balde de fichas (uma ficha a
+    /// cada 1/fps, no maximo 1,5): segue o ritmo do conteudo e, num monitor de
+    /// 144 Hz, ainda entrega a media de fps pedida.
+    /// Tela parada: o I420 anterior e recodificado, sem copiar nem converter —
+    /// no ritmo cheio entre QuietFrames quadros e SettleMs depois da ultima
+    /// mudanca (o VP8 refina a nitidez) e depois a cada KeepAliveMs.
+    /// </summary>
     private void RunCaptureAndEncodeLoop(int width, int height, int fps, CancellationToken ct)
     {
         _currentTargetFps = Math.Clamp(fps, 1, 60);
@@ -602,17 +798,27 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
             }
         }
 
-        // Align dimensions to multiple of 16 for libvpx macroblocks and even chroma.
-        // O excedente e cortado; InputCommandChannel compensa as coordenadas.
+        // A captura ja sai no tamanho codificado (ver InitializeAndCreateOfferAsync).
         int encodeWidth = VideoFrameGeometry.AlignEncodeWidth(width);
         int encodeHeight = VideoFrameGeometry.AlignEncodeHeight(height);
         int i420Size = encodeWidth * encodeHeight * 3 / 2;
         byte[] i420Buffer = new byte[i420Size];
+        bool i420Ready = false;
 
         // O primeiro quadro obrigatoriamente deve ser KeyFrame (I-Frame) para inicializar o decodificador remoto
         _forceKeyFrameRequested = true;
 
-        long nextFrameTimestamp = 0;
+        // Sem o timestamp real o RTP so anda de 1/fps em 1/fps: pular quadros
+        // pareceria atraso ao Chrome. Nesse caso reenvia sempre no ritmo cheio.
+        bool canSkipFrames = RtpTimestampSetter is not null;
+        long settleTicks = Stopwatch.Frequency * SettleMs / 1000;
+        long keepAliveTicks = Stopwatch.Frequency * KeepAliveMs / 1000;
+        long slackTicks = (long)(Stopwatch.Frequency * PacingSlackMs / 1000.0);
+
+        double frameTokens = MaxFrameTokens;
+        long tokensUpdatedTicks = Stopwatch.GetTimestamp();
+        long lastFrameTicks = 0;   // instante do ultimo quadro entregue ao encoder
+        long lastChangeTicks = 0;  // ultima mudanca de imagem ou cursor
         long lastForcedKeyFrameTimestamp = 0;
         int falhasConsecutivas = 0;
 
@@ -622,167 +828,178 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
             {
                 try
                 {
-                    int currentFps = _currentTargetFps;
-                double targetFrameDurationMs = 1000.0 / Math.Max(1, currentFps);
-                uint frameDurationMs = (uint)Math.Max(1, (int)Math.Round(targetFrameDurationMs));
-                long ticksPerFrame = (long)(Stopwatch.Frequency / (double)currentFps);
+                    int currentFps = Math.Clamp(_currentTargetFps, 1, 60);
+                    long ticksPerFrame = Stopwatch.Frequency / currentFps;
+                    uint frameDurationMs = (uint)Math.Max(1, (int)Math.Round(1000.0 / currentFps));
 
-                if (nextFrameTimestamp == 0)
-                {
-                    nextFrameTimestamp = Stopwatch.GetTimestamp();
-                }
-                nextFrameTimestamp += ticksPerFrame;
-
-                if (!_sessionManager.IsCaptureAllowed || _peerConnection?.connectionState != RTCPeerConnectionState.connected)
-                {
-                    SleepOrThrowIfCancelled(15, ct);
-                    nextFrameTimestamp = Stopwatch.GetTimestamp();
-                    continue;
-                }
-
-                var pendingFrame = _captureSource.CaptureFrameAsync(ct);
-                using var frame = pendingFrame.IsCompleted
-                    ? pendingFrame.Result
-                    : pendingFrame.AsTask().GetAwaiter().GetResult();
-                if (frame is null || _videoEncoderEndPoint is null)
-                {
-                    // Sem quadro, o relógio do ritmo volta para AGORA. Antes ele
-                    // avançava 16 ms a cada volta de ~1 ms: um segundo de quadros
-                    // nulos (captura se refazendo) empurrava o próximo quadro uns
-                    // 15 s para o futuro e o loop ficava girando parado — vídeo
-                    // congelado com a sessão "conectada".
-                    SleepOrThrowIfCancelled(1, ct);
-                    nextFrameTimestamp = Stopwatch.GetTimestamp();
-                    continue;
-                }
-
-                bool isBgra = (frame.Stride >= frame.Width * 4) || (frame.DataLength >= frame.Width * frame.Height * 4);
-                if (isBgra)
-                {
-                    FastBgraToI420(frame.Buffer, i420Buffer, frame.Width, frame.Height, encodeWidth, encodeHeight, frame.Stride);
-                }
-                else
-                {
-                    FastBgrToI420(frame.Buffer, i420Buffer, frame.Width, frame.Height, encodeWidth, encodeHeight, frame.Stride);
-                }
-
-                // Keyframes: sob demanda (arranque, PLI/FIR do Chrome, stall reportado
-                // pelo cliente) e um periodico de seguranca a cada 2 s, com tamanho
-                // limitado pelo Vp8EncoderTuner para nao virar rajada na rede.
-                //
-                // Bitrate pendente é aplicado AQUI, na thread do encode — única
-                // dona do contexto nativo do libvpx (ver SetTargetQualityAsync).
-                if (_bitrateUpdatePending)
-                {
-                    _bitrateUpdatePending = false;
-                    _encoderTuner.ApplyBitrate(_videoEncoderEndPoint, _pendingBitrateKbps);
-                }
-
-                // Keyframe periodico de seguranca: decoders do Chromebook perdiam
-                // a sincronia depois de minutos sem keyframe e nao pediam outro
-                // (decoder para, encoder continua). Conta a partir do ULTIMO
-                // keyframe forcado, de qualquer causa: um PLI recente adia este.
-                bool periodicKeyFrame = false;
-                if (!_forceKeyFrameRequested &&
-                    Stopwatch.GetElapsedTime(lastForcedKeyFrameTimestamp).TotalMilliseconds >= PeriodicKeyFrameIntervalMs)
-                {
-                    _forceKeyFrameRequested = true;
-                    periodicKeyFrame = true;
-                }
-
-                // Pedido dentro da janela minima fica pendente (nao e perdido): sai
-                // no primeiro quadro apos a janela, coalescendo a rajada de PLIs.
-                if (_forceKeyFrameRequested &&
-                    Stopwatch.GetElapsedTime(lastForcedKeyFrameTimestamp).TotalMilliseconds >= MinKeyFrameIntervalMs)
-                {
-                    _forceKeyFrameRequested = false;
-                    lastForcedKeyFrameTimestamp = Stopwatch.GetTimestamp();
-                    // Cadeia auditada (SIPSorcery 8.0.7): VideoEncoderEndPoint.ForceKeyFrame
-                    // -> VpxVideoEncoder._forceKeyFrame -> Vp8Codec.Encode com
-                    // VPX_EFLAG_FORCE_KF no vpx_codec_encode. Log para verificação
-                    // em produção — a sessao congelada por 9 min (metricas 0a94b8e2)
-                    // recebeu pedidos por 2 caminhos sem NENHUM keyframe visível.
-                    try
+                    if (!_sessionManager.IsCaptureAllowed ||
+                        _peerConnection?.connectionState != RTCPeerConnectionState.connected ||
+                        _videoEncoderEndPoint is null)
                     {
-                        _videoEncoderEndPoint.ForceKeyFrame();
-                        if (!periodicKeyFrame)
+                        SleepOrThrowIfCancelled(15, ct);
+                        lastFrameTicks = 0;
+                        continue;
+                    }
+
+                    // 1. Teto de fps: sem ficha, nada de quadro novo ainda.
+                    long now = Stopwatch.GetTimestamp();
+                    frameTokens = Math.Min(MaxFrameTokens, frameTokens + ((now - tokensUpdatedTicks) / (double)ticksPerFrame));
+                    tokensUpdatedTicks = now;
+                    double tokenThreshold = 1.0 - ((double)slackTicks / ticksPerFrame);
+                    if (frameTokens < tokenThreshold)
+                    {
+                        WaitUntil(now + (long)((tokenThreshold - frameTokens) * ticksPerFrame), hHighResTimer, ct);
+                        continue;
+                    }
+
+                    // 2. Prazo para recodificar o quadro anterior se nada mudar.
+                    bool keyFrameDue = _forceKeyFrameRequested &&
+                        Stopwatch.GetElapsedTime(lastForcedKeyFrameTimestamp).TotalMilliseconds >= MinKeyFrameIntervalMs;
+                    long repeatAt;
+                    if (!i420Ready)
+                    {
+                        repeatAt = long.MaxValue;
+                    }
+                    else if (keyFrameDue || lastFrameTicks == 0)
+                    {
+                        repeatAt = now; // keyframe pedido (PLI) ou volta da conexao: sai ja
+                    }
+                    else if (!canSkipFrames)
+                    {
+                        repeatAt = lastFrameTicks + ticksPerFrame;
+                    }
+                    else
+                    {
+                        repeatAt = lastFrameTicks + keepAliveTicks;
+                        long refineAt = Math.Max(lastFrameTicks + ticksPerFrame, lastChangeTicks + (QuietFrames * ticksPerFrame));
+                        if (refineAt < lastChangeTicks + settleTicks && refineAt < repeatAt)
                         {
-                            Console.Error.WriteLine("[session] keyframe forcado (SIPSorcery chain)");
+                            repeatAt = refineAt;
                         }
                     }
-                    catch (Exception ex)
+
+                    // 3. Espera a mudanca (em fatias curtas, para atender um
+                    //    keyframe pedido no meio). Sem imagem ainda: quadro inteiro.
+                    RawFrame? captured;
+                    if (!i420Ready)
                     {
-                        Console.Error.WriteLine($"[session] falha ao forcar keyframe: {ex.Message}");
+                        var pendingFull = _captureSource.CaptureFrameAsync(ct);
+                        captured = pendingFull.IsCompleted ? pendingFull.Result : pendingFull.AsTask().GetAwaiter().GetResult();
                     }
-                }
-
-                long encodeStart = Stopwatch.GetTimestamp();
-                _videoEncoderEndPoint.ExternalVideoSourceRawSample(
-                    frameDurationMs,
-                    encodeWidth,
-                    encodeHeight,
-                    i420Buffer,
-                    VideoPixelFormatsEnum.I420);
-                double encodeDurationMs = Stopwatch.GetElapsedTime(encodeStart).TotalMilliseconds;
-
-                // O SIPSorcery cria o encoder no primeiro quadro com 1 thread e
-                // timebase 1/30: reconfigura aqui, entre quadros, na thread que
-                // possui o contexto nativo (so age uma vez por encoder).
-                _encoderTuner.EnsureConfigured(
-                    _videoEncoderEndPoint, encodeWidth, encodeHeight, currentFps, _currentTargetBitrateKbps);
-
-                _metricsCollector.RecordServerFrame(
-                    frame.CaptureDurationMs,
-                    encodeDurationMs,
-                    encodeWidth,
-                    encodeHeight);
-                falhasConsecutivas = 0; // quadro encodado com sucesso: contador de falhas zera
-
-                // Pacing de alta resolução com Timer do Kernel Windows (< 0.2ms de desvio, zero CPU spin)
-                long now = Stopwatch.GetTimestamp();
-                if (nextFrameTimestamp - now > ticksPerFrame * 2)
-                {
-                    // Nunca esperar mais que um quadro: qualquer desvio do relógio
-                    // (mudança de fps no meio, quadro nulo) não pode virar pausa longa.
-                    nextFrameTimestamp = now + ticksPerFrame;
-                }
-
-                long remainingTicks = nextFrameTimestamp - now;
-
-                if (remainingTicks > 0)
-                {
-                    double remainingMs = (double)remainingTicks * 1000.0 / Stopwatch.Frequency;
-                    if (remainingMs > 0.5)
+                    else
                     {
-                        if (hHighResTimer != IntPtr.Zero)
+                        int waitMs = (int)Math.Clamp((repeatAt - now) * 1000 / Stopwatch.Frequency, 0, MaxWaitSliceMs);
+                        var pending = _captureSource.WaitForFrameAsync(waitMs, ct);
+                        captured = pending.IsCompleted ? pending.Result : pending.AsTask().GetAwaiter().GetResult();
+                    }
+
+                    using var frame = captured;
+                    if (frame is null)
+                    {
+                        // Sem quadro (captura se refazendo): tenta de novo logo.
+                        SleepOrThrowIfCancelled(1, ct);
+                        continue;
+                    }
+
+                    long frameTicks;
+                    double captureMs = 0;
+                    bool repeated = frame.IsUnchanged;
+                    if (repeated)
+                    {
+                        now = Stopwatch.GetTimestamp();
+                        if (!i420Ready || now < repeatAt - slackTicks)
                         {
-                            long dueTime = -(long)(remainingMs * 10000.0);
-                            SetWaitableTimer(hHighResTimer, ref dueTime, 0, IntPtr.Zero, IntPtr.Zero, false);
-                            WaitForSingleObject(hHighResTimer, 50);
+                            continue; // voltou antes do prazo (aviso do cursor sem mudanca visivel)
+                        }
+
+                        frameTicks = now;
+                    }
+                    else
+                    {
+                        long convertStart = Stopwatch.GetTimestamp();
+                        bool isBgra = (frame.Stride >= frame.Width * 4) || (frame.DataLength >= frame.Width * frame.Height * 4);
+                        if (isBgra)
+                        {
+                            FastBgraToI420(frame.Buffer, i420Buffer, frame.Width, frame.Height, encodeWidth, encodeHeight, frame.Stride);
                         }
                         else
                         {
-                            int sleepMs = (int)Math.Floor(remainingMs - 1.0);
-                            if (sleepMs > 0)
+                            FastBgrToI420(frame.Buffer, i420Buffer, frame.Width, frame.Height, encodeWidth, encodeHeight, frame.Stride);
+                        }
+
+                        i420Ready = true;
+                        captureMs = frame.CaptureDurationMs + Stopwatch.GetElapsedTime(convertStart).TotalMilliseconds;
+                        frameTicks = frame.TimestampTicks != 0 ? frame.TimestampTicks : Stopwatch.GetTimestamp();
+                        lastChangeTicks = frameTicks;
+                        frameTokens -= 1.0;
+                    }
+
+                    // Bitrate pendente é aplicado AQUI, na thread do encode — única
+                    // dona do contexto nativo do libvpx (ver SetTargetQualityAsync).
+                    if (_bitrateUpdatePending)
+                    {
+                        _bitrateUpdatePending = false;
+                        _encoderTuner.ApplyBitrate(_videoEncoderEndPoint, _pendingBitrateKbps);
+                    }
+
+                    // Keyframe periodico de seguranca, contado a partir do ULTIMO
+                    // keyframe forcado de qualquer causa (um PLI recente adia este).
+                    bool periodicKeyFrame = false;
+                    if (!_forceKeyFrameRequested &&
+                        Stopwatch.GetElapsedTime(lastForcedKeyFrameTimestamp).TotalMilliseconds >= PeriodicKeyFrameIntervalMs)
+                    {
+                        _forceKeyFrameRequested = true;
+                        periodicKeyFrame = true;
+                    }
+
+                    // Pedido dentro da janela minima fica pendente (nao e perdido): sai
+                    // no primeiro quadro apos a janela, coalescendo a rajada de PLIs.
+                    if (_forceKeyFrameRequested &&
+                        Stopwatch.GetElapsedTime(lastForcedKeyFrameTimestamp).TotalMilliseconds >= MinKeyFrameIntervalMs)
+                    {
+                        _forceKeyFrameRequested = false;
+                        lastForcedKeyFrameTimestamp = Stopwatch.GetTimestamp();
+                        // Cadeia auditada (SIPSorcery 8.0.7): VideoEncoderEndPoint.ForceKeyFrame
+                        // -> VpxVideoEncoder._forceKeyFrame -> Vp8Codec.Encode com
+                        // VPX_EFLAG_FORCE_KF no vpx_codec_encode.
+                        try
+                        {
+                            _videoEncoderEndPoint.ForceKeyFrame();
+                            if (!periodicKeyFrame)
                             {
-                                SleepOrThrowIfCancelled(sleepMs, ct);
+                                Console.Error.WriteLine("[session] keyframe forcado (SIPSorcery chain)");
                             }
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.Error.WriteLine($"[session] falha ao forcar keyframe: {ex.Message}");
                         }
                     }
 
-                    while (Stopwatch.GetTimestamp() < nextFrameTimestamp)
-                    {
-                        Thread.SpinWait(10);
-                    }
-                }
-                else
-                {
-                    // Ressincroniza se atrasou mais que 1 frame inteiro
-                    if (now - nextFrameTimestamp > ticksPerFrame)
-                    {
-                        nextFrameTimestamp = now;
-                    }
-                }
+                    _encodingFrameTicks = frameTicks;
+                    long encodeStart = Stopwatch.GetTimestamp();
+                    _videoEncoderEndPoint.ExternalVideoSourceRawSample(
+                        frameDurationMs,
+                        encodeWidth,
+                        encodeHeight,
+                        i420Buffer,
+                        VideoPixelFormatsEnum.I420);
+                    double encodeDurationMs = Stopwatch.GetElapsedTime(encodeStart).TotalMilliseconds;
+                    lastFrameTicks = frameTicks;
+
+                    // O SIPSorcery cria o encoder no primeiro quadro com 1 thread e
+                    // timebase 1/30: reconfigura aqui, entre quadros, na thread que
+                    // possui o contexto nativo (so age uma vez por encoder).
+                    _encoderTuner.EnsureConfigured(
+                        _videoEncoderEndPoint, encodeWidth, encodeHeight, _encoderTimebaseFps, EncoderBitrateKbps());
+
+                    _metricsCollector.RecordServerFrame(
+                        captureMs,
+                        encodeDurationMs,
+                        encodeWidth,
+                        encodeHeight,
+                        repeated);
+                    falhasConsecutivas = 0; // quadro encodado com sucesso: contador de falhas zera
                 }
                 catch (OperationCanceledException)
                 {
@@ -894,6 +1111,12 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         {
             _controlDataChannel.onmessage -= HandleControlDataChannelMessage;
             _controlDataChannel = null;
+        }
+
+        if (_moveDataChannel is not null)
+        {
+            _moveDataChannel.onmessage -= HandleControlDataChannelMessage;
+            _moveDataChannel = null;
         }
 
         if (_videoEncoderEndPoint is not null && _encodedSampleHandler is not null)

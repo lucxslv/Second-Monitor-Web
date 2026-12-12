@@ -36,25 +36,70 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
     public const int MaxCeilingHoldWindows = 300;
     private const int WindowsToForgetFailures = 600;
 
+    // Teto de fps por CARGA, separado do perfil de rede. Menos quadros por
+    // segundo nao alivia a rede (o que pesa nela e o bitrate, que o perfil ja
+    // controla) e so tiraria fluidez; ja um decoder no cliente ou a captura +
+    // codificacao no PC que nao dao conta do fps pedido melhoram com menos
+    // quadros. Desce um degrau apos OverloadWindowsToLowerFps janelas
+    // seguidas de sobrecarga; volta um degrau apos RelaxedWindowsToRaiseFps
+    // janelas folgadas no fps de cima.
+    public static readonly IReadOnlyList<int> FpsSteps = [60, 45, 30, 20];
+    public const int OverloadWindowsToLowerFps = 3;
+    public const int RelaxedWindowsToRaiseFps = 15;
+    // Subida que não se sustenta (sobrecarga logo depois dela): a próxima
+    // tentativa espera o dobro de janelas, até MaxRelaxedWindowsToRaiseFps.
+    // Uma subida que dura RaiseHoldWindows janelas volta a espera ao normal.
+    // Sem isso, um decoder cuja fila cresce com o fps faria o teto subir e
+    // descer a cada ~18 s (tranco visível).
+    public const int MaxRelaxedWindowsToRaiseFps = 240;
+    public const int RaiseHoldWindows = 60;
+    // Decoder sobrecarregado: o tempo medio por quadro passa do intervalo
+    // com folga (decoder de hardware em pipeline mede a fila junto, entao o
+    // limite e 1,5x) ou mais de 10% dos quadros sao descartados.
+    private const double DecodeOverloadFactor = 1.5;
+    private const double DroppedOverloadRatio = 0.10;
+    private const int MinFramesForDropRatio = 20;
+    // PC sobrecarregado: captura + codificacao por quadro passam do intervalo.
+    private const double ServerOverloadFactor = 1.0;
+    // Folga para subir: o fps de cima precisa caber com 20% de sobra no mesmo
+    // critério que o derrubaria. Antes a regra pedia metade do intervalo:
+    // captura + codificação de 1080p levam 8-14 ms, e para voltar a 60 fps era
+    // preciso < 8,3 ms; depois de descer, o fps quase nunca voltava.
+    private const double RelaxedMargin = 0.8;
+
     private readonly object _syncLock = new();
     private ClientMetricsSample? _lastSample;
+    private int _raiseAfterWindows = RelaxedWindowsToRaiseFps;
+    private int _windowsSinceRaise = -1; // -1 = nenhuma subida a confirmar
     private int _consecutiveCleanWindows;
     private QualityProfileLevel? _ceiling;
     private int _ceilingHoldWindows;
     private int _windowsSinceStepDown;
     private int _stepUpCooldownWindows;
     private int _stepDownCooldownWindows;
+    private int _requestedFps = 60;
+    private int _overloadedWindows;
+    private int _relaxedWindows;
 
     public QualityProfile CurrentProfile { get; private set; } = Profiles[QualityProfileLevel.Balanced];
     public QualityProfileLevel MaxAllowedProfile { get; set; } = QualityProfileLevel.Ultra;
     public QualityProfileLevel MinAllowedProfile { get; set; } = QualityProfileLevel.Constrained;
 
+    /// <summary>Fps que o loop de encode deve usar: o pedido, ou menos sob carga.</summary>
+    public int EffectiveFps { get; private set; } = 60;
+
     public event Action<QualityEvaluationResult>? OnQualityProfileChanged;
 
-    public void Reset(QualityProfileLevel initialLevel = QualityProfileLevel.Balanced)
+    public void Reset(QualityProfileLevel initialLevel = QualityProfileLevel.Balanced, int requestedFps = 60)
     {
         lock (_syncLock)
         {
+            _requestedFps = Math.Clamp(requestedFps, 10, 60);
+            EffectiveFps = _requestedFps;
+            _overloadedWindows = 0;
+            _relaxedWindows = 0;
+            _raiseAfterWindows = RelaxedWindowsToRaiseFps;
+            _windowsSinceRaise = -1;
             QualityProfileLevel clamped = (QualityProfileLevel)Math.Clamp(
                 (int)initialLevel,
                 (int)MinAllowedProfile,
@@ -79,6 +124,133 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
         Action<QualityEvaluationResult>? handlerToInvoke = null;
 
         lock (_syncLock)
+        {
+            ClientMetricsSample? previousSample = _lastSample;
+            result = EvaluateNetworkLocked(sample);
+            if (result.ProfileChanged)
+            {
+                handlerToInvoke = OnQualityProfileChanged;
+            }
+
+            int previousFps = EffectiveFps;
+            string? fpsReason = previousSample is null ? null : EvaluateLoadLocked(sample, previousSample);
+            bool fpsChanged = EffectiveFps != previousFps;
+            result = result with
+            {
+                EffectiveFps = EffectiveFps,
+                FpsChanged = fpsChanged,
+                Reason = fpsChanged && fpsReason is not null && !result.ProfileChanged ? fpsReason : result.Reason,
+            };
+        }
+
+        handlerToInvoke?.Invoke(result);
+        return result;
+    }
+
+    /// <summary>
+    /// Sobrecarga de decodificacao (cliente) ou de captura + codificacao (PC)
+    /// no fps atual. Devolve o motivo quando o teto muda.
+    /// </summary>
+    private string? EvaluateLoadLocked(ClientMetricsSample sample, ClientMetricsSample previous)
+    {
+        double budgetMs = 1000.0 / EffectiveFps;
+        long decoded = Math.Max(0, sample.FramesDecoded - previous.FramesDecoded);
+        long dropped = Math.Max(0, sample.FramesDropped - previous.FramesDropped);
+        long frames = decoded + dropped;
+        double dropRatio = frames >= MinFramesForDropRatio ? (double)dropped / frames : 0.0;
+
+        bool decoderOverloaded = sample.AvgDecodeTimeMs > budgetMs * DecodeOverloadFactor || dropRatio > DroppedOverloadRatio;
+        bool serverOverloaded = sample.ServerFrameTimeMs > budgetMs * ServerOverloadFactor;
+        if (_windowsSinceRaise >= 0)
+        {
+            _windowsSinceRaise++;
+        }
+
+        if (decoderOverloaded || serverOverloaded)
+        {
+            _relaxedWindows = 0;
+            _overloadedWindows++;
+            int lower = NextFpsStep(EffectiveFps, down: true);
+            if (_overloadedWindows >= OverloadWindowsToLowerFps && lower < EffectiveFps)
+            {
+                _overloadedWindows = 0;
+                if (_windowsSinceRaise >= 0 && _windowsSinceRaise < RaiseHoldWindows)
+                {
+                    _raiseAfterWindows = Math.Min(_raiseAfterWindows * 2, MaxRelaxedWindowsToRaiseFps);
+                }
+
+                _windowsSinceRaise = -1;
+                EffectiveFps = lower;
+                string who = decoderOverloaded
+                    ? $"decodificação no cliente ({sample.AvgDecodeTimeMs:F1} ms/quadro, {dropRatio:P0} descartados)"
+                    : $"captura + codificação no PC ({sample.ServerFrameTimeMs:F1} ms/quadro)";
+                return $"Sobrecarga de {who} para {budgetMs:F1} ms por quadro; teto de fps reduzido para {lower}.";
+            }
+
+            return null;
+        }
+
+        _overloadedWindows = 0;
+        if (_windowsSinceRaise >= RaiseHoldWindows)
+        {
+            _raiseAfterWindows = RelaxedWindowsToRaiseFps; // a última subida se sustentou
+            _windowsSinceRaise = -1;
+        }
+
+        int upper = NextFpsStep(EffectiveFps, down: false);
+        if (upper <= EffectiveFps)
+        {
+            _relaxedWindows = 0;
+            return null;
+        }
+
+        double upperBudgetMs = 1000.0 / upper;
+        bool relaxed = dropped == 0 &&
+                       sample.AvgDecodeTimeMs < upperBudgetMs * DecodeOverloadFactor * RelaxedMargin &&
+                       sample.ServerFrameTimeMs < upperBudgetMs * ServerOverloadFactor * RelaxedMargin;
+        _relaxedWindows = relaxed ? _relaxedWindows + 1 : 0;
+        if (_relaxedWindows >= _raiseAfterWindows)
+        {
+            int waited = _raiseAfterWindows;
+            _relaxedWindows = 0;
+            _windowsSinceRaise = 0;
+            EffectiveFps = upper;
+            return $"Carga folgada por {waited} janelas; teto de fps de volta a {upper}.";
+        }
+
+        return null;
+    }
+
+    /// <summary>Degrau vizinho em FpsSteps (decrescente), nunca acima do fps pedido.</summary>
+    private int NextFpsStep(int current, bool down)
+    {
+        if (down)
+        {
+            foreach (int step in FpsSteps)
+            {
+                if (step < current)
+                {
+                    return step;
+                }
+            }
+
+            return current;
+        }
+
+        for (int i = FpsSteps.Count - 1; i >= 0; i--)
+        {
+            if (FpsSteps[i] > current)
+            {
+                return Math.Max(current, Math.Min(FpsSteps[i], _requestedFps));
+            }
+        }
+
+        return current;
+    }
+
+    private QualityEvaluationResult EvaluateNetworkLocked(ClientMetricsSample sample)
+    {
+        QualityEvaluationResult result;
         {
             QualityProfile previousProfile = CurrentProfile;
 
@@ -147,8 +319,7 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
                         ProfileChanged: true,
                         Reason: $"Degradação de rede (Perda: {lossRatio:P1}, RTT: {sample.RttMs:F0}ms, Jitter: {sample.JitterMs:F0}ms).");
 
-                    handlerToInvoke = OnQualityProfileChanged;
-                    goto InvokeAndReturn;
+                    return result;
                 }
 
                 return new QualityEvaluationResult(
@@ -196,8 +367,7 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
                         ProfileChanged: true,
                         Reason: $"Rede estável por {CleanWindowsToStepUp} janelas consecutivas (0% perda, RTT < 60ms, Jitter < 50ms). Promovendo qualidade.");
 
-                    handlerToInvoke = OnQualityProfileChanged;
-                    goto InvokeAndReturn;
+                    return result;
                 }
 
                 return new QualityEvaluationResult(
@@ -214,11 +384,6 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
                 CurrentProfile: previousProfile,
                 ProfileChanged: false,
                 Reason: "Condições de rede moderadas sem gatilho de alteração.");
-
-        InvokeAndReturn:;
         }
-
-        handlerToInvoke?.Invoke(result);
-        return result;
     }
 }

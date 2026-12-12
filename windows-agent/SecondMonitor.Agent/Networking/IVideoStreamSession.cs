@@ -23,6 +23,14 @@ public interface IVideoStreamSession : IAsyncDisposable
     Task<string> CreateIceRestartOfferAsync(bool forceRelay, CancellationToken ct);
 
     void RequestKeyFrame();
+
+    /// <summary>
+    /// Quanto o navegador pode segurar o vídeo antes de exibir (extensão RTP
+    /// playout-delay). Vale a partir do próximo quadro.
+    /// </summary>
+    void SetLatencyMode(PlayoutLatencyMode mode)
+    {
+    }
 }
 
 public interface IVideoStreamSessionFactory

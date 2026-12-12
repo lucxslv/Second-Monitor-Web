@@ -23,9 +23,12 @@ export function parseWebRtcStatsReport(statsIterable, previousSample, nowMs = Da
   let avgDecodeTimeMs = null;
   let renderedFps = null;
   let framesDropped = null;
+  let jitterBufferMs = null;
 
   let currentBytesReceived = null;
   let currentTotalDecodeTime = null;
+  let currentJitterBufferDelay = null;
+  let currentJitterBufferEmitted = null;
 
   for (const stat of statsIterable) {
     if (stat.type === 'candidate-pair') {
@@ -63,6 +66,12 @@ export function parseWebRtcStatsReport(statsIterable, previousSample, nowMs = Da
       if (typeof stat.framesDropped === 'number') {
         framesDropped = stat.framesDropped;
       }
+      if (typeof stat.jitterBufferDelay === 'number') {
+        currentJitterBufferDelay = stat.jitterBufferDelay;
+      }
+      if (typeof stat.jitterBufferEmittedCount === 'number') {
+        currentJitterBufferEmitted = stat.jitterBufferEmittedCount;
+      }
     }
   }
 
@@ -90,6 +99,21 @@ export function parseWebRtcStatsReport(statsIterable, previousSample, nowMs = Da
         avgDecodeTimeMs = Number(((deltaDecodeSec * 1000) / deltaFrames).toFixed(2));
       }
     }
+
+    // Quanto cada quadro esperou no jitter buffer (do primeiro pacote ate ir
+    // para o decoder) nesta janela: o atraso que o modo de exibicao controla.
+    if (
+      currentJitterBufferDelay !== null &&
+      currentJitterBufferEmitted !== null &&
+      typeof previousSample.jitterBufferDelay === 'number' &&
+      typeof previousSample.jitterBufferEmittedCount === 'number'
+    ) {
+      const deltaEmitted = currentJitterBufferEmitted - previousSample.jitterBufferEmittedCount;
+      const deltaDelaySec = currentJitterBufferDelay - previousSample.jitterBufferDelay;
+      if (deltaEmitted > 0 && deltaDelaySec >= 0) {
+        jitterBufferMs = Number(((deltaDelaySec * 1000) / deltaEmitted).toFixed(1));
+      }
+    }
   }
 
   const nextSample = {
@@ -98,7 +122,9 @@ export function parseWebRtcStatsReport(statsIterable, previousSample, nowMs = Da
     packetsReceived: packetsReceived ?? 0,
     framesDecoded: framesDecoded ?? 0,
     framesDropped: framesDropped ?? 0,
-    totalDecodeTime: currentTotalDecodeTime ?? 0
+    totalDecodeTime: currentTotalDecodeTime ?? 0,
+    jitterBufferDelay: currentJitterBufferDelay ?? 0,
+    jitterBufferEmittedCount: currentJitterBufferEmitted ?? 0
   };
 
   return {
@@ -111,7 +137,8 @@ export function parseWebRtcStatsReport(statsIterable, previousSample, nowMs = Da
       framesDecoded,
       avgDecodeTimeMs,
       renderedFps,
-      framesDropped
+      framesDropped,
+      jitterBufferMs
     },
     nextSample
   };
