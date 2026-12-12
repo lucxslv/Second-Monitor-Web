@@ -82,6 +82,41 @@ public class AudioPipelineTests
     }
 
     [Fact]
+    public void Converter_Quad_MixesEachRearChannelIntoItsOwnSide()
+    {
+        // Quadrifônico: FL, FR, BL, BR (sem centro).
+        var input = FloatBytes(0.1f, 0.2f, 0.4f, 0.0f);
+        var converter = new StereoAudioConverter(48000, 4, AudioSampleFormat.Float32);
+
+        var output = converter.Convert(input).ToArray();
+
+        Assert.Equal(0.1f + 0.4f * 0.7071f, output[0], 4);
+        Assert.Equal(0.2f, output[1], 4);
+    }
+
+    [Fact]
+    public void Converter_UsesTheChannelMaskWhenGiven()
+    {
+        // 4 canais com centro e LFE (FL, FR, FC, LFE): o LFE fica de fora.
+        int mask = StereoAudioConverter.SpeakerFrontLeft | StereoAudioConverter.SpeakerFrontRight |
+                   StereoAudioConverter.SpeakerFrontCenter | StereoAudioConverter.SpeakerLowFrequency;
+        var input = FloatBytes(0.1f, 0.2f, 0.4f, 0.9f);
+        var converter = new StereoAudioConverter(48000, 4, AudioSampleFormat.Float32, mask);
+
+        var output = converter.Convert(input).ToArray();
+
+        Assert.Equal(0.1f + 0.4f * 0.7071f, output[0], 4);
+        Assert.Equal(0.2f + 0.4f * 0.7071f, output[1], 4);
+    }
+
+    [Fact]
+    public void ChannelMask_IsReadFromTheExtensibleFormat()
+    {
+        Assert.Equal(0x3, SystemAudioStreamer.ChannelMask(new WaveFormatExtensible(48000, 32, 2)));
+        Assert.Equal(0x3F, SystemAudioStreamer.ChannelMask(new WaveFormatExtensible(48000, 32, 6)));
+    }
+
+    [Fact]
     public void Converter_44100_IsResampledTo48000()
     {
         var converter = new StereoAudioConverter(44100, 2, AudioSampleFormat.Float32);

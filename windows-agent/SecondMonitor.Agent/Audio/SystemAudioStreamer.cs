@@ -111,7 +111,8 @@ public sealed class SystemAudioStreamer : IDisposable
                     throw new NotSupportedException($"formato do mix sem suporte: {mix}");
                 }
 
-                _converter = new StereoAudioConverter(mix.SampleRate, mix.Channels, sampleFormat);
+                int channelMask = mix is WaveFormatExtensible ext ? ChannelMask(ext) : 0;
+                _converter = new StereoAudioConverter(mix.SampleRate, mix.Channels, sampleFormat, channelMask);
                 capture.DataAvailable += OnDataAvailable;
                 capture.RecordingStopped += OnRecordingStopped;
                 _capture = capture;
@@ -250,6 +251,14 @@ public sealed class SystemAudioStreamer : IDisposable
             OpenCaptureLocked();
         }
     }
+
+    // dwChannelMask do WAVEFORMATEXTENSIBLE. O NAudio guarda o campo, mas não
+    // o expõe: lido por reflection (campo privado "dwChannelMask").
+    private static readonly System.Reflection.FieldInfo? ChannelMaskField =
+        typeof(WaveFormatExtensible).GetField("dwChannelMask", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+
+    internal static int ChannelMask(WaveFormatExtensible format) =>
+        ChannelMaskField?.GetValue(format) is int mask ? mask : 0;
 
     internal static bool TryGetSampleFormat(WaveFormat format, out AudioSampleFormat sampleFormat)
     {

@@ -17,14 +17,32 @@ public enum AudioSampleFormat
 /// estéreo float intercalado a 48 kHz, o formato do Opus.
 ///
 /// O mix compartilhado quase sempre já é float 48 kHz estéreo e passa direto;
-/// 44,1 kHz é reamostrado (resampler do Concentus) e 5.1/7.1 é reduzido a
-/// estéreo pela ordem padrão do Windows (FL, FR, FC, LFE, BL, BR, SL, SR).
+/// 44,1 kHz é reamostrado (resampler do Concentus) e mais de dois canais são
+/// reduzidos a estéreo pela máscara de alto-falantes do formato (quadrifônico,
+/// 5.1, 7.1...). Os canais vêm na ordem dos bits da máscara; sem máscara,
+/// vale a disposição padrão do Windows para aquele número de canais.
 /// </summary>
 public sealed class StereoAudioConverter
 {
     public const int OutputSampleRate = 48000;
-    private const float CenterGain = 0.7071f;
-    private const float SurroundGain = 0.7071f;
+    private const float SideGain = 0.7071f;
+
+    // SPEAKER_* do ksmedia.h, na ordem em que os canais aparecem no quadro.
+    public const int SpeakerFrontLeft = 0x1;
+    public const int SpeakerFrontRight = 0x2;
+    public const int SpeakerFrontCenter = 0x4;
+    public const int SpeakerLowFrequency = 0x8;
+    public const int SpeakerBackLeft = 0x10;
+    public const int SpeakerBackRight = 0x20;
+    public const int SpeakerFrontLeftOfCenter = 0x40;
+    public const int SpeakerFrontRightOfCenter = 0x80;
+    public const int SpeakerBackCenter = 0x100;
+    public const int SpeakerSideLeft = 0x200;
+    public const int SpeakerSideRight = 0x400;
+
+    // Ganho (esquerda, direita) de cada canal do quadro.
+    private readonly float[] _leftGain;
+    private readonly float[] _rightGain;
 
     private readonly int _channels;
     private readonly AudioSampleFormat _format;
@@ -33,7 +51,7 @@ public sealed class StereoAudioConverter
     private float[] _stereo = Array.Empty<float>();
     private float[] _resampled = Array.Empty<float>();
 
-    public StereoAudioConverter(int sampleRate, int channels, AudioSampleFormat format)
+    public StereoAudioConverter(int sampleRate, int channels, AudioSampleFormat format, int channelMask = 0)
     {
         if (sampleRate <= 0) throw new ArgumentOutOfRangeException(nameof(sampleRate));
         if (channels <= 0) throw new ArgumentOutOfRangeException(nameof(channels));
@@ -42,6 +60,7 @@ public sealed class StereoAudioConverter
         _channels = channels;
         _format = format;
         _bytesPerFrame = channels * BytesPerSample(format);
+        (_leftGain, _rightGain) = BuildDownmix(channels, channelMask);
         if (sampleRate != OutputSampleRate)
         {
             // Qualidade 5: o padrão do Speex para áudio de desktop; custo baixo.
@@ -51,6 +70,59 @@ public sealed class StereoAudioConverter
     }
 
     public int SourceSampleRate { get; }
+
+    /// <summary>Disposição padrão do Windows (KSAUDIO_SPEAKER_*) por número de canais.</summary>
+    public static int DefaultChannelMask(int channels) => channels switch
+    {
+        1 => SpeakerFrontCenter,
+        2 => SpeakerFrontLeft | SpeakerFrontRight,
+        3 => SpeakerFrontLeft | SpeakerFrontRight | SpeakerFrontCenter,
+        4 => SpeakerFrontLeft | SpeakerFrontRight | SpeakerBackLeft | SpeakerBackRight,          // quadrifônico
+        5 => SpeakerFrontLeft | SpeakerFrontRight | SpeakerFrontCenter | SpeakerBackLeft | SpeakerBackRight,
+        6 => 0x3F,                                                                               // 5.1
+        7 => 0x13F,                                                                              // 6.1
+        8 => 0x63F,                                                                              // 7.1 surround
+        _ => 0,
+    };
+
+    private static (float[] Left, float[] Right) BuildDownmix(int channels, int channelMask)
+    {
+        var left = new float[channels];
+        var right = new float[channels];
+        if (channels == 1)
+        {
+            left[0] = right[0] = 1f;
+            return (left, right);
+        }
+
+        int mask = channelMask != 0 && System.Numerics.BitOperations.PopCount((uint)channelMask) >= channels
+            ? channelMask
+            : DefaultChannelMask(channels);
+        int channel = 0;
+        for (int bit = 0; bit < 32 && channel < channels && mask != 0; bit++)
+        {
+            int speaker = 1 << bit;
+            if ((mask & speaker) == 0) continue;
+            (left[channel], right[channel]) = speaker switch
+            {
+                SpeakerFrontLeft or SpeakerFrontLeftOfCenter => (1f, 0f),
+                SpeakerFrontRight or SpeakerFrontRightOfCenter => (0f, 1f),
+                SpeakerFrontCenter or SpeakerBackCenter => (SideGain, SideGain),
+                SpeakerBackLeft or SpeakerSideLeft => (SideGain, 0f),
+                SpeakerBackRight or SpeakerSideRight => (0f, SideGain),
+                _ => (0f, 0f), // LFE e alto-falantes de teto ficam de fora
+            };
+            channel++;
+        }
+
+        if (channel < channels && mask == 0)
+        {
+            // Mais de 8 canais sem máscara: só os dois primeiros.
+            left[0] = 1f;
+            right[1] = 1f;
+        }
+        return (left, right);
+    }
 
     public static int BytesPerSample(AudioSampleFormat format) => format switch
     {
@@ -76,32 +148,16 @@ public sealed class StereoAudioConverter
         for (int f = 0; f < frames; f++)
         {
             var frame = input.Slice(f * _bytesPerFrame, _bytesPerFrame);
-            float left;
-            float right;
-            if (_channels == 1)
+            float left = 0f;
+            float right = 0f;
+            for (int c = 0; c < _channels; c++)
             {
-                left = right = ReadSample(frame, 0, sampleBytes);
-            }
-            else
-            {
-                left = ReadSample(frame, 0, sampleBytes);
-                right = ReadSample(frame, 1, sampleBytes);
-                if (_channels >= 3)
-                {
-                    float center = ReadSample(frame, 2, sampleBytes) * CenterGain;
-                    left += center;
-                    right += center;
-                }
-                if (_channels >= 6)
-                {
-                    left += ReadSample(frame, 4, sampleBytes) * SurroundGain;
-                    right += ReadSample(frame, 5, sampleBytes) * SurroundGain;
-                }
-                if (_channels >= 8)
-                {
-                    left += ReadSample(frame, 6, sampleBytes) * SurroundGain;
-                    right += ReadSample(frame, 7, sampleBytes) * SurroundGain;
-                }
+                float lg = _leftGain[c];
+                float rg = _rightGain[c];
+                if (lg == 0f && rg == 0f) continue;
+                float v = ReadSample(frame, c, sampleBytes);
+                left += v * lg;
+                right += v * rg;
             }
 
             _stereo[2 * f] = Math.Clamp(left, -1f, 1f);
