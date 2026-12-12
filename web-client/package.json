@@ -4,6 +4,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/client-unit.test.mjs tests/video-presentation-monitor.test.mjs tests/latency-and-input.test.mjs"
+    "test": "node --test tests/client-unit.test.mjs tests/video-presentation-monitor.test.mjs tests/latency-and-input.test.mjs tests/audio-output.test.mjs"
   }
 }

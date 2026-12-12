@@ -9,7 +9,8 @@ export function buildStartSessionPayload({
   fps = 30,
   placement = 'Right',
   fallbackDisplayIndex = 0,
-  latencyMode = null
+  latencyMode = null,
+  audioEnabled = null
 }) {
   const [width, height] = (resolution || '1280x720').split('x').map(Number);
   const parsedFps = Number(fps) || 30;
@@ -17,6 +18,8 @@ export function buildStartSessionPayload({
 
   // Atraso de exibicao pedido ao agente ('low' | 'stable'); sem ele, o padrao do agente.
   const latency = latencyMode === 'low' || latencyMode === 'stable' ? { latencyMode } : {};
+  // Som do PC ligado/desligado; sem ele, o agente manda som.
+  if (typeof audioEnabled === 'boolean') latency.audioEnabled = audioEnabled;
 
   const validPlacements = ['Left', 'Right', 'Above', 'Below'];
   const resolvedPlacement = validPlacements.includes(placement) ? placement : 'Right';

@@ -189,7 +189,8 @@ body {
 .tool:hover { background: var(--surface-hover); color: var(--text); }
 .tool[aria-pressed="true"],
 .tool[aria-expanded="true"] { color: var(--text); background: var(--surface-2); }
-#toggle-input-btn[data-enabled="false"] { color: var(--warn); }
+#toggle-input-btn[data-enabled="false"],
+#audio-btn[data-enabled="false"] { color: var(--warn); }
 
 /* Modo jogo ligado: destaque e selo de estado ("ativo" / "travado"). */
 #game-mode-btn[aria-pressed="true"] {

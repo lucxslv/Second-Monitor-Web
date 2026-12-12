@@ -1,4 +1,5 @@
 import { PendingIceQueue } from './ice-queue.js';
+import { enableOpusStereo, tagMediaStreams } from './audio-output.js';
 
 export function normalizeIceCandidate(candidateDto) {
   if (!candidateDto || !candidateDto.candidate) return null;
@@ -74,15 +75,19 @@ export class WebRtcReceiver {
   #pc = null;
   #iceQueue = new PendingIceQueue(64);
   #videoElement;
+  #audioElement;
   #onLocalCandidate;
   #onConnectionState;
   #onDataChannel;
+  #onAudioTrack;
 
-  constructor(videoElement, { onLocalCandidate, onConnectionState, onDataChannel = null }) {
+  constructor(videoElement, { onLocalCandidate, onConnectionState, onDataChannel = null, audioElement = null, onAudioTrack = null }) {
     this.#videoElement = videoElement;
+    this.#audioElement = audioElement;
     this.#onLocalCandidate = onLocalCandidate;
     this.#onConnectionState = onConnectionState;
     this.#onDataChannel = onDataChannel;
+    this.#onAudioTrack = onAudioTrack;
   }
 
   get peerConnection() {
@@ -162,6 +167,15 @@ export class WebRtcReceiver {
       };
 
       pc.ontrack = (event) => {
+        // Som do PC: elemento <audio> próprio; nunca troca a imagem do <video>.
+        if (event?.track?.kind === 'audio') {
+          if (this.#audioElement) {
+            this.#audioElement.srcObject = new MediaStream([event.track]);
+            if (this.#onAudioTrack) this.#onAudioTrack(this.#audioElement);
+          }
+          return;
+        }
+
         if (event?.receiver) {
           const target = resolvePlayoutTarget();
           if (target !== null) {
@@ -170,18 +184,13 @@ export class WebRtcReceiver {
         }
 
         if (this.#videoElement) {
-          if (event.streams && event.streams[0]) {
-            this.#videoElement.srcObject = event.streams[0];
-          } else {
-            const stream = new MediaStream([event.track]);
-            this.#videoElement.srcObject = stream;
-          }
+          this.#videoElement.srcObject = new MediaStream([event.track]);
           this.#videoElement.play().catch(() => {});
         }
       };
     }
 
-    await pc.setRemoteDescription({ type: 'offer', sdp: sdpOffer });
+    await pc.setRemoteDescription({ type: 'offer', sdp: tagMediaStreams(sdpOffer) });
 
     const queued = this.#iceQueue.markRemoteDescriptionSetAndDrain();
     for (const rawCand of queued) {
@@ -196,8 +205,9 @@ export class WebRtcReceiver {
     }
 
     const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-    return answer.sdp;
+    const sdp = enableOpusStereo(answer.sdp);
+    await pc.setLocalDescription({ type: 'answer', sdp });
+    return sdp;
   }
 
   async addServerIceCandidate(candidateDto) {
@@ -226,6 +236,9 @@ export class WebRtcReceiver {
     }
     if (this.#videoElement) {
       this.#videoElement.srcObject = null;
+    }
+    if (this.#audioElement) {
+      this.#audioElement.srcObject = null;
     }
   }
 }

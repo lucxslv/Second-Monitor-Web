@@ -148,6 +148,10 @@ public sealed class SignalingResponseEnvelope
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? LatencyMode { get; init; }
 
+    [JsonPropertyName("audioEnabled")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? AudioEnabled { get; init; }
+
     [JsonPropertyName("pairedToken")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PairedToken { get; init; }
@@ -192,6 +196,8 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
     private int _requestedFps = 60;
     // Atraso de exibicao pedido pelo cliente (start_session / set_latency_mode).
     private PlayoutLatencyMode _latencyMode = PlayoutLatencyMode.Low;
+    // Som do PC no cliente (start_session / set_audio). Ligado por padrão.
+    private bool _audioEnabled = true;
 
     public SignalingWebSocketHandler(
         AgentOptions options,
@@ -376,6 +382,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 "input_toggle" => HandleInputToggle(root),
                 "request_keyframe" => HandleRequestKeyFrame(),
                 "set_latency_mode" => HandleSetLatencyMode(root),
+                "set_audio" => HandleSetAudio(root),
                 "session_end" => await HandleSessionEndAsync(sessionToken!).ConfigureAwait(false),
                 _ => ErrorResponse("UNKNOWN_COMMAND", $"Unsupported message type '{messageType}'.", shouldClose: false)
             };
@@ -576,6 +583,11 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         {
             _latencyMode = requestedLatency;
         }
+        if (root.TryGetProperty("audioEnabled", out var audioProp) &&
+            (audioProp.ValueKind == JsonValueKind.True || audioProp.ValueKind == JsonValueKind.False))
+        {
+            _audioEnabled = audioProp.GetBoolean();
+        }
 
         bool useVirtualDisplay = root.TryGetProperty("useVirtualDisplay", out var vddProp) &&
                                  (vddProp.ValueKind == JsonValueKind.True || vddProp.ValueKind == JsonValueKind.False)
@@ -680,6 +692,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 _lastClientPresentationRecoveries = 0;
                 var streamSession = _streamSessionFactory.CreateSession();
                 streamSession.SetLatencyMode(_latencyMode);
+                streamSession.SetAudioEnabled(_audioEnabled);
                 long generationId = lease.GenerationId;
 
                 streamSession.OnLocalIceCandidate += candidate =>
@@ -943,6 +956,23 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         {
             Type = "latency_mode",
             LatencyMode = PlayoutLatencyModes.ToWireName(mode)
+        };
+    }
+
+    private SignalingResponseEnvelope HandleSetAudio(JsonElement root)
+    {
+        if (!root.TryGetProperty("enabled", out var enabledProp) ||
+            (enabledProp.ValueKind != JsonValueKind.True && enabledProp.ValueKind != JsonValueKind.False))
+        {
+            return ErrorResponse("INVALID_AUDIO_STATE", "Field 'enabled' must be true or false.", shouldClose: false);
+        }
+
+        _audioEnabled = enabledProp.GetBoolean();
+        _activeStreamSession?.SetAudioEnabled(_audioEnabled);
+        return new SignalingResponseEnvelope
+        {
+            Type = "audio_state",
+            AudioEnabled = _audioEnabled
         };
     }
 
