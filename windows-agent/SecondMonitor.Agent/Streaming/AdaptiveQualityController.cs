@@ -49,9 +49,9 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
     // O PC é outro caso. Captura e codificação rodam em série e pegam sempre a
     // imagem mais nova: um PC lento entrega menos quadros, com teto ou sem, mas
     // não acumula atraso como a fila de um decoder. O teto serve para aliviar
-    // uma carga que DURA. Medido com uma GPU fraca: abrir uma página ou religar
-    // a TV dava 3-4 s de captura lenta, e o teto ficava em 30-45 fps por até
-    // 85 s com o PC já folgado.
+    // uma carga que DURA. Medido com uma GPU fraca: 3-4 s de captura lenta
+    // (religar a TV, por exemplo) prendiam o teto em 30-45 fps, uma das vezes
+    // por mais de 7 min, com 13 ms por quadro no PC (60 fps pedem até 16,7).
     public const int ServerOverloadWindowsToLowerFps = 10;
     // Subida que não se sustenta (sobrecarga logo depois dela): a próxima
     // tentativa espera o dobro de janelas, até MaxRelaxedWindowsToRaiseFps.

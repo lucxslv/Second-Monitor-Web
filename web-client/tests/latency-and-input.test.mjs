@@ -80,7 +80,7 @@ test('auto latency returns to the minimum only after a long clean period', () =>
 
 test('auto latency: a window that is neither clean nor bad only pauses the way back', () => {
   // Medido: jitter de 5 a 10 ms com uma janela de 16 a 25 ms a cada ~5 s.
-  // Zerando a contagem nela, o atraso extra ficou quase 3 minutos.
+  // Zerando a contagem nela, o atraso extra ficou 2 min 11 s.
   const samples = Array.from({ length: 60 }, (_, i) => ({
     jitterMs: i % 5 === 4 ? 20 : 7, packetsLost: 0, packetsReceived: 1000 + i * 500
   }));
