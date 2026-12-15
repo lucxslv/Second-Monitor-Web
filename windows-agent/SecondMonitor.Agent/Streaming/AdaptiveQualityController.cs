@@ -100,11 +100,7 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
         lock (_syncLock)
         {
             _requestedFps = Math.Clamp(requestedFps, 10, 60);
-            EffectiveFps = _requestedFps;
-            _overloadedWindows = 0;
-            _relaxedWindows = 0;
-            _raiseAfterWindows = RelaxedWindowsToRaiseFps;
-            _windowsSinceRaise = -1;
+            RestoreFps();
             QualityProfileLevel clamped = (QualityProfileLevel)Math.Clamp(
                 (int)initialLevel,
                 (int)MinAllowedProfile,
@@ -118,6 +114,18 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
             _windowsSinceStepDown = 0;
             _stepUpCooldownWindows = 0;
             _stepDownCooldownWindows = 0;
+        }
+    }
+
+    public void RestoreFps()
+    {
+        lock (_syncLock)
+        {
+            EffectiveFps = _requestedFps;
+            _overloadedWindows = 0;
+            _relaxedWindows = 0;
+            _raiseAfterWindows = RelaxedWindowsToRaiseFps;
+            _windowsSinceRaise = -1;
         }
     }
 

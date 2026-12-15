@@ -299,6 +299,46 @@ public sealed class DxgiAndScreenCapturePerformanceTests
         Assert.Equal(before.Name, capture.SelectedDisplay.Name);
     }
 
+    /// <summary>
+    /// Monitor da sessão desligado: depois de uma folga a imagem segue no
+    /// principal, e volta ao monitor da sessão quando ele voltar.
+    /// </summary>
+    [Fact]
+    public async Task DxgiScreenCapture_WhenTheSessionDisplayLeaves_FollowsThePrimaryAndComesBack()
+    {
+        using var capture = new DxgiScreenCapture();
+        await capture.StartAsync(0, 1280, 720, CancellationToken.None);
+        var session = capture.SelectedDisplay!;
+        // Nome e tamanho que nenhuma saída DXGI tem: o GDI cobre, com a TV ligada ou não.
+        var primary = new DisplayInfo(0, @"\\.\DISPLAY99", session.Width / 2, session.Height / 2, 0, 0, true);
+        bool sessionDisplayOn = false;
+        capture.ReadGeometry = d => sessionDisplayOn ? d : null;
+        capture.ReadDisplays = () => [primary];
+
+        async Task<string> AfterAsync(int ms)
+        {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            do
+            {
+                await capture.WaitForFrameAsync(0, CancellationToken.None);
+                await Task.Delay(10);
+            }
+            while (System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds < ms);
+            return capture.SelectedDisplay!.Name;
+        }
+
+        Assert.Equal(session.Name, await AfterAsync(120));
+        Assert.Equal(primary.Name, await AfterAsync(1500));
+        Assert.Equal("DISPLAY99 GDI", capture.ActiveSource);
+        using (var frame = await capture.CaptureFrameAsync(CancellationToken.None))
+        {
+            Assert.NotNull(frame);
+        }
+
+        sessionDisplayOn = true;
+        Assert.Equal(session.Name, await AfterAsync(400));
+    }
+
     [Fact]
     public async Task DxgiScreenCapture_ParsecVirtualDisplay_TestCapture()
     {

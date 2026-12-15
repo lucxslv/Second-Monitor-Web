@@ -46,6 +46,17 @@ internal static class DisplaySelection
     }
 
     /// <summary>
+    /// Monitor que a sessão mostra e onde o mouse dela anda agora: o que ela
+    /// escolheu (<paramref name="sessionDevice"/>) enquanto estiver na área de
+    /// trabalho; senão o principal, para onde o Windows leva as janelas quando
+    /// um monitor é desligado.
+    /// </summary>
+    public static DisplayInfo? Follow(IReadOnlyList<DisplayInfo> displays, string? sessionDevice) =>
+        displays.FirstOrDefault(d => SameDevice(d.Name, sessionDevice))
+        ?? displays.FirstOrDefault(d => d.IsPrimary)
+        ?? displays.FirstOrDefault();
+
+    /// <summary>
     /// Saída DXGI do monitor, em qualquer adaptador: nome do dispositivo e, se
     /// nenhum bater, a mesma posição com o mesmo tamanho. Sem correspondência
     /// devolve null: a "primeira saída do primeiro adaptador" pode ser outro

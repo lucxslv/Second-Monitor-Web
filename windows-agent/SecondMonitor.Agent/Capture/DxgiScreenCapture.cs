@@ -72,6 +72,10 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     private volatile bool _isRunning;
     private bool _useDxgi;
     private DisplayInfo? _selectedDisplay;
+    // Monitor escolhido na abertura da sessão. O capturado (_selectedDisplay) só é
+    // outro enquanto este estiver fora da área de trabalho (ver LocateDisplay).
+    private DisplayInfo? _sessionDisplay;
+    private long _sessionDisplayLostTimestamp;
     private int _targetWidth;
     private int _targetHeight;
     private int _sourceWidth;
@@ -177,6 +181,9 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     private const int FirstFrameWaitMs = 100;
     // Fatia de espera do GDI enquanto cobre: o DXGI é conferido entre elas.
     private const int GdiCoverWaitMs = 10;
+    // Trocar o arranjo tira e põe monitores por instantes: só depois disso a
+    // falta do monitor da sessão vale.
+    private const int LostDisplayMs = 300;
     private long _nextTopologyCheckTimestamp;
 
     public bool IsRunning => _isRunning;
@@ -186,11 +193,17 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
 
     internal DisplayInfo? SelectedDisplay => _selectedDisplay;
 
+    public string? ActiveSource =>
+        _selectedDisplay is { } display ? $"{DisplaySelection.CleanName(display.Name)} {(IsDeliveringFromDxgi ? "DXGI" : "GDI")}" : null;
+
     /// <summary>Leitura da geometria atual; os testes trocam para simular mudanças no arranjo.</summary>
     internal Func<DisplayInfo, DisplayInfo?> ReadGeometry { get; set; } = DisplaySelection.ReadCurrent;
 
+    /// <summary>Monitores da área de trabalho; os testes trocam junto com <see cref="ReadGeometry"/>.</summary>
+    internal Func<IReadOnlyList<DisplayInfo>>? ReadDisplays { get; set; }
+
     public IReadOnlyList<DisplayInfo> GetAvailableDisplays() =>
-        _fallbackCapture.GetAvailableDisplays();
+        ReadDisplays?.Invoke() ?? _fallbackCapture.GetAvailableDisplays();
 
     public Task StartAsync(int displayIndex, int targetWidth, int targetHeight, CancellationToken ct)
     {
@@ -204,6 +217,8 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
             StopInternal();
 
             _selectedDisplay = chosen;
+            _sessionDisplay = chosen;
+            _sessionDisplayLostTimestamp = 0;
             _targetWidth = targetWidth > 0 ? targetWidth : chosen.Width;
             _targetHeight = targetHeight > 0 ? targetHeight : chosen.Height;
             _frameStride = _targetWidth * 4;
@@ -1109,7 +1124,8 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     /// Acompanha mudanças no arranjo de monitores durante a sessão. Trocar o
     /// principal desloca a origem da área de trabalho: com a posição antiga o
     /// cursor sumia do vídeo, o vigia comparava com a tela errada e o GDI
-    /// copiava a região de outro monitor.
+    /// copiava a região de outro monitor. Monitor da sessão desligado: a captura
+    /// segue no principal e volta quando ele voltar.
     /// </summary>
     private void FollowTopology()
     {
@@ -1121,21 +1137,21 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
 
         _nextTopologyCheckTimestamp = now + MsToTicks(TopologyCheckMs);
         var previous = _selectedDisplay!;
-        // Monitor fora da área de trabalho: o DXGI acusa a perda sozinho.
-        if (ReadGeometry(previous) is not { } current)
+        if (LocateDisplay(now) is not { } current)
         {
             return;
         }
 
+        bool switched = !DisplaySelection.SameDevice(current.Name, previous.Name);
         bool resized = current.Width != previous.Width || current.Height != previous.Height;
-        if (!resized && current.BoundsX == previous.BoundsX && current.BoundsY == previous.BoundsY)
+        if (!switched && !resized && current.BoundsX == previous.BoundsX && current.BoundsY == previous.BoundsY)
         {
             return;
         }
 
         _selectedDisplay = current;
         _dxgiRetry.Reset();
-        Console.Error.WriteLine($"[capture] {current.Name} mudou: {previous.Width}x{previous.Height} em ({previous.BoundsX},{previous.BoundsY}) -> {current.Width}x{current.Height} em ({current.BoundsX},{current.BoundsY}), principal={current.IsPrimary}");
+        Console.Error.WriteLine($"[capture] {previous.Name} {previous.Width}x{previous.Height} em ({previous.BoundsX},{previous.BoundsY}) -> {current.Name} {current.Width}x{current.Height} em ({current.BoundsX},{current.BoundsY}), principal={current.IsPrimary}");
         if (_fallbackCapture.IsRunning)
         {
             _fallbackCapture.MoveTo(current);
@@ -1145,10 +1161,33 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
         {
             _nextDxgiRetryTimestamp = now; // o motivo da queda pode ter acabado
         }
-        else if (resized && !RestartDxgi())
+        else if ((switched || resized) && !RestartDxgi())
         {
             LeaveDxgi();
         }
+    }
+
+    /// <summary>
+    /// O monitor da sessão como está agora ou, se ele saiu da área de trabalho,
+    /// o que a sessão mostra no lugar (<see cref="DisplaySelection.Follow"/>).
+    /// </summary>
+    private DisplayInfo? LocateDisplay(long now)
+    {
+        var session = _sessionDisplay!;
+        if (ReadGeometry(session) is { } current)
+        {
+            _sessionDisplayLostTimestamp = 0;
+            return current;
+        }
+
+        if (_sessionDisplayLostTimestamp == 0)
+        {
+            _sessionDisplayLostTimestamp = now;
+        }
+
+        return Stopwatch.GetElapsedTime(_sessionDisplayLostTimestamp, now).TotalMilliseconds < LostDisplayMs
+            ? null
+            : DisplaySelection.Follow(GetAvailableDisplays(), session.Name);
     }
 
     /// <summary>Marca a próxima tentativa de voltar ao DXGI e devolve a espera em ms.</summary>

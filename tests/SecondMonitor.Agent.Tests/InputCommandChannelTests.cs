@@ -110,6 +110,37 @@ public sealed class InputCommandChannelTests
     }
 
     [Fact]
+    public async Task MouseMove_WhileTheSessionMonitorIsOff_GoesToThePrimaryAndComesBack()
+    {
+        var tv = new DisplayInfo(0, @"\\.\DISPLAY1", 1920, 1080, 0, 0, true);
+        var virtualDisplay = new DisplayInfo(0, @"\\.\DISPLAY9", 1920, 1080, 0, 0, true);
+        var options = new AgentOptions();
+        var now = DateTimeOffset.UtcNow;
+        var pins = new PairingPinManager(TimeSpan.FromMinutes(5));
+        var sessionManager = new SessionManager(options, pins, new AuthRateLimiter());
+        var capture = new FakeScreenCaptureSource { Displays = [tv, new DisplayInfo(1, @"\\.\DISPLAY2", 1280, 720, 1920, 0, false)] };
+        var sender = new RecordingInputSender();
+        using var channel = new InputCommandChannel(options, sessionManager, capture, sender, new PressedInputStateTracker());
+        var auth = await sessionManager.AuthenticateAsync("192.168.1.50", pins.GenerateNewPin(now), "Chromebook", now);
+        var lease = await sessionManager.BeginNegotiationAsync(auth.SessionToken!, 1, 1280, 720, 30, now);
+        await sessionManager.MarkConnectedAsync(lease.GenerationId);
+
+        (int X, int Y) Move(IReadOnlyList<DisplayInfo> displays, int seconds)
+        {
+            capture.Displays = displays;
+            channel.ProcessCommand(new InputCommandDto { SessionToken = auth.SessionToken!, Action = "mouse_move", NormX = 0.5, NormY = 0.5 }, now.AddSeconds(seconds));
+            return (sender.MouseMovesWithPixels[^1].PixelX, sender.MouseMovesWithPixels[^1].PixelY);
+        }
+
+        // A sessão é da DISPLAY2, que sai antes mesmo do primeiro movimento: o
+        // índice 1 passa a ser de outro monitor, e não pode valer por ele.
+        var other = new DisplayInfo(1, @"\\.\DISPLAY3", 1280, 720, -1280, 0, false);
+        Assert.Equal((960, 540), Move([tv, other], 2));
+        Assert.Equal((960, 540), Move([virtualDisplay], 4));
+        Assert.Equal((2560, 360), Move([tv, other, new DisplayInfo(2, @"\\.\DISPLAY2", 1280, 720, 1920, 0, false)], 6));
+    }
+
+    [Fact]
     public async Task MouseMove_WhenIndicesShift_KeepsFollowingTheSameMonitor()
     {
         var options = new AgentOptions();

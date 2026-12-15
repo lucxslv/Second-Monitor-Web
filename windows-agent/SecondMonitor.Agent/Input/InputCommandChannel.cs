@@ -267,29 +267,23 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
                     true);
             }
 
-            if (_targetDeviceName is not null && _targetDeviceIndex == desiredIndex)
+            if (_targetDeviceName is null || _targetDeviceIndex != desiredIndex)
             {
-                foreach (DisplayInfo display in displays)
-                {
-                    if (DisplaySelection.SameDevice(display.Name, _targetDeviceName))
-                    {
-                        return display;
-                    }
-                }
+                RememberTargetLocked(displays, desiredIndex);
             }
 
-            foreach (DisplayInfo display in displays)
-            {
-                if (display.Index == desiredIndex)
-                {
-                    _targetDeviceName = display.Name;
-                    _targetDeviceIndex = desiredIndex;
-                    return display;
-                }
-            }
-
-            return displays[0];
+            // O mesmo monitor que a captura está mostrando.
+            return DisplaySelection.Follow(displays, _targetDeviceName);
         }
+    }
+
+    private void RememberTargetLocked(IReadOnlyList<DisplayInfo> displays, int displayIndex)
+    {
+        _targetDeviceName = DisplaySelection.Choose(
+            displays,
+            displayIndex,
+            SecondMonitor.Agent.VirtualDisplay.Win32DisplayTopologyConfigurator.IsVirtualDisplayDevice).Name;
+        _targetDeviceIndex = displayIndex;
     }
 
     private static bool TryParseMouseButton(string? buttonName, out MouseButton button)
@@ -320,6 +314,13 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
             if (nextState is not (SessionState.Connected or SessionState.Recovering))
             {
                 _targetDeviceName = null; // outra sessão pode ser de outro monitor
+            }
+
+            if (nextState == SessionState.Negotiating && _sessionManager.ActiveSession is { } session)
+            {
+                // Agora, junto com a captura: até o primeiro movimento do mouse um
+                // monitor pode sair e o índice passar a ser de outro.
+                RememberTargetLocked(_screenCaptureSource.GetAvailableDisplays(), session.DisplayIndex);
             }
         }
 

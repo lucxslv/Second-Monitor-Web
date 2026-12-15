@@ -162,4 +162,19 @@ public sealed class PrimaryMonitorChangeTests
         load.Windows(AdaptiveQualityController.RelaxedWindowsToRaiseFps, serverMs: 6, busy: 0.3);
         Assert.Equal(60, load.Controller.EffectiveFps);
     }
+
+    [Fact]
+    public void RestoreFps_AfterAnotherMonitorTakesOver_DoesNotWaitForTheRelaxedWindows()
+    {
+        var load = new Load();
+        load.Windows(12, serverMs: 93, busy: 0.95);
+        Assert.True(load.Controller.EffectiveFps < 60);
+
+        var profile = load.Controller.CurrentProfile;
+        load.Controller.RestoreFps();
+        Assert.Equal((60, profile), (load.Controller.EffectiveFps, load.Controller.CurrentProfile));
+
+        load.Windows(5, serverMs: 4, busy: 0.2);
+        Assert.Equal(60, load.Controller.EffectiveFps);
+    }
 }

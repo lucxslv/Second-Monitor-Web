@@ -360,12 +360,39 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
     public Task DetachDisplayAsync(string deviceName, CancellationToken ct = default)
     {
         // Só o monitor virtual sai do desktop: um físico nunca é desligado daqui.
-        if (IsVirtualDisplayDevice(deviceName))
+        // E só se sobrar outro: com o monitor do PC desligado ele é o único, e o
+        // Windows refaz o arranjo sozinho quando ele é desplugado.
+        if (IsVirtualDisplayDevice(deviceName) &&
+            _captureSource.GetAvailableDisplays().Any(d => !DisplaySelection.SameDevice(d.Name, deviceName)))
         {
             DetachDisplay(deviceName);
         }
 
         return Task.CompletedTask;
+    }
+
+    public async Task<DisplayInfo> DropEmptyOutputsAsync(DisplayInfo display, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(display);
+
+        // O Windows costuma largar a saída vazia sozinho quando aparece um
+        // monitor. Enquanto ela for a principal, janelas, mouse e barra de
+        // tarefas ficam num lugar que ninguém vê.
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            if (DisplayPaths.ReadTargets(activeOnly: true).All(t => t.IsConnected))
+            {
+                break;
+            }
+
+            int? result = DisplayPaths.KeepOnlyConnected(display.Name);
+            Console.Error.WriteLine($"[monitor] saída sem monitor ainda na área de trabalho; deixando só {display.Name}: {(result is null ? "monitor virtual ainda não listado" : $"código {result}")}");
+            await Task.Delay(200, ct).ConfigureAwait(false);
+        }
+
+        return _captureSource.GetAvailableDisplays()
+                   .FirstOrDefault(d => DisplaySelection.SameDevice(d.Name, display.Name))
+               ?? display;
     }
 
     public static void DetachDisplay(string deviceName)

@@ -854,7 +854,9 @@ signaling.on('webrtc_offer', async (msg) => {
       inputController.setEnabled(msg.inputEnabled, false);
     }
     if (msg.virtualDisplayActive) {
-      mostrarAviso(''); // monitor virtual subiu limpo: some qualquer aviso anterior
+      // Monitor virtual subiu limpo: some qualquer aviso anterior. Se a pessoa
+      // pediu um monitor do PC, ele está desligado e o agente explica a troca.
+      mostrarAviso(modoPedido === 'virtual' || isRestart ? '' : msg.virtualDisplayStatusMessage, { tom: 'info' });
       if (els.mInput) {
         els.mInput.title = `Monitor Virtual Estendido Ativo: Display #${msg.activeDisplayIndex}`;
       }
@@ -884,6 +886,16 @@ signaling.on('webrtc_offer', async (msg) => {
 signaling.on('quality_changed', (msg) => {
   if (els.mTransport && msg.profileName) {
     els.mTransport.title = `Qualidade Adaptativa: ${msg.profileName} (${msg.targetBitrateKbps} kbps, ${msg.targetFps} FPS) — ${msg.reason || ''}`;
+  }
+});
+
+// Monitor do PC desligado durante a transmissão. Sem monitor o Windows desenha
+// a tela ~11 vezes por segundo: o agente passa a imagem para o monitor virtual.
+signaling.on('pc_monitor', (msg) => {
+  if (msg.state === 'covered') {
+    mostrarAviso('O monitor do PC foi desligado. A imagem passou para o monitor virtual, para continuar fluida.', { tom: 'info' });
+  } else if (msg.state === 'not_covered') {
+    mostrarAviso('O monitor do PC está desligado e o Windows está desenhando a tela devagar. Ligue o monitor para a imagem voltar a ser fluida.', { tom: 'alerta', duracaoMs: 20000 });
   }
 });
 

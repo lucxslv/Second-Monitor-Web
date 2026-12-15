@@ -1086,3 +1086,13 @@ test('topbar groups: modes, diagnostics, and Encerrar isolated as a destructive 
   assert.doesNotMatch(grupo('Diagnóstico'), /end-session-btn/);
   assert.match(html, /id="end-session-btn" type="button" class="tool tool-danger"/);
 });
+
+test('app.js explains the switch when the PC monitor is turned off', async () => {
+  const fsMod = await import('node:fs');
+  const src = fsMod.readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  const handler = src.slice(src.indexOf("signaling.on('pc_monitor'"), src.indexOf("signaling.on('ice_candidate'"));
+  assert.match(handler, /msg\.state === 'covered'[^}]*tom: 'info'/);
+  assert.match(handler, /msg\.state === 'not_covered'[^}]*Ligue o monitor[^}]*tom: 'alerta'/);
+  // Duplicar com a TV já desligada: o motivo da troca vem do agente. Estender segue sem aviso.
+  assert.match(src, /mostrarAviso\(modoPedido === 'virtual' \|\| isRestart \? '' : msg\.virtualDisplayStatusMessage, \{ tom: 'info' \}\)/);
+});

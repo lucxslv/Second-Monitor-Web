@@ -1072,7 +1072,8 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                         encodeDurationMs,
                         encodeWidth,
                         encodeHeight,
-                        repeated);
+                        repeated,
+                        _captureSource.ActiveSource);
                     falhasConsecutivas = 0; // quadro encodado com sucesso: contador de falhas zera
                 }
                 catch (OperationCanceledException)

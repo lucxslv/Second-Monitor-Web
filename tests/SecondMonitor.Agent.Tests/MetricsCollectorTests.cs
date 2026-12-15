@@ -22,7 +22,7 @@ public class MetricsCollectorTests
             var collector = new PerformanceMetricsCollector(options);
 
             collector.RecordServerFrame(captureDurationMs: 4.2, encodeDurationMs: 6.8, width: 1280, height: 720);
-            collector.RecordServerFrame(captureDurationMs: 5.8, encodeDurationMs: 7.2, width: 1280, height: 720);
+            collector.RecordServerFrame(captureDurationMs: 5.8, encodeDurationMs: 7.2, width: 1280, height: 720, captureSource: "DISPLAY1 DXGI");
 
             collector.UpdateClientStats(new ClientMetricsPayload(
                 RttMs: 12.5,
@@ -55,6 +55,7 @@ public class MetricsCollectorTests
 
             using var doc = JsonDocument.Parse(lines[0]);
             Assert.Equal(12.5, doc.RootElement.GetProperty("rttMs").GetDouble());
+            Assert.Equal("DISPLAY1 DXGI", doc.RootElement.GetProperty("captureSource").GetString());
             Assert.False(doc.RootElement.TryGetProperty("oneWayLatencyMs", out _));
             Assert.False(doc.RootElement.TryGetProperty("inputLatencyMs", out _));
         }

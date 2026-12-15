@@ -30,7 +30,9 @@ public sealed record StageMetricsSnapshot(
     // parada ou refinando a nitidez).
     [property: JsonPropertyName("changedFps")] double? ChangedFps = null,
     [property: JsonPropertyName("jitterBufferMs")] double? JitterBufferMs = null,
-    [property: JsonPropertyName("latencyMode")] string? LatencyMode = null);
+    [property: JsonPropertyName("latencyMode")] string? LatencyMode = null,
+    // Monitor e método da captura ("DISPLAY1 DXGI").
+    [property: JsonPropertyName("captureSource")] string? CaptureSource = null);
 
 public sealed class PerformanceMetricsCollector
 {
@@ -52,6 +54,7 @@ public sealed class PerformanceMetricsCollector
     private int _changedFrameCount;
     private int _lastWidth = 1280;
     private int _lastHeight = 720;
+    private string? _captureSource;
     private DateTimeOffset _windowStartUtc = DateTimeOffset.UtcNow;
     private ClientMetricsPayload? _latestClientStats;
 
@@ -122,7 +125,13 @@ public sealed class PerformanceMetricsCollector
         return true;
     }
 
-    public void RecordServerFrame(double captureDurationMs, double encodeDurationMs, int width, int height, bool repeated = false)
+    public void RecordServerFrame(
+        double captureDurationMs,
+        double encodeDurationMs,
+        int width,
+        int height,
+        bool repeated = false,
+        string? captureSource = null)
     {
         lock (_sync)
         {
@@ -137,6 +146,7 @@ public sealed class PerformanceMetricsCollector
             _frameCount++;
             if (width > 0) _lastWidth = width;
             if (height > 0) _lastHeight = height;
+            _captureSource = captureSource;
         }
     }
 
@@ -192,7 +202,8 @@ public sealed class PerformanceMetricsCollector
                 client?.PresentationRecoveries,
                 changedFps,
                 client?.JitterBufferMs,
-                client?.LatencyMode);
+                client?.LatencyMode,
+                _captureSource);
         }
 
         if (!string.IsNullOrWhiteSpace(_metricsLogDirectory))
