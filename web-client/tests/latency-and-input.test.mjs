@@ -72,10 +72,38 @@ test('auto latency returns to the minimum only after a long clean period', () =>
   const almost = feed(stable, cleanSamples(AUTO_CLEAN_WINDOWS - 1));
   assert.deepEqual(almost.changes, []);
   // Uma janela ruim zera a contagem.
-  const interrupted = feed(almost.state, [{ jitterMs: 25, packetsLost: 0, packetsReceived: 99999 }]);
+  const interrupted = feed(almost.state, [{ jitterMs: 45, packetsLost: 0, packetsReceived: 99999 }]);
   assert.equal(interrupted.state.cleanStreak, 0);
   const back = feed(interrupted.state, cleanSamples(AUTO_CLEAN_WINDOWS, 100000));
   assert.deepEqual(back.changes, ['low']);
+});
+
+test('auto latency: a window that is neither clean nor bad only pauses the way back', () => {
+  // Medido: jitter de 5 a 10 ms com uma janela de 16 a 25 ms a cada ~5 s.
+  // Zerando a contagem nela, o atraso extra ficou quase 3 minutos.
+  const samples = Array.from({ length: 60 }, (_, i) => ({
+    jitterMs: i % 5 === 4 ? 20 : 7, packetsLost: 0, packetsReceived: 1000 + i * 500
+  }));
+  const { state, changes } = feed(createAutoLatencyState('stable'), samples);
+  assert.deepEqual(changes, ['low']);
+  assert.equal(state.mode, 'low');
+
+  // Só janelas intermediárias: não há prova de rede limpa, continua estável.
+  const middling = feed(createAutoLatencyState('stable'), samples.map((s) => ({ ...s, jitterMs: 22 })));
+  assert.deepEqual(middling.changes, []);
+});
+
+test('auto latency does not blame the network for the jitter of a slow PC', () => {
+  const jittery = (pcFrameMs) => Array.from({ length: AUTO_BAD_WINDOWS * 3 }, (_, i) => ({
+    jitterMs: 70, packetsLost: 0, packetsReceived: 1000 + i * 500, pcFrameMs
+  }));
+  assert.deepEqual(feed(createAutoLatencyState(), jittery(68)).changes, []);
+  assert.deepEqual(feed(createAutoLatencyState(), jittery(7)).changes, ['stable']);
+  assert.deepEqual(feed(createAutoLatencyState(), jittery(undefined)).changes, ['stable']);
+
+  // Perda de pacotes continua valendo mesmo com o PC lento.
+  const lossy = jittery(68).map((s, i) => ({ ...s, packetsLost: i * 50 }));
+  assert.deepEqual(feed(createAutoLatencyState(), lossy).changes, ['stable']);
 });
 
 test('latency preference is persisted and sanitized', () => {

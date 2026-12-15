@@ -175,7 +175,7 @@ public sealed class LatencyPipelineTests
     }
 
     [Fact]
-    public void FpsCap_DroppedFramesAndSlowServerAlsoCount()
+    public void FpsCap_DroppedFramesAlsoCount()
     {
         var dropping = new AdaptiveQualityController();
         dropping.Reset(QualityProfileLevel.Balanced, requestedFps: 60);
@@ -187,17 +187,6 @@ public sealed class LatencyPipelineTests
         }
 
         Assert.Equal(45, dropping.EffectiveFps);
-
-        var slowServer = new AdaptiveQualityController();
-        slowServer.Reset(QualityProfileLevel.Balanced, requestedFps: 60);
-        var feed2 = new Feed();
-        slowServer.ProcessMetricsSample(feed2.Next());
-        for (int i = 0; i < 3; i++)
-        {
-            slowServer.ProcessMetricsSample(feed2.Next(serverMs: 25));
-        }
-
-        Assert.Equal(45, slowServer.EffectiveFps);
     }
 
     [Fact]
@@ -240,16 +229,16 @@ public sealed class LatencyPipelineTests
     [Fact]
     public void FpsCap_ServerThatFitsTheUpperStepWithMarginComesBackTo60()
     {
-        // Pico passageiro (25 ms) derruba para 45; depois 12 ms por quadro
-        // (1080p real: captura ~8 ms + codificação ~4 ms) cabem em 60 fps com
-        // folga e o teto volta. A regra antiga exigia < 8,3 ms e prendia em 45.
+        // Carga que dura (20 ms) baixa para 45; depois 12 ms por quadro (1080p
+        // real: captura ~8 ms + codificação ~4 ms) cabem em 60 fps com folga e
+        // o teto volta. A regra antiga exigia < 8,3 ms e prendia em 45.
         var controller = new AdaptiveQualityController();
         controller.Reset(QualityProfileLevel.High, requestedFps: 60);
         var feed = new Feed();
         controller.ProcessMetricsSample(feed.Next());
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < AdaptiveQualityController.ServerOverloadWindowsToLowerFps; i++)
         {
-            controller.ProcessMetricsSample(feed.Next(serverMs: 25));
+            controller.ProcessMetricsSample(feed.Next(serverMs: 20));
         }
 
         Assert.Equal(45, controller.EffectiveFps);
@@ -271,9 +260,9 @@ public sealed class LatencyPipelineTests
         held.Reset(QualityProfileLevel.High, requestedFps: 60);
         var feed2 = new Feed();
         held.ProcessMetricsSample(feed2.Next());
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < AdaptiveQualityController.ServerOverloadWindowsToLowerFps; i++)
         {
-            held.ProcessMetricsSample(feed2.Next(serverMs: 25));
+            held.ProcessMetricsSample(feed2.Next(serverMs: 20));
         }
 
         for (int i = 0; i < 60; i++)

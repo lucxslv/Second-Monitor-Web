@@ -19,10 +19,12 @@ export const LATENCY_STORAGE_KEY = 'sm.latencia';
 
 // 'auto' (uma amostra por segundo).
 export const AUTO_BAD_WINDOWS = 3;      // 3 s seguidos de rede instável -> 'stable'
-export const AUTO_CLEAN_WINDOWS = 30;   // 30 s seguidos de rede limpa -> 'low'
+export const AUTO_CLEAN_WINDOWS = 30;   // 30 s de rede limpa, sem uma janela ruim no meio -> 'low'
 export const AUTO_BAD_JITTER_MS = 30;
 export const AUTO_CLEAN_JITTER_MS = 15;
 export const AUTO_BAD_LOSS_RATIO = 0.02;
+// Mais que um quadro de 60 fps para o PC capturar e codificar cada imagem.
+export const PC_SLOW_FRAME_MS = 17;
 
 export function normalizeLatencyPreference(value) {
   const v = String(value ?? '').trim().toLowerCase();
@@ -63,9 +65,13 @@ export function createAutoLatencyState(mode = 'low') {
 }
 
 /// Uma amostra de getStats (1 s) no modo 'auto'. Devolve o estado novo e se o
-/// modo mudou. `sample`: { jitterMs, packetsLost, packetsReceived, stalled }.
+/// modo mudou. `sample`: { jitterMs, packetsLost, packetsReceived, stalled,
+/// pcFrameMs }.
 /// `stalled` = o vídeo parou de andar nesta janela (decoder sem quadro novo
 /// com pacotes chegando).
+/// `pcFrameMs` = tempo de captura + codificação por quadro no PC. Ele entra no
+/// jitter que o navegador mede: com o PC lento, o jitter alto não é da rede, e
+/// segurar o vídeo só somaria atraso.
 export function stepAutoLatency(state, sample = {}) {
   const prev = state ?? createAutoLatencyState();
   const lost = Number(sample.packetsLost);
@@ -85,9 +91,10 @@ export function stepAutoLatency(state, sample = {}) {
   // contaria como rede limpa. Sem jitter, a janela não é limpa nem ruim.
   const jitter = typeof sample.jitterMs === 'number' ? sample.jitterMs : NaN;
   const hasJitter = Number.isFinite(jitter);
+  const pcSlow = Number(sample.pcFrameMs) > PC_SLOW_FRAME_MS;
   const bad = Boolean(sample.stalled) ||
     lossRatio > AUTO_BAD_LOSS_RATIO ||
-    (hasJitter && jitter > AUTO_BAD_JITTER_MS);
+    (hasJitter && jitter > AUTO_BAD_JITTER_MS && !pcSlow);
   const clean = !sample.stalled && lossRatio === 0 && hasJitter && jitter < AUTO_CLEAN_JITTER_MS;
 
   const next = {
@@ -95,7 +102,9 @@ export function stepAutoLatency(state, sample = {}) {
     lastPacketsLost: Number.isFinite(lost) ? lost : prev.lastPacketsLost,
     lastPacketsReceived: Number.isFinite(received) ? received : prev.lastPacketsReceived,
     badStreak: bad ? prev.badStreak + 1 : 0,
-    cleanStreak: clean ? prev.cleanStreak + 1 : 0
+    // Janela nem limpa nem ruim (jitter de 15 a 30 ms) não conta, mas também
+    // não zera: uma a cada poucos segundos prendia o atraso por minutos.
+    cleanStreak: clean ? prev.cleanStreak + 1 : bad ? 0 : prev.cleanStreak
   };
 
   if (prev.mode === 'low' && next.badStreak >= AUTO_BAD_WINDOWS) {

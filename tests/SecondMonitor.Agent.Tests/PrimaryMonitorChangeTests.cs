@@ -148,15 +148,18 @@ public sealed class PrimaryMonitorChangeTests
         load.Windows(30, serverMs: 20, busy: 0.2);
         Assert.Equal(60, load.Controller.EffectiveFps);
 
-        load.Windows(4, serverMs: 20, busy: 0.95);
+        load.Windows(AdaptiveQualityController.ServerOverloadWindowsToLowerFps, serverMs: 20, busy: 0.95);
         Assert.Equal(45, load.Controller.EffectiveFps);
     }
 
     [Fact]
-    public void AfterAPassingSlowdown_TheCapReturnsStraightToTheRequestedFps()
+    public void SustainedPcLoad_GoesStraightToTheStepThatFitsAndBack()
     {
         var load = new Load();
-        load.Windows(12, serverMs: 77, busy: 0.95);
+        load.Windows(AdaptiveQualityController.ServerOverloadWindowsToLowerFps, serverMs: 40, busy: 0.95);
+        Assert.Equal(60, load.Controller.EffectiveFps); // a primeira amostra só serve de base
+
+        load.Windows(1, serverMs: 40, busy: 0.95);
         Assert.Equal(20, load.Controller.EffectiveFps);
 
         load.Windows(AdaptiveQualityController.RelaxedWindowsToRaiseFps, serverMs: 6, busy: 0.3);
@@ -164,10 +167,70 @@ public sealed class PrimaryMonitorChangeTests
     }
 
     [Fact]
+    public void CaptureSlowerThanEveryStep_LeavesTheCapAlone()
+    {
+        // Monitor desligado: ~90 ms por quadro. Nenhum teto muda isso, e um
+        // teto baixo seguraria o fps depois de o monitor voltar.
+        var load = new Load();
+        load.Windows(60, serverMs: 93, busy: 0.95);
+        Assert.Equal(60, load.Controller.EffectiveFps);
+    }
+
+    [Fact]
+    public void ShortSlowPhaseMeasuredWhenTheTvCameBack_DoesNotLowerTheCap()
+    {
+        // Captura + codificação e ocupação, segundo a segundo (GPU fraca).
+        (double Ms, double Busy)[] measured =
+        [
+            (101.6, 0.41), (74.3, 0.92), (98.5, 1.0), (18.0, 0.73), (16.6, 0.63), (36.1, 0.76), (182.3, 0.93),
+            (172.9, 0.71), (32.0, 0.77), (11.8, 0.34), (15.9, 0.48), (10.3, 0.30), (20.9, 0.63), (9.8, 0.30),
+        ];
+        var load = new Load();
+        load.Windows(5, serverMs: 7, busy: 0.4);
+        foreach (var (ms, busy) in measured)
+        {
+            load.Windows(1, ms, busy);
+            Assert.Equal(60, load.Controller.EffectiveFps);
+        }
+    }
+
+    [Fact]
+    public void IsolatedPcSpikes_DoNotHoldTheCapDown()
+    {
+        var load = new Load();
+        load.Windows(AdaptiveQualityController.ServerOverloadWindowsToLowerFps + 1, serverMs: 20, busy: 0.95);
+        Assert.Equal(45, load.Controller.EffectiveFps);
+
+        // Um pico a cada 5 s entre janelas de 6 ms. Zerando a contagem no pico,
+        // nunca haveria 15 folgadas seguidas.
+        for (int i = 0; i < 5; i++)
+        {
+            load.Windows(4, serverMs: 6, busy: 0.3);
+            load.Windows(1, serverMs: 18, busy: 0.7);
+        }
+
+        Assert.Equal(60, load.Controller.EffectiveFps);
+    }
+
+    [Fact]
+    public void HalfTheWindowsTooSlowForTheUpperStep_KeepTheCap()
+    {
+        var load = new Load();
+        load.Windows(AdaptiveQualityController.ServerOverloadWindowsToLowerFps + 1, serverMs: 20, busy: 0.95);
+        for (int i = 0; i < 60; i++)
+        {
+            load.Windows(1, serverMs: 6, busy: 0.3);
+            load.Windows(1, serverMs: 19, busy: 0.8);
+        }
+
+        Assert.Equal(45, load.Controller.EffectiveFps);
+    }
+
+    [Fact]
     public void RestoreFps_AfterAnotherMonitorTakesOver_DoesNotWaitForTheRelaxedWindows()
     {
         var load = new Load();
-        load.Windows(12, serverMs: 93, busy: 0.95);
+        load.Windows(12, serverMs: 40, busy: 0.95);
         Assert.True(load.Controller.EffectiveFps < 60);
 
         var profile = load.Controller.CurrentProfile;

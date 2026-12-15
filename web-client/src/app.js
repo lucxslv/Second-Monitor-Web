@@ -238,6 +238,7 @@ const DICAS_LATENCIA = {
 };
 let preferenciaLatencia = readLatencyPreference(globalThis.localStorage);
 let latenciaAuto = createAutoLatencyState();
+let quadroDoPcMs = 0; // captura + codificação por quadro na última janela do PC
 
 function modoLatenciaAtual() {
   return resolveLatencyMode(preferenciaLatencia, latenciaAuto);
@@ -920,6 +921,7 @@ signaling.on('input_mode_changed', (msg) => {
 signaling.on('server_metrics', (msg) => {
   const m = msg.metrics;
   if (!m) return;
+  quadroDoPcMs = (m.captureDurationMs ?? 0) + (m.encodeDurationMs ?? 0);
   els.mCapture.textContent = `${m.captureDurationMs?.toFixed(2) ?? '–'} ms · ${m.width} × ${m.height}`;
   els.mEncode.textContent = typeof m.changedFps === 'number'
     ? `${m.encodeDurationMs?.toFixed(2) ?? '–'} ms · ${m.encodedFps ?? 0} fps (${m.changedFps} com imagem nova)`
@@ -1024,7 +1026,8 @@ function startMetricsReporting() {
             jitterMs: payload.jitterMs,
             packetsLost: payload.packetsLost,
             packetsReceived: payload.packetsReceived,
-            stalled: decoderStuck && packetsAreMoving
+            stalled: decoderStuck && packetsAreMoving,
+            pcFrameMs: quadroDoPcMs
           });
           latenciaAuto = passo.state;
           if (passo.changed) {
@@ -1166,6 +1169,7 @@ els.startStreamBtn.addEventListener('click', () => {
   modoPedido = selecionado;
   setStreamingUi(true);
   latenciaAuto = createAutoLatencyState(); // sessão nova começa no mínimo
+  quadroDoPcMs = 0;
 
   const payload = buildStartSessionPayload({
     sessionToken,

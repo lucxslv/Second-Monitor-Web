@@ -40,12 +40,19 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
     // segundo nao alivia a rede (o que pesa nela e o bitrate, que o perfil ja
     // controla) e so tiraria fluidez; ja um decoder no cliente ou a captura +
     // codificacao no PC que nao dao conta do fps pedido melhoram com menos
-    // quadros. Desce um degrau apos OverloadWindowsToLowerFps janelas
-    // seguidas de sobrecarga; volta um degrau apos RelaxedWindowsToRaiseFps
-    // janelas folgadas no fps de cima.
+    // quadros. Desce um degrau apos OverloadWindowsToLowerFps janelas seguidas
+    // de decoder sobrecarregado; volta com RelaxedWindowsToRaiseFps janelas
+    // folgadas no fps de cima.
     public static readonly IReadOnlyList<int> FpsSteps = [60, 45, 30, 20];
     public const int OverloadWindowsToLowerFps = 3;
     public const int RelaxedWindowsToRaiseFps = 15;
+    // O PC é outro caso. Captura e codificação rodam em série e pegam sempre a
+    // imagem mais nova: um PC lento entrega menos quadros, com teto ou sem, mas
+    // não acumula atraso como a fila de um decoder. O teto serve para aliviar
+    // uma carga que DURA. Medido com uma GPU fraca: abrir uma página ou religar
+    // a TV dava 3-4 s de captura lenta, e o teto ficava em 30-45 fps por até
+    // 85 s com o PC já folgado.
+    public const int ServerOverloadWindowsToLowerFps = 10;
     // Subida que não se sustenta (sobrecarga logo depois dela): a próxima
     // tentativa espera o dobro de janelas, até MaxRelaxedWindowsToRaiseFps.
     // Uma subida que dura RaiseHoldWindows janelas volta a espera ao normal.
@@ -83,7 +90,9 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
     private int _stepUpCooldownWindows;
     private int _stepDownCooldownWindows;
     private int _requestedFps = 60;
-    private int _overloadedWindows;
+    private int _decoderOverloadedWindows;
+    private int _serverOverloadedWindows;
+    private double _serverOverloadSumMs;
     private int _relaxedWindows;
 
     public QualityProfile CurrentProfile { get; private set; } = Profiles[QualityProfileLevel.Balanced];
@@ -122,8 +131,7 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
         lock (_syncLock)
         {
             EffectiveFps = _requestedFps;
-            _overloadedWindows = 0;
-            _relaxedWindows = 0;
+            ClearLoadCountsLocked();
             _raiseAfterWindows = RelaxedWindowsToRaiseFps;
             _windowsSinceRaise = -1;
         }
@@ -180,31 +188,37 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
             _windowsSinceRaise++;
         }
 
-        if (decoderOverloaded || serverOverloaded)
+        _decoderOverloadedWindows = decoderOverloaded ? _decoderOverloadedWindows + 1 : 0;
+        _serverOverloadedWindows = serverOverloaded ? _serverOverloadedWindows + 1 : 0;
+        _serverOverloadSumMs = serverOverloaded ? _serverOverloadSumMs + sample.ServerFrameTimeMs : 0;
+
+        if (decoderOverloaded)
         {
             _relaxedWindows = 0;
-            _overloadedWindows++;
             int lower = NextFpsStep(EffectiveFps, down: true);
-            if (_overloadedWindows >= OverloadWindowsToLowerFps && lower < EffectiveFps)
-            {
-                _overloadedWindows = 0;
-                if (_windowsSinceRaise >= 0 && _windowsSinceRaise < RaiseHoldWindows)
-                {
-                    _raiseAfterWindows = Math.Min(_raiseAfterWindows * 2, MaxRelaxedWindowsToRaiseFps);
-                }
-
-                _windowsSinceRaise = -1;
-                EffectiveFps = lower;
-                string who = decoderOverloaded
-                    ? $"decodificação no cliente ({sample.AvgDecodeTimeMs:F1} ms/quadro, {dropRatio:P0} descartados)"
-                    : $"captura + codificação no PC ({sample.ServerFrameTimeMs:F1} ms/quadro)";
-                return $"Sobrecarga de {who} para {budgetMs:F1} ms por quadro; teto de fps reduzido para {lower}.";
-            }
-
-            return null;
+            return _decoderOverloadedWindows >= OverloadWindowsToLowerFps && lower < EffectiveFps
+                ? LowerFpsLocked(lower, $"decodificação no cliente ({sample.AvgDecodeTimeMs:F1} ms/quadro, {dropRatio:P0} descartados)")
+                : null;
         }
 
-        _overloadedWindows = 0;
+        if (serverOverloaded)
+        {
+            _relaxedWindows = Math.Max(0, _relaxedWindows - 1);
+            if (_serverOverloadedWindows < ServerOverloadWindowsToLowerFps)
+            {
+                return null;
+            }
+
+            // Vai direto ao maior fps em que o tempo médio cabe. Se não cabe nem
+            // no menor (monitor desligado: ~90 ms por quadro), baixar não muda
+            // nada agora e só atrasaria a volta: a captura já dita o ritmo.
+            double averageMs = _serverOverloadSumMs / _serverOverloadedWindows;
+            _serverOverloadedWindows = 0;
+            _serverOverloadSumMs = 0;
+            int fits = FpsSteps.FirstOrDefault(step => step < EffectiveFps && averageMs <= 1000.0 / step * ServerOverloadFactor);
+            return fits > 0 ? LowerFpsLocked(fits, $"captura + codificação no PC ({averageMs:F1} ms/quadro)") : null;
+        }
+
         if (_windowsSinceRaise >= RaiseHoldWindows)
         {
             _raiseAfterWindows = RelaxedWindowsToRaiseFps; // a última subida se sustentou
@@ -231,11 +245,24 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
             upper = next;
         }
 
-        bool Fits(int fps) =>
-            sample.AvgDecodeTimeMs < 1000.0 / fps * DecodeOverloadFactor * RelaxedMargin &&
-            sample.ServerFrameTimeMs < 1000.0 / fps * ServerOverloadFactor * RelaxedMargin;
+        bool Fits(int fps) => DecoderFits(fps) && sample.ServerFrameTimeMs < 1000.0 / fps * ServerOverloadFactor * RelaxedMargin;
+        bool DecoderFits(int fps) => sample.AvgDecodeTimeMs < 1000.0 / fps * DecodeOverloadFactor * RelaxedMargin;
 
-        _relaxedWindows = dropped == 0 && Fits(upper) ? _relaxedWindows + 1 : 0;
+        if (dropped > 0 || !DecoderFits(upper))
+        {
+            _relaxedWindows = 0;
+        }
+        else if (Fits(upper))
+        {
+            _relaxedWindows++;
+        }
+        else if (sample.ServerFrameTimeMs > 1000.0 / upper * ServerOverloadFactor)
+        {
+            // Pico isolado do PC: desconta, não zera. Uma janela de 18 ms a cada
+            // 5 s, entre outras de 6 ms, prendia o teto em 45 fps.
+            _relaxedWindows = Math.Max(0, _relaxedWindows - 1);
+        }
+
         if (_relaxedWindows >= _raiseAfterWindows)
         {
             int waited = _raiseAfterWindows;
@@ -246,6 +273,28 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
         }
 
         return null;
+    }
+
+    private string LowerFpsLocked(int fps, string who)
+    {
+        string reason = $"Sobrecarga de {who} para {1000.0 / EffectiveFps:F1} ms por quadro; teto de fps reduzido para {fps}.";
+        if (_windowsSinceRaise >= 0 && _windowsSinceRaise < RaiseHoldWindows)
+        {
+            _raiseAfterWindows = Math.Min(_raiseAfterWindows * 2, MaxRelaxedWindowsToRaiseFps);
+        }
+
+        _windowsSinceRaise = -1;
+        ClearLoadCountsLocked();
+        EffectiveFps = fps;
+        return reason;
+    }
+
+    private void ClearLoadCountsLocked()
+    {
+        _decoderOverloadedWindows = 0;
+        _serverOverloadedWindows = 0;
+        _serverOverloadSumMs = 0;
+        _relaxedWindows = 0;
     }
 
     /// <summary>Degrau vizinho em FpsSteps (decrescente), nunca acima do fps pedido.</summary>
