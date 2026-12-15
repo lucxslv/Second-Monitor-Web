@@ -1,0 +1,165 @@
+using SecondMonitor.Agent.Capture;
+using SecondMonitor.Agent.Streaming;
+using SecondMonitor.Agent.VirtualDisplay;
+using Xunit;
+
+namespace SecondMonitor.Agent.Tests;
+
+/// <summary>
+/// O monitor principal do Windows é escolha do usuário e muda a qualquer hora.
+/// Aqui o virtual (DISPLAY3) é o principal e o físico (DISPLAY1) é o segundo,
+/// o arranjo em que a transmissão ficava lenta ou ia para a tela errada.
+/// </summary>
+public sealed class PrimaryMonitorChangeTests
+{
+    private static readonly DisplayInfo Physical = new(0, "DISPLAY1", 1920, 1080, -1920, 0, false);
+    private static readonly DisplayInfo VirtualPrimary = new(1, "DISPLAY3", 1366, 768, 0, 0, true);
+
+    private static bool IsVirtual(string name) => DisplaySelection.SameDevice(name, "DISPLAY3");
+
+    private static DxgiOutputCandidate Output(uint adapter, uint output, string name, int x, int y, int w, int h, bool attached = true) =>
+        new(adapter, output, @"\\.\" + name, attached, x, y, w, h);
+
+    // ---------- saída DXGI ----------
+
+    [Fact]
+    public void MatchOutput_PrimaryOnAnotherAdapter_IsFoundByDeviceName()
+    {
+        var match = DisplaySelection.MatchOutput(
+            [Output(0, 0, "DISPLAY1", -1920, 0, 1920, 1080), Output(1, 0, "DISPLAY3", 0, 0, 1366, 768)],
+            VirtualPrimary);
+
+        Assert.Equal((1u, 0u), (match!.Value.Adapter, match.Value.Output));
+    }
+
+    [Fact]
+    public void MatchOutput_WithoutMatch_DoesNotAssumeTheFirstOutputIsThePrimary()
+    {
+        Assert.Null(DisplaySelection.MatchOutput([Output(0, 0, "DISPLAY1", -1920, 0, 1920, 1080)], VirtualPrimary));
+    }
+
+    [Fact]
+    public void MatchOutput_ByPosition_RequiresTheSameSizeAndAnAttachedOutput()
+    {
+        Assert.Null(DisplaySelection.MatchOutput([Output(0, 0, "DISPLAY9", 0, 0, 1920, 1080)], VirtualPrimary));
+        Assert.Null(DisplaySelection.MatchOutput([Output(0, 0, "DISPLAY3", 0, 0, 1366, 768, attached: false)], VirtualPrimary));
+        Assert.NotNull(DisplaySelection.MatchOutput([Output(0, 0, "DISPLAY9", 0, 0, 1366, 768)], VirtualPrimary));
+    }
+
+    // ---------- monitor capturado ----------
+
+    [Fact]
+    public void Choose_WhenIndexIsGone_PrefersTheVirtualDisplayEvenIfPrimary()
+    {
+        Assert.Equal("DISPLAY3", DisplaySelection.Choose([Physical, VirtualPrimary], 7, IsVirtual).Name);
+        Assert.Equal("DISPLAY1", DisplaySelection.Choose([Physical, VirtualPrimary], 0, IsVirtual).Name);
+    }
+
+    // ---------- monitor virtual na topologia ----------
+
+    [Fact]
+    public void FindAttachedVirtualDisplay_WhenVirtualIsPrimary_ReturnsItAndNotThePhysicalOne()
+    {
+        var found = Win32DisplayTopologyConfigurator.FindAttachedVirtualDisplay([Physical], [Physical, VirtualPrimary], IsVirtual);
+        Assert.Equal("DISPLAY3", found!.Name);
+    }
+
+    [Fact]
+    public void FindAttachedVirtualDisplay_WithTwoPhysicalMonitors_ReturnsNull()
+    {
+        var second = new DisplayInfo(1, "DISPLAY2", 1920, 1080, 1920, 0, false);
+        Assert.Null(Win32DisplayTopologyConfigurator.FindAttachedVirtualDisplay([Physical, second], [Physical, second], IsVirtual));
+    }
+
+    [Fact]
+    public void PlanPosition_KeepsAPrimaryVirtualDisplayAtTheOrigin()
+    {
+        var position = Win32DisplayTopologyConfigurator.PlanPosition(
+            [Physical, VirtualPrimary], @"\\.\DISPLAY3", 1366, 768, VirtualDisplayPlacement.Right);
+        Assert.Equal((0, 0), position);
+    }
+
+    [Fact]
+    public void PlanPosition_PlacesASecondaryVirtualDisplayNextToThePrimary()
+    {
+        var primary = Physical with { BoundsX = 0, IsPrimary = true };
+        var virtualDisplay = VirtualPrimary with { BoundsX = 1920, IsPrimary = false };
+        Assert.Equal((0, 1080), Win32DisplayTopologyConfigurator.PlanPosition(
+            [primary, virtualDisplay], "DISPLAY3", 1366, 768, VirtualDisplayPlacement.Below));
+    }
+
+    [Theory]
+    [InlineData(30, 60)]  // não baixa o monitor para 30 Hz
+    [InlineData(60, 60)]
+    [InlineData(24, 144)] // 144 = 6 x 24
+    [InlineData(45, 60)]  // sem múltiplo: a menor a partir de 60
+    public void ChooseRefreshRate_WithParsecRates(int fps, int expected) =>
+        Assert.Equal(expected, Win32DisplayTopologyConfigurator.ChooseRefreshRate(fps, [24, 30, 60, 144, 240]));
+
+    [Fact]
+    public void ChooseRefreshRate_WithoutModesOrAboveTheMaximum()
+    {
+        Assert.Equal(60, Win32DisplayTopologyConfigurator.ChooseRefreshRate(30, []));
+        Assert.Equal(50, Win32DisplayTopologyConfigurator.ChooseRefreshRate(60, [24, 50]));
+    }
+
+    // ---------- volta do GDI ao DXGI ----------
+
+    [Fact]
+    public void RetryBackoff_GrowsUntilDxgiStaysHealthy()
+    {
+        var backoff = new DxgiRetryBackoff();
+        Assert.Equal([500, 1000, 2000, 4000], Enumerable.Range(0, 4).Select(_ => backoff.Next()));
+
+        backoff.OnImage(200); // entregou uma imagem, mas pode cair de novo
+        Assert.Equal(8000, backoff.Next());
+        Assert.Equal([16000, 30000, 30000], Enumerable.Range(0, 3).Select(_ => backoff.Next()));
+
+        backoff.OnImage(DxgiRetryBackoff.StableMs);
+        Assert.Equal(DxgiRetryBackoff.InitialMs, backoff.Next());
+    }
+
+    // ---------- carga ----------
+
+    private sealed class Load
+    {
+        private long _decoded;
+        public AdaptiveQualityController Controller { get; } = new();
+
+        public Load() => Controller.Reset(QualityProfileLevel.High, 60);
+
+        public void Windows(int count, double serverMs, double busy)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                _decoded += 50;
+                Controller.ProcessMetricsSample(new ClientMetricsSample(
+                    RttMs: 5, JitterMs: 3, PacketsLost: 0, PacketsReceived: _decoded * 10,
+                    FramesDecoded: _decoded, FramesDropped: 0, RenderedFps: 50, AvgDecodeTimeMs: 2,
+                    ServerFrameTimeMs: serverMs, ServerBusyRatio: busy));
+            }
+        }
+    }
+
+    [Fact]
+    public void SlowButIdleCapture_DoesNotLowerTheFpsCap()
+    {
+        var load = new Load();
+        load.Windows(30, serverMs: 20, busy: 0.2);
+        Assert.Equal(60, load.Controller.EffectiveFps);
+
+        load.Windows(4, serverMs: 20, busy: 0.95);
+        Assert.Equal(45, load.Controller.EffectiveFps);
+    }
+
+    [Fact]
+    public void AfterAPassingSlowdown_TheCapReturnsStraightToTheRequestedFps()
+    {
+        var load = new Load();
+        load.Windows(12, serverMs: 77, busy: 0.95);
+        Assert.Equal(20, load.Controller.EffectiveFps);
+
+        load.Windows(AdaptiveQualityController.RelaxedWindowsToRaiseFps, serverMs: 6, busy: 0.3);
+        Assert.Equal(60, load.Controller.EffectiveFps);
+    }
+}

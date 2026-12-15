@@ -10,7 +10,7 @@ public sealed class InputCommandChannelTests
 {
     private sealed class FakeScreenCaptureSource : IScreenCaptureSource
     {
-        private readonly IReadOnlyList<DisplayInfo> _displays =
+        public IReadOnlyList<DisplayInfo> Displays { get; set; } =
         [
             new DisplayInfo(0, @"\\.\DISPLAY1", 1920, 1080, 0, 0, true),
             new DisplayInfo(1, @"\\.\DISPLAY2", 1280, 720, 1920, 0, false),
@@ -21,7 +21,7 @@ public sealed class InputCommandChannelTests
         public IReadOnlyList<DisplayInfo> GetAvailableDisplays()
         {
             GetAvailableDisplaysCallCount++;
-            return _displays;
+            return Displays;
         }
         public Task StartAsync(int displayIndex, int targetWidth, int targetHeight, CancellationToken ct) => Task.CompletedTask;
         public ValueTask<RawFrame?> CaptureFrameAsync(CancellationToken ct) => ValueTask.FromResult<RawFrame?>(null);
@@ -39,7 +39,9 @@ public sealed class InputCommandChannelTests
         public List<(int DeltaX, int DeltaY)> RelativeMoves { get; } = [];
         public List<(ushort Vk, bool IsExtended, bool IsDown)> Keys { get; } = [];
 
-        public VirtualDesktopBounds GetVirtualDesktopBounds() => new(0, 0, 3200, 1080);
+        public VirtualDesktopBounds VirtualDesktop { get; set; } = new(0, 0, 3200, 1080);
+
+        public VirtualDesktopBounds GetVirtualDesktopBounds() => VirtualDesktop;
 
         public void SendMouseMove(int absoluteVirtualX, int absoluteVirtualY) =>
             MouseMoves.Add((absoluteVirtualX, absoluteVirtualY));
@@ -80,6 +82,55 @@ public sealed class InputCommandChannelTests
         await sessionManager.MarkConnectedAsync(lease.GenerationId);
 
         return (sessionManager, auth.SessionToken!, now);
+    }
+
+    [Fact]
+    public async Task MouseMove_WhenAnotherMonitorBecomesPrimary_UsesTheNewBoundsAtOnce()
+    {
+        var options = new AgentOptions();
+        var (sessionManager, token, now) = await CreateConnectedSessionAsync(options, displayIndex: 1);
+        var capture = new FakeScreenCaptureSource();
+        var sender = new RecordingInputSender();
+        using var channel = new InputCommandChannel(options, sessionManager, capture, sender, new PressedInputStateTracker());
+        InputCommandDto Center() => new() { SessionToken = token, Action = "mouse_move", NormX = 0, NormY = 0 };
+
+        channel.ProcessCommand(Center(), now);
+        Assert.Equal((1920, 0), (sender.MouseMovesWithPixels[^1].PixelX, sender.MouseMovesWithPixels[^1].PixelY));
+
+        // DISPLAY2 vira o principal: passa à origem e a DISPLAY1 vai para a esquerda.
+        capture.Displays =
+        [
+            new DisplayInfo(0, @"\\.\DISPLAY1", 1920, 1080, -1920, 0, false),
+            new DisplayInfo(1, @"\\.\DISPLAY2", 1280, 720, 0, 0, true),
+        ];
+        sender.VirtualDesktop = new(-1920, 0, 3200, 1080);
+        channel.ProcessCommand(Center(), now.AddMilliseconds(5));
+
+        Assert.Equal((0, 0), (sender.MouseMovesWithPixels[^1].PixelX, sender.MouseMovesWithPixels[^1].PixelY));
+    }
+
+    [Fact]
+    public async Task MouseMove_WhenIndicesShift_KeepsFollowingTheSameMonitor()
+    {
+        var options = new AgentOptions();
+        var (sessionManager, token, now) = await CreateConnectedSessionAsync(options, displayIndex: 1);
+        var capture = new FakeScreenCaptureSource();
+        var sender = new RecordingInputSender();
+        using var channel = new InputCommandChannel(options, sessionManager, capture, sender, new PressedInputStateTracker());
+        InputCommandDto Corner() => new() { SessionToken = token, Action = "mouse_move", NormX = 0, NormY = 0 };
+        channel.ProcessCommand(Corner(), now);
+
+        // Um monitor novo entra no meio da lista e fica com o índice 1.
+        capture.Displays =
+        [
+            new DisplayInfo(0, @"\\.\DISPLAY1", 1920, 1080, 0, 0, true),
+            new DisplayInfo(1, @"\\.\DISPLAY5", 800, 600, 3200, 0, false),
+            new DisplayInfo(2, @"\\.\DISPLAY2", 1280, 720, 1920, 0, false),
+        ];
+        sender.VirtualDesktop = new(0, 0, 4000, 1080);
+        channel.ProcessCommand(Corner(), now.AddMilliseconds(5));
+
+        Assert.Equal(1920, sender.MouseMovesWithPixels[^1].PixelX);
     }
 
     [Fact]

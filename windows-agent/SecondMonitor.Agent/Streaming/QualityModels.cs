@@ -30,7 +30,9 @@ public sealed record ClientMetricsSample(
     double RenderedFps,
     double AvgDecodeTimeMs,
     // Captura + codificacao media por quadro no agente na mesma janela (0 = sem dado).
-    double ServerFrameTimeMs = 0);
+    double ServerFrameTimeMs = 0,
+    // Fracao da janela em que o loop esteve capturando ou codificando (1 = sem folga).
+    double ServerBusyRatio = 1);
 
 public sealed record QualityEvaluationResult(
     QualityProfile PreviousProfile,

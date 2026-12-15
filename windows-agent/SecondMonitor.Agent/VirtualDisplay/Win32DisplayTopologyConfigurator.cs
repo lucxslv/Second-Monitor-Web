@@ -64,6 +64,83 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
         return null;
     }
 
+    /// <summary>
+    /// Monitor virtual anexado ao desktop, pelo adaptador que o criou. O
+    /// Windows guarda o arranjo: se o usuário fez do virtual o principal, ele
+    /// já volta como principal na sessão seguinte. Antes "virtual" queria dizer
+    /// "não principal", e nesse caso o escolhido era o monitor FÍSICO: ele
+    /// mudava para a resolução do Chromebook, era transmitido no lugar do
+    /// virtual e era desanexado no fim da sessão. Um que acabou de aparecer tem
+    /// preferência; sem nenhum virtual, null (nunca um físico qualquer).
+    /// </summary>
+    public static DisplayInfo? FindAttachedVirtualDisplay(
+        IReadOnlyList<DisplayInfo> previousDisplays,
+        IReadOnlyList<DisplayInfo> currentDisplays,
+        Func<string, bool> isVirtual)
+    {
+        ArgumentNullException.ThrowIfNull(previousDisplays);
+        ArgumentNullException.ThrowIfNull(currentDisplays);
+        ArgumentNullException.ThrowIfNull(isVirtual);
+
+        var virtualDisplays = currentDisplays.Where(d => isVirtual(d.Name)).ToList();
+        return DetectNewlyAttachedDisplay(previousDisplays, virtualDisplays) ?? virtualDisplays.FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Posição do monitor virtual: ao lado do principal, conforme
+    /// <paramref name="placement"/>. Se o próprio virtual é o principal ele
+    /// fica onde está, na origem: calcular "ao lado do principal" o mandaria
+    /// para o lado dele mesmo e desfaria a escolha do usuário.
+    /// </summary>
+    public static (int X, int Y) PlanPosition(
+        IReadOnlyList<DisplayInfo> displays,
+        string targetDeviceName,
+        int width,
+        int height,
+        VirtualDisplayPlacement placement)
+    {
+        ArgumentNullException.ThrowIfNull(displays);
+
+        DisplayInfo primary = displays.FirstOrDefault(d => d.IsPrimary)
+                              ?? displays.FirstOrDefault()
+                              ?? new DisplayInfo(0, @"\\.\DISPLAY1", 1920, 1080, 0, 0, true);
+        if (primary.IsPrimary && DisplaySelection.SameDevice(primary.Name, targetDeviceName))
+        {
+            return (primary.BoundsX, primary.BoundsY);
+        }
+
+        return CalculateExtendedBounds(primary, width, height, placement);
+    }
+
+    /// <summary>
+    /// Taxa de atualização do monitor virtual para transmitir a
+    /// <paramref name="fps"/>: a menor taxa do driver que seja múltipla do fps
+    /// e tenha pelo menos 60 Hz (cada quadro transmitido cai sempre no mesmo
+    /// ponto da composição). Antes uma sessão de 30 fps punha o monitor em
+    /// 30 Hz: como principal, janelas e mouse do PC inteiro andavam a 30 Hz.
+    /// </summary>
+    public static int ChooseRefreshRate(int fps, IEnumerable<int> supportedHz)
+    {
+        ArgumentNullException.ThrowIfNull(supportedHz);
+
+        const int MinHz = 60;
+        int wanted = Math.Clamp(fps, 1, 240);
+        var rates = supportedHz.Where(hz => hz > 1).Distinct().OrderBy(hz => hz).ToList();
+        if (rates.Count == 0)
+        {
+            return MinHz;
+        }
+
+        int multiple = rates.FirstOrDefault(hz => hz >= MinHz && hz % wanted == 0);
+        if (multiple > 0)
+        {
+            return multiple;
+        }
+
+        int atLeast = rates.FirstOrDefault(hz => hz >= Math.Max(MinHz, wanted));
+        return atLeast > 0 ? atLeast : rates[^1];
+    }
+
     public static string NormalizeDeviceName(string? deviceName)
     {
         if (string.IsNullOrWhiteSpace(deviceName))
@@ -183,13 +260,8 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
         DisplayInfo? attached = null;
         IReadOnlyList<DisplayInfo> currentDisplays = _captureSource.GetAvailableDisplays();
 
-        // 0. Se já existir um monitor virtual ou secundário anexado ao desktop, reutilizá-lo diretamente
-        DisplayInfo? existingAttached = currentDisplays.FirstOrDefault(d => !d.IsPrimary && IsVirtualDisplayDevice(d.Name))
-                                       ?? currentDisplays.FirstOrDefault(d => !d.IsPrimary);
-        if (existingAttached is not null)
-        {
-            attached = existingAttached;
-        }
+        // 0. Monitor virtual já anexado ao desktop: reutiliza, seja ou não o principal.
+        attached = FindAttachedVirtualDisplay(previousDisplays, currentDisplays, IsVirtualDisplayDevice);
 
         // 1. Verificação se o Windows já anexou automaticamente
         if (attached is null)
@@ -238,10 +310,12 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
             return null;
         }
 
-        DisplayInfo primary = currentDisplays.FirstOrDefault(d => d.IsPrimary)
-                              ?? currentDisplays.FirstOrDefault()
-                              ?? (previousDisplays.Count > 0 ? previousDisplays[0] : new DisplayInfo(0, @"\\.\DISPLAY1", 1920, 1080, 0, 0, true));
-        var (targetX, targetY) = CalculateExtendedBounds(primary, width, height, placement);
+        var (targetX, targetY) = PlanPosition(
+            currentDisplays.Count > 0 ? currentDisplays : previousDisplays,
+            targetDeviceName,
+            width,
+            height,
+            placement);
 
         // 3. Aplica modo de exibição Win32 e anexa ao desktop interativo
         TryApplyWin32DisplayMode(targetDeviceName, width, height, refreshRateHz, targetX, targetY);
@@ -266,7 +340,7 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
                 return refreshed;
             }
 
-            refreshed = updatedDisplays.FirstOrDefault(d => !d.IsPrimary);
+            refreshed = FindAttachedVirtualDisplay(previousDisplays, updatedDisplays, IsVirtualDisplayDevice);
             if (refreshed is not null)
             {
                 return refreshed;
@@ -285,7 +359,12 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
 
     public Task DetachDisplayAsync(string deviceName, CancellationToken ct = default)
     {
-        DetachDisplay(deviceName);
+        // Só o monitor virtual sai do desktop: um físico nunca é desligado daqui.
+        if (IsVirtualDisplayDevice(deviceName))
+        {
+            DetachDisplay(deviceName);
+        }
+
         return Task.CompletedTask;
     }
 
@@ -375,6 +454,18 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
             .FirstOrDefault();
     }
 
+    private static List<(int Width, int Height, int Hz)> ListModes(string win32DeviceName)
+    {
+        var modes = new List<(int Width, int Height, int Hz)>();
+        var mode = new DEVMODEW { DmSize = (ushort)Marshal.SizeOf<DEVMODEW>() };
+        for (int i = 0; i < 1024 && EnumDisplaySettingsExW(win32DeviceName, i, ref mode, 0); i++)
+        {
+            modes.Add(((int)mode.DmPelsWidth, (int)mode.DmPelsHeight, (int)mode.DmDisplayFrequency));
+        }
+
+        return modes;
+    }
+
     private static void TryApplyWin32DisplayMode(
         string deviceName,
         int width,
@@ -420,7 +511,11 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
                     devMode.DmPositionY = positionY;
                     devMode.DmPelsWidth = (uint)targetModeWidth;
                     devMode.DmPelsHeight = (uint)targetModeHeight;
-                    devMode.DmDisplayFrequency = (uint)Math.Clamp(refreshRateHz, 25, 240);
+                    devMode.DmDisplayFrequency = (uint)ChooseRefreshRate(
+                        refreshRateHz,
+                        ListModes(win32DeviceName)
+                            .Where(m => m.Width == targetModeWidth && m.Height == targetModeHeight)
+                            .Select(m => m.Hz));
                     if (devMode.DmBitsPerPel == 0)
                     {
                         devMode.DmBitsPerPel = 32;
@@ -435,7 +530,7 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
                         CdsUpdateRegistry | CdsNoReset,
                         nint.Zero);
 
-                    // Se falhar (ex: driver só aceita 60 Hz e foi solicitado 30 FPS):
+                    // Se falhar (ex: o driver recusou a taxa de atualização):
                     if (staged != DispChangeSuccessful)
                     {
                         // 1ª tentativa: remove DmDisplayFrequency para que o driver use seu default nativo
@@ -456,13 +551,7 @@ public sealed class Win32DisplayTopologyConfigurator : IDisplayTopologyConfigura
                     // que costuma ser o menor da lista.
                     if (staged != DispChangeSuccessful)
                     {
-                        var modes = new List<(int Width, int Height)>();
-                        var probe = new DEVMODEW { DmSize = (ushort)Marshal.SizeOf<DEVMODEW>() };
-                        for (int i = 0; i < 512 && EnumDisplaySettingsExW(win32DeviceName, i, ref probe, 0); i++)
-                        {
-                            modes.Add(((int)probe.DmPelsWidth, (int)probe.DmPelsHeight));
-                        }
-
+                        var modes = ListModes(win32DeviceName).Select(m => (m.Width, m.Height));
                         var best = ChooseClosestMode(targetModeWidth, targetModeHeight, modes);
                         if (best is { } mode)
                         {

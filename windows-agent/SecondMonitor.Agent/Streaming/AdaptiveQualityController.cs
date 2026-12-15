@@ -61,6 +61,11 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
     private const int MinFramesForDropRatio = 20;
     // PC sobrecarregado: captura + codificacao por quadro passam do intervalo.
     private const double ServerOverloadFactor = 1.0;
+    // ...e o loop passa a maior parte do tempo trabalhando. Com a tela quase
+    // parada a GPU reduz o clock e cada cópia sai lenta (medido: 13 ms com 2
+    // quadros por segundo, 2 ms com 40): tempo alto sem carga não é sobrecarga,
+    // e o teto baixava logo antes de um vídeo ou de uma rolagem começar.
+    private const double ServerBusyRatio = 0.7;
     // Folga para subir: o fps de cima precisa caber com 20% de sobra no mesmo
     // critério que o derrubaria. Antes a regra pedia metade do intervalo:
     // captura + codificação de 1080p levam 8-14 ms, e para voltar a 60 fps era
@@ -160,7 +165,8 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
         double dropRatio = frames >= MinFramesForDropRatio ? (double)dropped / frames : 0.0;
 
         bool decoderOverloaded = sample.AvgDecodeTimeMs > budgetMs * DecodeOverloadFactor || dropRatio > DroppedOverloadRatio;
-        bool serverOverloaded = sample.ServerFrameTimeMs > budgetMs * ServerOverloadFactor;
+        bool serverSlow = sample.ServerFrameTimeMs > budgetMs * ServerOverloadFactor;
+        bool serverOverloaded = serverSlow && sample.ServerBusyRatio >= ServerBusyRatio;
         if (_windowsSinceRaise >= 0)
         {
             _windowsSinceRaise++;
@@ -204,11 +210,24 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
             return null;
         }
 
-        double upperBudgetMs = 1000.0 / upper;
-        bool relaxed = dropped == 0 &&
-                       sample.AvgDecodeTimeMs < upperBudgetMs * DecodeOverloadFactor * RelaxedMargin &&
-                       sample.ServerFrameTimeMs < upperBudgetMs * ServerOverloadFactor * RelaxedMargin;
-        _relaxedWindows = relaxed ? _relaxedWindows + 1 : 0;
+        if (serverSlow)
+        {
+            return null; // lento mas ocioso: não diz nada sobre caber mais fps
+        }
+
+        // Sobe direto ao maior fps em que o tempo medido cabe com folga. De
+        // degrau em degrau, uma captura lenta passageira (77 ms no GDI, teto em
+        // 20) custava 45 s para voltar a 60 depois de resolvida.
+        while (NextFpsStep(upper, down: false) is var next && next > upper && Fits(next))
+        {
+            upper = next;
+        }
+
+        bool Fits(int fps) =>
+            sample.AvgDecodeTimeMs < 1000.0 / fps * DecodeOverloadFactor * RelaxedMargin &&
+            sample.ServerFrameTimeMs < 1000.0 / fps * ServerOverloadFactor * RelaxedMargin;
+
+        _relaxedWindows = dropped == 0 && Fits(upper) ? _relaxedWindows + 1 : 0;
         if (_relaxedWindows >= _raiseAfterWindows)
         {
             int waited = _raiseAfterWindows;

@@ -899,7 +899,10 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 FramesDropped: payload.FramesDropped ?? 0,
                 RenderedFps: payload.RenderedFps ?? 0,
                 AvgDecodeTimeMs: payload.AvgDecodeTimeMs ?? 0,
-                ServerFrameTimeMs: snapshot.CaptureDurationMs + snapshot.EncodeDurationMs);
+                ServerFrameTimeMs: snapshot.CaptureDurationMs + snapshot.EncodeDurationMs,
+                // Quadro repetido so codifica; a captura conta nos que mudaram.
+                ServerBusyRatio: (((snapshot.ChangedFps ?? snapshot.EncodedFps) * snapshot.CaptureDurationMs) +
+                                  (snapshot.EncodedFps * snapshot.EncodeDurationMs)) / 1000.0);
 
             var eval = _adaptiveQualityController.ProcessMetricsSample(sample);
             if (eval.ProfileChanged || eval.FpsChanged)

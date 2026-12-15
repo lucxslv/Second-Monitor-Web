@@ -223,7 +223,7 @@ public sealed class LatencyPipelineTests
             }
         }
 
-        Assert.Equal(2, changes); // 30 -> 45 -> 60
+        Assert.Equal(1, changes); // 30 -> 60 direto: 5 ms cabem com folga nos dois
         Assert.Equal(60, controller.EffectiveFps);
 
         var thirty = new AdaptiveQualityController();
