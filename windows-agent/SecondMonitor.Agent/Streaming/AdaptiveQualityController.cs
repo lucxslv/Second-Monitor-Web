@@ -66,17 +66,19 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
     private const double DecodeOverloadFactor = 1.5;
     private const double DroppedOverloadRatio = 0.10;
     private const int MinFramesForDropRatio = 20;
-    // PC sobrecarregado: captura + codificacao por quadro passam do intervalo.
-    private const double ServerOverloadFactor = 1.0;
+    // PC sobrecarregado: captura + codificacao por quadro passam do intervalo
+    // com folga. Um pouco acima dele (17-19 ms a 60 fps) o loop ainda entrega
+    // 52-58 fps, e um teto de 45 só tiraria fluidez.
+    private const double ServerOverloadFactor = 1.2;
     // ...e o loop passa a maior parte do tempo trabalhando. Com a tela quase
     // parada a GPU reduz o clock e cada cópia sai lenta (medido: 13 ms com 2
     // quadros por segundo, 2 ms com 40): tempo alto sem carga não é sobrecarga,
     // e o teto baixava logo antes de um vídeo ou de uma rolagem começar.
     private const double ServerBusyRatio = 0.7;
     // Folga para subir: o fps de cima precisa caber com 20% de sobra no mesmo
-    // critério que o derrubaria. Antes a regra pedia metade do intervalo:
-    // captura + codificação de 1080p levam 8-14 ms, e para voltar a 60 fps era
-    // preciso < 8,3 ms; depois de descer, o fps quase nunca voltava.
+    // critério que o derrubaria (PC a 60 fps: menos de 16 ms; cai acima de 20).
+    // Antes a regra pedia metade do intervalo: captura + codificação de 1080p
+    // levam 8-16 ms, e depois de descer o fps quase nunca voltava.
     private const double RelaxedMargin = 0.8;
 
     private readonly object _syncLock = new();
@@ -215,7 +217,7 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
             double averageMs = _serverOverloadSumMs / _serverOverloadedWindows;
             _serverOverloadedWindows = 0;
             _serverOverloadSumMs = 0;
-            int fits = FpsSteps.FirstOrDefault(step => step < EffectiveFps && averageMs <= 1000.0 / step * ServerOverloadFactor);
+            int fits = FpsSteps.FirstOrDefault(step => step < EffectiveFps && averageMs <= 1000.0 / step);
             return fits > 0 ? LowerFpsLocked(fits, $"captura + codificação no PC ({averageMs:F1} ms/quadro)") : null;
         }
 
@@ -258,7 +260,7 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
         }
         else if (sample.ServerFrameTimeMs > 1000.0 / upper * ServerOverloadFactor)
         {
-            // Pico isolado do PC: desconta, não zera. Uma janela de 18 ms a cada
+            // Pico isolado do PC: desconta, não zera. Uma janela lenta a cada
             // 5 s, entre outras de 6 ms, prendia o teto em 45 fps.
             _relaxedWindows = Math.Max(0, _relaxedWindows - 1);
         }

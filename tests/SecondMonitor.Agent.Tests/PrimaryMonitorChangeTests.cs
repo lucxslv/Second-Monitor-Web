@@ -145,10 +145,10 @@ public sealed class PrimaryMonitorChangeTests
     public void SlowButIdleCapture_DoesNotLowerTheFpsCap()
     {
         var load = new Load();
-        load.Windows(30, serverMs: 20, busy: 0.2);
+        load.Windows(30, serverMs: 22, busy: 0.2);
         Assert.Equal(60, load.Controller.EffectiveFps);
 
-        load.Windows(AdaptiveQualityController.ServerOverloadWindowsToLowerFps, serverMs: 20, busy: 0.95);
+        load.Windows(AdaptiveQualityController.ServerOverloadWindowsToLowerFps, serverMs: 22, busy: 0.95);
         Assert.Equal(45, load.Controller.EffectiveFps);
     }
 
@@ -163,6 +163,15 @@ public sealed class PrimaryMonitorChangeTests
         Assert.Equal(20, load.Controller.EffectiveFps);
 
         load.Windows(AdaptiveQualityController.RelaxedWindowsToRaiseFps, serverMs: 6, busy: 0.3);
+        Assert.Equal(60, load.Controller.EffectiveFps);
+    }
+
+    [Fact]
+    public void PcSlightlyOverTheFrameTime_KeepsThe60FpsCap()
+    {
+        // 18 ms por quadro = 55 fps entregues: mais que os 45 do degrau de baixo.
+        var load = new Load();
+        load.Windows(120, serverMs: 18, busy: 0.98);
         Assert.Equal(60, load.Controller.EffectiveFps);
     }
 
@@ -198,7 +207,7 @@ public sealed class PrimaryMonitorChangeTests
     public void IsolatedPcSpikes_DoNotHoldTheCapDown()
     {
         var load = new Load();
-        load.Windows(AdaptiveQualityController.ServerOverloadWindowsToLowerFps + 1, serverMs: 20, busy: 0.95);
+        load.Windows(AdaptiveQualityController.ServerOverloadWindowsToLowerFps + 1, serverMs: 22, busy: 0.95);
         Assert.Equal(45, load.Controller.EffectiveFps);
 
         // Um pico a cada 5 s entre janelas de 6 ms. Zerando a contagem no pico,
@@ -206,7 +215,7 @@ public sealed class PrimaryMonitorChangeTests
         for (int i = 0; i < 5; i++)
         {
             load.Windows(4, serverMs: 6, busy: 0.3);
-            load.Windows(1, serverMs: 18, busy: 0.7);
+            load.Windows(1, serverMs: 22, busy: 0.7);
         }
 
         Assert.Equal(60, load.Controller.EffectiveFps);
@@ -216,11 +225,11 @@ public sealed class PrimaryMonitorChangeTests
     public void HalfTheWindowsTooSlowForTheUpperStep_KeepTheCap()
     {
         var load = new Load();
-        load.Windows(AdaptiveQualityController.ServerOverloadWindowsToLowerFps + 1, serverMs: 20, busy: 0.95);
+        load.Windows(AdaptiveQualityController.ServerOverloadWindowsToLowerFps + 1, serverMs: 22, busy: 0.95);
         for (int i = 0; i < 60; i++)
         {
             load.Windows(1, serverMs: 6, busy: 0.3);
-            load.Windows(1, serverMs: 19, busy: 0.8);
+            load.Windows(1, serverMs: 22, busy: 0.8);
         }
 
         Assert.Equal(45, load.Controller.EffectiveFps);

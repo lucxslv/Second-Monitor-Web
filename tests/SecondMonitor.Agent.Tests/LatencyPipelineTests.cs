@@ -229,7 +229,7 @@ public sealed class LatencyPipelineTests
     [Fact]
     public void FpsCap_ServerThatFitsTheUpperStepWithMarginComesBackTo60()
     {
-        // Carga que dura (20 ms) baixa para 45; depois 12 ms por quadro (1080p
+        // Carga que dura (22 ms) baixa para 45; depois 12 ms por quadro (1080p
         // real: captura ~8 ms + codificação ~4 ms) cabem em 60 fps com folga e
         // o teto volta. A regra antiga exigia < 8,3 ms e prendia em 45.
         var controller = new AdaptiveQualityController();
@@ -238,7 +238,7 @@ public sealed class LatencyPipelineTests
         controller.ProcessMetricsSample(feed.Next());
         for (int i = 0; i < AdaptiveQualityController.ServerOverloadWindowsToLowerFps; i++)
         {
-            controller.ProcessMetricsSample(feed.Next(serverMs: 20));
+            controller.ProcessMetricsSample(feed.Next(serverMs: 22));
         }
 
         Assert.Equal(45, controller.EffectiveFps);
@@ -249,11 +249,11 @@ public sealed class LatencyPipelineTests
 
         Assert.Equal(60, controller.EffectiveFps);
 
-        // Entre 80% e 100% do intervalo de 60 fps (13,3-16,7 ms): quem já está
-        // em 60 fica; quem está em 45 não sobe (faixa de histerese).
+        // Entre 16 e 20 ms por quadro: quem já está em 60 fica (o loop ainda
+        // entrega mais que 45); quem está em 45 não sobe (faixa de histerese).
         for (int i = 0; i < 30; i++)
         {
-            Assert.False(controller.ProcessMetricsSample(feed.Next(decodeMs: 4, serverMs: 15)).FpsChanged);
+            Assert.False(controller.ProcessMetricsSample(feed.Next(decodeMs: 4, serverMs: 18)).FpsChanged);
         }
 
         var held = new AdaptiveQualityController();
@@ -262,12 +262,12 @@ public sealed class LatencyPipelineTests
         held.ProcessMetricsSample(feed2.Next());
         for (int i = 0; i < AdaptiveQualityController.ServerOverloadWindowsToLowerFps; i++)
         {
-            held.ProcessMetricsSample(feed2.Next(serverMs: 20));
+            held.ProcessMetricsSample(feed2.Next(serverMs: 22));
         }
 
         for (int i = 0; i < 60; i++)
         {
-            held.ProcessMetricsSample(feed2.Next(decodeMs: 4, serverMs: 15));
+            held.ProcessMetricsSample(feed2.Next(decodeMs: 4, serverMs: 18));
         }
 
         Assert.Equal(45, held.EffectiveFps);
