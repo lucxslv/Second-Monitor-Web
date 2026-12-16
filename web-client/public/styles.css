@@ -24,6 +24,7 @@
   --mono: ui-monospace, "Cascadia Mono", "Roboto Mono", Cousine, Consolas, monospace;
   --radius: 8px;
   --ease: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -91,6 +92,7 @@ body {
   cursor: pointer;
 }
 .link:hover { color: var(--text); }
+.link-inline { color: var(--accent); }
 
 .select {
   width: 100%;
@@ -189,15 +191,20 @@ body {
 .tool:hover { background: var(--surface-hover); color: var(--text); }
 .tool[aria-pressed="true"],
 .tool[aria-expanded="true"] { color: var(--text); background: var(--surface-2); }
-#toggle-input-btn[data-enabled="false"],
-#audio-btn[data-enabled="false"] { color: var(--warn); }
-
-/* Modo jogo ligado: destaque e selo de estado ("ativo" / "travado"). */
-#game-mode-btn[aria-pressed="true"] {
-  color: var(--accent);
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px rgba(76, 194, 255, 0.4);
+.icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
+#audio-btn[data-enabled="true"] .icon-off,
+#audio-btn[data-enabled="false"] .icon-on { display: none; }
+
+/* Modo jogo com o mouse travado no vídeo. */
 .tool-badge {
   padding: 1px 7px;
   border-radius: 999px;
@@ -225,33 +232,119 @@ body {
 /* Antes de transmitir: só o que faz sentido sem vídeo */
 body:not([data-phase="streaming"]) .tool-group-session,
 body:not([data-phase="streaming"]) #toggle-input-btn,
-body:not([data-phase="streaming"]) #metrics-btn { display: none; }
+body:not([data-phase="streaming"]) #metrics-btn,
+body:not([data-phase="streaming"]) #latency-btn,
+body:not([data-phase="streaming"]) #pin-bar-btn,
+body[data-phase="pairing"] #fullscreen-btn { display: none; }
 body:not([data-phase="streaming"]) .tool-cluster > .tool-group-session + .tool-group {
   padding-left: 0;
   border-left: 0;
 }
 
-/* Durante a transmissão: barra flutuante que se recolhe */
+/* Durante a transmissão: aba de vidro presa ao topo, que se recolhe.
+   Recolhida ela sai do desenho (visibility): o desfoque custa GPU no
+   Chromebook por cima de um vídeo, e botões invisíveis não podem ter foco. */
 body[data-phase="streaming"] .topbar {
   position: fixed;
-  top: 8px;
+  top: 0;
   left: 50%;
-  height: 44px;
-  padding: 0 6px 0 16px;
-  gap: 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: rgba(22, 22, 22, 0.94);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  transform: translate(-50%, calc(-100% - 48px));
-  transition: transform 0.22s var(--ease);
+  height: 34px;
+  padding: 0 8px;
+  gap: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-top: none;
+  border-radius: 0 0 10px 10px;
+  background: rgba(16, 16, 20, 0.68);
+  /* Sobre uma janela branca o vidro clareava e o texto perdia contraste. */
+  -webkit-backdrop-filter: blur(14px) brightness(0.55);
+  backdrop-filter: blur(14px) brightness(0.55);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  font-weight: 500;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -100%);
+  transition: all 0.22s var(--ease-out);
 }
-body[data-phase="streaming"].toolbar-visible .topbar { transform: translate(-50%, 0); }
-body[data-phase="streaming"] .wordmark { display: none; }
-body[data-phase="streaming"] .topbar-actions { margin-left: 0; gap: 8px; }
-body[data-phase="streaming"] .tool-cluster { gap: 8px; }
+body[data-phase="streaming"].toolbar-visible .topbar {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+  /* Visível já no primeiro instante: sem isso o foco do teclado não entra. */
+  transition: all 0.22s var(--ease-out), visibility 0s;
+}
+/* Descendo (300 ms): a barra segura o clique, os controles ainda não o recebem. */
+body[data-phase="streaming"]:not(.toolbar-interactive) .topbar > *,
+body[data-phase="streaming"]:not(.toolbar-interactive) .topbar .tool { pointer-events: none; }
+body[data-phase="streaming"] .wordmark,
+body[data-phase="streaming"] .stamp-link { display: none; }
+body[data-phase="streaming"] .brand { gap: 2px; }
+body[data-phase="streaming"] .topbar-actions { margin-left: 0; gap: 6px; }
+body[data-phase="streaming"] .tool-cluster { gap: 6px; }
+body[data-phase="streaming"] .tool-group { gap: 4px; }
+body[data-phase="streaming"] .tool-group-session { padding-left: 0; border: 0; }
 body[data-phase="streaming"] .tool-cluster > .tool-group + .tool-group,
-body[data-phase="streaming"] .tool-cluster:not([hidden]) + .tool-group { padding-left: 8px; }
+body[data-phase="streaming"] .tool-cluster:not([hidden]) + .tool-group {
+  padding-left: 6px;
+  border-left-color: rgba(255, 255, 255, 0.1);
+}
+
+body[data-phase="streaming"] .tool {
+  position: relative;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 12px;
+  font-weight: 500;
+}
+body[data-phase="streaming"] .tool:hover { background: rgba(255, 255, 255, 0.07); color: #fff; }
+body[data-phase="streaming"] .tool[aria-pressed="true"],
+body[data-phase="streaming"] .tool[aria-expanded="true"] { background: rgba(255, 255, 255, 0.12); color: #fff; }
+body[data-phase="streaming"] .tool:focus-visible { outline-offset: -2px; }
+
+/* Só ícone: o nome continua no botão (leitor de tela) e aparece na dica. */
+body[data-phase="streaming"] .tool-icon { width: 26px; padding: 0; justify-content: center; }
+body[data-phase="streaming"] .tool-icon .tool-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+body[data-phase="streaming"] .tool[data-tip]:hover::after,
+body[data-phase="streaming"] .tool[data-tip]:focus-visible::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 50%;
+  padding: 3px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  background: rgba(16, 16, 20, 0.92);
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+/* Conectado: um ponto parado e a latência. Em qualquer outro estado o texto
+   volta ("Reconectando…"), e a barra fica aberta até estabilizar. */
+body[data-phase="streaming"] .badge { padding-left: 4px; font-size: 12px; gap: 6px; }
+body[data-phase="streaming"] .badge::before { width: 5px; height: 5px; }
+body[data-phase="streaming"] .badge[data-state="Connected"] { gap: 0; font-size: 0; }
+body[data-phase="streaming"] .badge[data-state="Connected"]::before { background: #10b981; opacity: 0.75; }
+body[data-phase="streaming"] .latency-btn { padding: 0 5px; font-variant-numeric: tabular-nums; }
+
+body[data-phase="streaming"] .tool-danger {
+  margin-left: 0;
+  border: 0;
+  background: rgba(239, 68, 68, 0.14);
+  color: #f87171;
+}
+body[data-phase="streaming"] .tool-danger:hover { background: #ef4444; color: #fff; }
 
 /* ---------- Palco ---------- */
 .stage {
@@ -290,29 +383,44 @@ body:not([data-phase="streaming"]) #remote-video { visibility: hidden; }
   pointer-events: none !important;
 }
 
-/* Alça visível quando a barra está recolhida; toque nela revela a barra */
+/* Filete no topo com a barra recolhida. A área de toque tem 12 px; o traço, 4. */
 .topbar-handle { display: none; }
-body[data-phase="streaming"]:not(.toolbar-visible) .topbar-handle {
+body[data-phase="streaming"] .topbar-handle {
   display: block;
-  position: absolute;
+  position: fixed;
   top: 0;
   left: 50%;
-  width: 96px;
-  height: 18px;
-  transform: translateX(-50%);
+  width: 110px;
+  height: 12px;
   z-index: 15;
+  transform: translateX(-50%);
+  transition: opacity 0.22s var(--ease-out);
   cursor: pointer;
 }
+body[data-phase="streaming"].toolbar-visible .topbar-handle { opacity: 0; pointer-events: none; }
 .topbar-handle::after {
   content: "";
-  position: absolute;
-  top: 6px;
-  left: 50%;
-  width: 40px;
+  display: block;
+  width: 110px;
   height: 4px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.28);
-  transform: translateX(-50%);
+  border-radius: 0 0 4px 4px;
+  background: rgba(255, 255, 255, 0.22);
+  /* Sobre uma janela branca do PC o filete branco sumiria. */
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.22);
+}
+
+/* Marcador de latência: no canto, sem receber toque nem clique. */
+.latency-marker {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 5;
+  width: 220px;
+  height: 62px;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.8);
+  pointer-events: none;
 }
 
 /* ---------- Painéis ---------- */
@@ -507,7 +615,7 @@ body:not([data-phase="streaming"]) #config-cancel-btn { display: none; }
   pointer-events: none;
 }
 body[data-phase="streaming"] .notices { top: 12px; }
-body[data-phase="streaming"].toolbar-visible .notices { top: 64px; }
+body[data-phase="streaming"].toolbar-visible .notices { top: 44px; }
 .notice {
   display: flex;
   align-items: flex-start;
@@ -588,6 +696,9 @@ body[data-phase="streaming"].toolbar-visible .notices { top: 64px; }
 }
 .modal-content {
   width: min(460px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  touch-action: pan-y;
   padding: 28px;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -617,9 +728,15 @@ kbd {
 }
 
 /* ---------- Telas estreitas ---------- */
-@media (max-width: 980px) {
-  /* A barra flutuante não cabe com tudo: o marcador de latência é o que sai primeiro. */
-  body[data-phase="streaming"] .stamp-link { display: none; }
+@media (max-width: 720px) {
+  /* A barra da transmissão não cabe com os nomes: ficam os ícones. */
+  body[data-phase="streaming"] .tool-toggle .tool-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }
 
 @media (max-width: 640px) {
@@ -627,6 +744,7 @@ kbd {
   .stamp-link { display: none; }
   body:not([data-phase="pairing"]) .wordmark { display: none; }
   .tool { padding: 0 8px; }
+  body:not([data-phase="streaming"]) .tool .icon { display: none; }
   .topbar-actions,
   .tool-cluster { gap: 6px; }
   .tool-cluster > .tool-group + .tool-group,

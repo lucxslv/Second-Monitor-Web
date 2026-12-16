@@ -2,6 +2,8 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
+  <!-- Igual ao da página principal: com esquemas diferentes o Chrome pinta o quadro de branco. -->
+  <meta name="color-scheme" content="dark" />
   <title>Marcador Experimental de Latência Ponta a Ponta (M1)</title>
   <style>
     body {
@@ -39,6 +41,12 @@
     .cell.active {
       background: #ff0055;
     }
+    /* Sobre o vídeo (?sobreposto): só o relógio e a fase, compactos. */
+    .sobreposto { background: transparent; }
+    .sobreposto .clock { font-size: 22px; }
+    .sobreposto .frame { display: none; }
+    .sobreposto .bar { grid-template-columns: repeat(16, 9px); gap: 3px; margin-top: 6px; }
+    .sobreposto .cell { height: 9px; border-radius: 2px; }
   </style>
 </head>
 <body>
@@ -47,6 +55,7 @@
   <div id="bar" class="bar"></div>
 
   <script>
+    document.body.classList.toggle('sobreposto', new URLSearchParams(location.search).has('sobreposto'));
     const bar = document.getElementById('bar');
     const cells = [];
     for (let i = 0; i < 16; i++) {
