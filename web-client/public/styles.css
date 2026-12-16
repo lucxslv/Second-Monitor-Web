@@ -271,6 +271,8 @@ body[data-phase="streaming"].toolbar-visible .topbar {
   opacity: 1;
   pointer-events: auto;
   transform: translate(-50%, 0);
+  /* Visível já no primeiro instante: sem isso o foco do teclado não entra. */
+  transition: all 0.22s var(--ease-out), visibility 0s;
 }
 /* Descendo (300 ms): a barra segura o clique, os controles ainda não o recebem. */
 body[data-phase="streaming"]:not(.toolbar-interactive) .topbar > *,

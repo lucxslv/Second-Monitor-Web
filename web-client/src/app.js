@@ -13,6 +13,7 @@ import {
 } from './latency-mode.js';
 import { keepVideoPixelExact } from './video-fit.js';
 import { RetractableBar } from './retractable-bar.js';
+import { BarKeyboardAccess } from './bar-keyboard-access.js';
 import { readAudioPreference, writeAudioPreference } from './audio-output.js';
 import {
   buildStartSessionPayload,
@@ -127,8 +128,8 @@ const barra = new RetractableBar({
   setVisible: (visivel) => document.body.classList.toggle('toolbar-visible', visivel),
   setInteractive: (liberada) => document.body.classList.toggle('toolbar-interactive', liberada),
   isActive: () => fase === 'streaming',
-  // Ajustes abertos ou conexão instável: o estado precisa ficar à vista.
-  mustStayOpen: () => ajustesAbertos || stateMachine.state !== SessionStates.Connected,
+  // Ajustes abertos, foco do teclado nela ou conexão instável: fica à vista.
+  mustStayOpen: () => ajustesAbertos || tecladoNaBarra.isActive || stateMachine.state !== SessionStates.Connected,
   pinned: localStorage.getItem('sm.barraFixa') === '1'
 });
 
@@ -192,6 +193,35 @@ if (els.pinBarBtn) {
     atualizarBotaoFixar();
   });
 }
+
+// ---------- Barra pelo teclado: Shift+F4 (ver bar-keyboard-access.js) ----------
+const tecladoNaBarra = new BarKeyboardAccess({
+  isAvailable: () => fase === 'streaming',
+  onEnter: () => {
+    inputController.handleFocusLoss(Date.now()); // o Shift do atalho já foi para o PC
+    mostrarBarra();
+    els.settingsToggleBtn?.focus();
+  },
+  onLeave: () => {
+    document.activeElement?.blur?.();
+    if (fase === 'streaming') mostrarBarra();
+  },
+  onEscape: () => {
+    if (!els.shortcutsModal || els.shortcutsModal.hidden) return false;
+    closeShortcutsModal();
+    return true;
+  }
+});
+window.addEventListener('keydown', (ev) => tecladoNaBarra.handleKeyDown(ev), true);
+window.addEventListener('keyup', (ev) => tecladoNaBarra.handleKeyUp(ev), true);
+window.addEventListener('pointerdown', () => tecladoNaBarra.leave(), true);
+document.addEventListener('focusout', () => {
+  // O foco novo só existe depois deste evento.
+  setTimeout(() => {
+    const dentro = [els.topbar, els.configPanel, els.shortcutsModal].some((el) => el?.contains(document.activeElement));
+    if (!dentro) tecladoNaBarra.leave();
+  }, 0);
+});
 
 // ---------- Latência na barra e marcador sobre o vídeo ----------
 let marcadorVisivel = false;
@@ -1254,6 +1284,7 @@ if (els.configCancelBtn) {
     ajustesAbertos = false;
     aplicarLayout();
     mostrarBarra();
+    if (tecladoNaBarra.isActive) els.settingsToggleBtn?.focus();
   });
 }
 
@@ -1359,6 +1390,7 @@ function openShortcutsModal() {
 
 function closeShortcutsModal() {
   if (els.shortcutsModal) {
+    if (tecladoNaBarra.isActive) els.shortcutsBtn?.focus();
     els.shortcutsModal.hidden = true;
   }
 }

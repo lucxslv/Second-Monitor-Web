@@ -81,7 +81,7 @@ Este guia prático explica como instalar, configurar e utilizar o **Second Monit
 | Ação | Como Fazer | Benefício |
 |---|---|---|
 | **Tela Cheia Nativa** | Pressione a tecla <kbd>F4</kbd> (ou botão *Tela Cheia*) | Oculta a barra de abas e a prateleira do ChromeOS, transformando o Chromebook em um monitor físico limpo. |
-| **Barra de Controles** | Encoste o mouse no centro da borda de cima, ou toque no filete | A barra desce e se recolhe 3 s depois que o mouse sai. O alfinete a deixa sempre aberta; clicar na latência mostra o marcador sobre o vídeo. |
+| **Barra de Controles** | Encoste o mouse no centro da borda de cima, toque no filete ou pressione <kbd>Shift+F4</kbd> | A barra desce e se recolhe 3 s depois que o mouse sai. O alfinete a deixa sempre aberta; clicar na latência mostra o marcador sobre o vídeo. |
 | **Capturar o Cursor** | Clique sobre a área de exibição do vídeo | O cursor do mouse fica preso na tela do monitor remoto (Pointer Lock) para rolagem e cliques precisos. |
 | **Liberar o Cursor** | Pressione e segure <kbd>Esc</kbd> ou aperte <kbd>F4</kbd> | Libera o mouse para voltar a usar o ChromeOS local. |
 | **Atalhos do Teclado** | Use <kbd>Ctrl+C</kbd>, <kbd>Ctrl+V</kbd>, setas e atalhos | Todas as teclas são encaminhadas instantaneamente para o Windows. |
