@@ -11,6 +11,7 @@ import {
   stepAutoLatency,
   writeLatencyPreference
 } from './latency-mode.js';
+import { keepVideoPixelExact } from './video-fit.js';
 import { readAudioPreference, writeAudioPreference } from './audio-output.js';
 import {
   buildStartSessionPayload,
@@ -532,6 +533,7 @@ if (els.gameModeBtn) {
 }
 
 inputController.attachToDom(els.video);
+if (els.video?.parentElement) keepVideoPixelExact(els.video, els.video.parentElement);
 
 if (els.video) {
   try {

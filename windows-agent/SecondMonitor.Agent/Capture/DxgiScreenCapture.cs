@@ -1,8 +1,6 @@
 using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
@@ -99,12 +97,8 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     // de DXGI para GDI o GDI precisa entregar o quadro inteiro de novo.
     private bool _lastDeliveryFromDxgi;
 
-    // Redução nearest-neighbor: coluna de origem de cada coluna de destino e,
-    // quando a escala é quase 1 (1366 -> 1360), trechos contínuos copiados de uma vez.
-    private int[]? _columnMap;
-    private int _columnMapWidth;
-    private (int Dst, int Src, int Len)[]? _columnRuns;
-    private uint[]? _downscaleLineBuffer;
+    // Filtro da redução (ver FrameScaler), refeito quando a fonte muda de tamanho.
+    private FrameScaler? _scaler;
 
     // Leitura parcial: só as regiões que o DXGI marca como alteradas (dirty
     // rects e destinos dos move rects) vão da GPU para o staging e do staging
@@ -122,7 +116,6 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     private OutduplMoveRect[] _moveRects = new OutduplMoveRect[32];
     private Vortice.RawRect[] _changedRects = new Vortice.RawRect[32];
     private int _changedCount;
-    private bool[]? _sourceRowChanged;
     // O staging tem a imagem inteira atual (houve leitura inteira nesta
     // duplicação) e o quadro, fora o cursor, é a leitura dele.
     private bool _stagingComplete;
@@ -347,7 +340,6 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
 
                                 _stagingTexture = _d3dDevice!.CreateTexture2D(stagingDesc);
                                 _stagingComplete = false;
-                                _columnMapWidth = 0; // a fonte pode ter mudado de tamanho
                                 long now = Stopwatch.GetTimestamp();
                                 _initTimestamp = now;
                                 _framesSinceInit = 0;
@@ -753,25 +745,17 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
             return;
         }
 
-        // Nearest-neighbor (ex.: 1920x1080 -> 1360x768). FrameSampling.SourceIndex
-        // repete esta conta para a checagem de DXGI parado.
-        EnsureColumnMap(outW);
-        long stepY = ((long)_sourceHeight << 16) / outH;
-        int previousSrcY = -1;
-        for (int y = 0; y < outH; y++)
-        {
-            int srcY = SourceRow(y, stepY);
-            uint* dstRow = (uint*)(pDst + ((long)y * stride));
-            if (srcY == previousSrcY)
-            {
-                // Ampliação: mesma linha de origem, copia a linha pronta.
-                Buffer.MemoryCopy(dstRow - (stride / 4), dstRow, stride, stride);
-                continue;
-            }
+        Scaler(outW, outH).ScaleAll(pSrc, rowPitch, pDst, stride);
+    }
 
-            ScaleRow((uint*)(pSrc + ((long)srcY * rowPitch)), dstRow, outW);
-            previousSrcY = srcY;
+    private FrameScaler Scaler(int outW, int outH)
+    {
+        if (_scaler?.Matches(_sourceWidth, _sourceHeight, outW, outH) != true)
+        {
+            _scaler = new FrameScaler(_sourceWidth, _sourceHeight, outW, outH);
         }
+
+        return _scaler;
     }
 
     /// <summary>
@@ -783,11 +767,6 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
         byte[] staging, int rowPitch, int sourceWidth, int sourceHeight,
         byte[] frame, int targetWidth, int targetHeight, Vortice.RawRect[]? changed)
     {
-        if (_sourceWidth != sourceWidth || _sourceHeight != sourceHeight)
-        {
-            _columnMapWidth = 0;
-        }
-
         _sourceWidth = sourceWidth;
         _sourceHeight = sourceHeight;
         _changedCount = 0;
@@ -870,8 +849,8 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
 
     /// <summary>
     /// Leva ao quadro só o que mudou: sem escala, os retângulos; com escala,
-    /// as linhas do quadro que amostram uma linha alterada (o staging tem a
-    /// linha inteira atual).
+    /// os pixels do quadro que dependem deles (o staging tem a imagem inteira
+    /// atual, então os vizinhos que o filtro usa também estão certos).
     /// </summary>
     private unsafe void ReadChangedRegions(byte* pSrc, int rowPitch, byte* pDst, int stride, int outW, int outH)
     {
@@ -894,38 +873,7 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
             return;
         }
 
-        if (_sourceRowChanged is null || _sourceRowChanged.Length != _sourceHeight)
-        {
-            _sourceRowChanged = new bool[_sourceHeight];
-        }
-        else
-        {
-            Array.Clear(_sourceRowChanged);
-        }
-
-        for (int i = 0; i < _changedCount; i++)
-        {
-            var r = _changedRects[i];
-            Array.Fill(_sourceRowChanged, true, r.Top, r.Bottom - r.Top);
-        }
-
-        EnsureColumnMap(outW);
-        long stepY = ((long)_sourceHeight << 16) / outH;
-        for (int y = 0; y < outH; y++)
-        {
-            int srcY = SourceRow(y, stepY);
-            if (_sourceRowChanged[srcY])
-            {
-                ScaleRow((uint*)(pSrc + ((long)srcY * rowPitch)), (uint*)(pDst + ((long)y * stride)), outW);
-            }
-        }
-    }
-
-    /// <summary>Linha de origem da linha <paramref name="y"/> do quadro (nearest-neighbor).</summary>
-    private int SourceRow(int y, long stepY)
-    {
-        int srcY = (int)((y * stepY) >> 16);
-        return srcY >= _sourceHeight ? _sourceHeight - 1 : srcY;
+        Scaler(outW, outH).ScaleRegions(pSrc, rowPitch, pDst, stride, _changedRects.AsSpan(0, _changedCount));
     }
 
     /// <summary>
@@ -966,76 +914,6 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[capture] prioridade de agendamento na GPU recusada: {ex.Message}");
-        }
-    }
-
-    private void EnsureColumnMap(int outW)
-    {
-        if (_columnMap is not null && _columnMapWidth == outW && _columnMap.Length == outW &&
-            _downscaleLineBuffer is not null && _downscaleLineBuffer.Length == _sourceWidth)
-        {
-            return;
-        }
-
-        var map = new int[outW];
-        long stepX = ((long)_sourceWidth << 16) / outW;
-        for (int x = 0; x < outW; x++)
-        {
-            int srcX = (int)((x * stepX) >> 16);
-            map[x] = srcX >= _sourceWidth ? _sourceWidth - 1 : srcX;
-        }
-
-        var runs = new List<(int Dst, int Src, int Len)>();
-        int runStart = 0;
-        for (int x = 1; x <= outW; x++)
-        {
-            if (x == outW || map[x] != map[x - 1] + 1)
-            {
-                runs.Add((runStart, map[runStart], x - runStart));
-                runStart = x;
-            }
-        }
-
-        _columnMap = map;
-        _columnMapWidth = outW;
-        // Trechos longos (escala perto de 1, ex. 1366 -> 1360: 7 trechos por
-        // linha) viram cópias de memória; o resto usa a tabela de colunas.
-        _columnRuns = runs.Count <= outW / 8 ? runs.ToArray() : null;
-        _downscaleLineBuffer = new uint[_sourceWidth];
-    }
-
-    private unsafe void ScaleRow(uint* srcRow, uint* dstRow, int outW)
-    {
-        if (_columnRuns is { } runs)
-        {
-            foreach (var (dst, src, len) in runs)
-            {
-                Buffer.MemoryCopy(srcRow + src, dstRow + dst, len * 4L, len * 4L);
-            }
-
-            return;
-        }
-
-        // A memória mapeada é lida em sequência (linha para o buffer) e a
-        // coleta salteada acontece no cache.
-        fixed (uint* line = _downscaleLineBuffer)
-        fixed (int* map = _columnMap)
-        {
-            Buffer.MemoryCopy(srcRow, line, _sourceWidth * 4L, _sourceWidth * 4L);
-            int x = 0;
-            if (Avx2.IsSupported)
-            {
-                for (; x <= outW - 8; x += 8)
-                {
-                    var idx = Avx.LoadVector256(map + x);
-                    Avx.Store(dstRow + x, Avx2.GatherVector256(line, idx, 4));
-                }
-            }
-
-            for (; x < outW; x++)
-            {
-                dstRow[x] = line[map[x]];
-            }
         }
     }
 
@@ -1374,10 +1252,6 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
         _frameBytes = 0;
         _hasImage = false;
         _lastDeliveryFromDxgi = false;
-        _columnMap = null;
-        _columnRuns = null;
-        _columnMapWidth = 0;
-        _downscaleLineBuffer = null;
         _staleReinits = 0;
         _statsTimestamp = 0;
         _lastStallRecoveryTimestamp = 0;

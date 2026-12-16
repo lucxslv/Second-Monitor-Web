@@ -300,8 +300,8 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
             OnConnectionStateChanged?.Invoke(normalized);
         };
 
-        // Captura direto no tamanho codificado: a tela inteira reduzida para ele
-        // (1366 -> 1360), sem cortar a borda direita (ver VideoFrameGeometry).
+        // Captura direto no tamanho codificado, com a tela inteira dentro dele
+        // (ver VideoFrameGeometry).
         await _captureSource.StartAsync(
             displayIndex,
             VideoFrameGeometry.AlignEncodeWidth(width),

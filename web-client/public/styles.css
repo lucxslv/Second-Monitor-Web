@@ -271,8 +271,8 @@ body[data-phase="streaming"] .tool-cluster:not([hidden]) + .tool-group { padding
   height: 100%;
   object-fit: contain;
   background: #000;
-  image-rendering: -webkit-optimize-contrast;
-  image-rendering: crisp-edges;
+  /* Redimensionar com interpolação: crisp-edges descarta pixels e serrilha o texto. */
+  image-rendering: auto;
   user-select: none;
   -webkit-user-select: none;
   touch-action: none;

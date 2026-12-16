@@ -12,25 +12,6 @@ namespace SecondMonitor.Agent.Tests;
 /// </summary>
 public sealed class CaptureStallDetectionTests
 {
-    [Theory]
-    [InlineData(1920, 1366)]
-    [InlineData(1080, 768)]
-    [InlineData(1920, 1280)]
-    [InlineData(1366, 1366)]
-    public void SourceIndex_MatchesTheDownscaleLoop(int sourceSize, int targetSize)
-    {
-        // Mesma conta do laço de ReadStagingFrame (acumulador 16.16).
-        long step = ((long)sourceSize << 16) / targetSize;
-        long acc = 0;
-        for (int t = 0; t < targetSize; t++)
-        {
-            int expected = (int)(acc >> 16);
-            if (expected >= sourceSize) expected = sourceSize - 1;
-            Assert.Equal(expected, FrameSampling.SourceIndex(t, sourceSize, targetSize));
-            acc += step;
-        }
-    }
-
     [Fact]
     public void MismatchFraction_IsZeroForTheSameScreenAtAnotherResolution()
     {
@@ -40,6 +21,18 @@ public sealed class CaptureStallDetectionTests
         double mismatch = FrameSampling.MismatchFraction(frame, tw, th, tw * 4, screen, sw, sh, sw * 4);
 
         Assert.Equal(0, mismatch);
+    }
+
+    [Fact]
+    public void MismatchFraction_IsZeroForAStillScreenFullOfDetail()
+    {
+        // Texto denso: cada pixel bem diferente do vizinho. Comparar o ponto
+        // filtrado com um pixel só acusaria travamento numa tela parada.
+        var screen = new byte[1920 * 1080 * 4];
+        new Random(5).NextBytes(screen);
+        var (frame, tw, th) = Downscale(screen, 1920, 1080, 1366, 768);
+
+        Assert.Equal(0, FrameSampling.MismatchFraction(frame, tw, th, tw * 4, screen, 1920, 1080, 1920 * 4));
     }
 
     [Fact]
@@ -109,18 +102,7 @@ public sealed class CaptureStallDetectionTests
 
     private static (byte[] Pixels, int Width, int Height) Downscale(byte[] source, int sw, int sh, int tw, int th)
     {
-        var target = new byte[tw * th * 4];
-        for (int y = 0; y < th; y++)
-        {
-            int sy = FrameSampling.SourceIndex(y, sh, th);
-            for (int x = 0; x < tw; x++)
-            {
-                int sx = FrameSampling.SourceIndex(x, sw, tw);
-                Buffer.BlockCopy(source, ((sy * sw) + sx) * 4, target, ((y * tw) + x) * 4, 4);
-            }
-        }
-
-        return (target, tw, th);
+        return (FrameScalerTests.Scale(source, sw * 4, sw, sh, tw, th), tw, th);
     }
 
     private static void Fill(byte[] pixels, int stridePixels, int x0, int y0, int w, int h, byte b, byte g, byte r)
