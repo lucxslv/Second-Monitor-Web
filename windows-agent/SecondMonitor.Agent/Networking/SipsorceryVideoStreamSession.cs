@@ -93,6 +93,18 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
     // (BUNDLE): um envio por vez, para não disputarem o contexto SRTP.
     private readonly object _sendLock = new();
 
+    // Reenvio dos pacotes de video perdidos (NACK). Tudo sob _sendLock.
+    private readonly RtpRetransmissionBuffer _retransmissions = new();
+    private readonly List<ushort> _nackedSequenceNumbers = new();
+    private ProtectRtpPacket? _innerProtectRtp;
+    private ProtectRtpPacket? _recordingProtectRtp;
+    private long _nackLogTicks;
+    private int _nackedCount;
+    private int _retransmittedCount;
+    // RTT usado ate o cliente mandar a primeira medida.
+    private const double DefaultRttMs = 50;
+    private const double NackLogIntervalMs = 10000;
+
     // O Chrome repete o PLI a cada ~200 ms enquanto espera; sem limite cada
     // repeticao viraria outro keyframe de 60-90 KB em sequencia.
     private const double MinKeyFrameIntervalMs = 250;
@@ -243,6 +255,7 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
             var track = pc.VideoStream?.LocalTrack;
             lock (_sendLock)
             {
+                RecordSentVideoPackets(pc.VideoStream);
                 if (RtpTimestampSetter is not null && track is not null)
                 {
                     RtpTimestampSetter(track, NextRtpTimestamp(track, _encodingFrameTicks));
@@ -311,11 +324,12 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
             TaskCreationOptions.LongRunning,
             TaskScheduler.Default);
 
-        return offer.sdp;
+        return VideoFeedbackSdp.AddNack(offer.sdp);
     }
 
     /// <summary>
-    /// Pedidos de keyframe (PLI/FIR) do navegador, lidos direto do pacote RTCP.
+    /// Pedidos de keyframe (PLI/FIR) e de reenvio (NACK) do navegador, lidos
+    /// direto do pacote RTCP.
     ///
     /// Causa raiz da tela congelada "para sempre": o caminho antigo
     /// (RTCPeerConnection.OnReceiveReport) NUNCA entregava um PLI, por dois
@@ -339,52 +353,110 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
     /// </summary>
     private void HandleRawTransportPacket(int localPort, IPEndPoint remoteEndPoint, byte[] buffer)
     {
-        if (buffer is not null && ContainsKeyFrameRequest(buffer))
+        if (buffer is null)
+        {
+            return;
+        }
+
+        if (ContainsKeyFrameRequest(buffer))
         {
             RequestKeyFrame();
         }
+
+        try
+        {
+            RetransmitLostPackets(buffer);
+        }
+        catch (Exception ex)
+        {
+            // Thread de recepcao do socket: uma falha aqui nao pode derruba-la.
+            Console.Error.WriteLine($"[session] falha ao reenviar pacotes: {ex.Message}");
+        }
+    }
+
+    /// <inheritdoc cref="RtcpFeedback.ContainsKeyFrameRequest"/>
+    public static bool ContainsKeyFrameRequest(ReadOnlySpan<byte> packet) =>
+        RtcpFeedback.ContainsKeyFrameRequest(packet);
+
+    /// <summary>
+    /// Passa a copiar para o historico cada pacote de video que o SIPSorcery
+    /// cifra. O contexto SRTP so existe depois do handshake DTLS, por isso a
+    /// troca acontece no envio (chamado sob _sendLock).
+    /// </summary>
+    private void RecordSentVideoPackets(VideoStream? stream)
+    {
+        var context = stream?.GetSecurityContext();
+        if (stream is null || context is null || context.ProtectRtpPacket == _recordingProtectRtp)
+        {
+            return;
+        }
+
+        _innerProtectRtp = context.ProtectRtpPacket;
+        _recordingProtectRtp ??= ProtectAndRecord;
+        stream.SetSecurityContext(
+            _recordingProtectRtp,
+            context.UnprotectRtpPacket,
+            context.ProtectRtcpPacket,
+            context.UnprotectRtcpPacket);
+    }
+
+    private int ProtectAndRecord(byte[] payload, int length, out int outLength)
+    {
+        int result = _innerProtectRtp!(payload, length, out outLength);
+        if (result == 0 && outLength >= 12)
+        {
+            _retransmissions.Record(
+                BinaryPrimitives.ReadUInt16BigEndian(payload.AsSpan(2)),
+                payload.AsSpan(0, outLength),
+                Stopwatch.GetTimestamp());
+        }
+
+        return result;
     }
 
     /// <summary>
-    /// True se o pacote RTCP (composto) contem PLI (PSFB FMT 1) ou FIR (PSFB FMT 4).
-    /// Para no primeiro cabecalho invalido — o trailer SRTCP (indice + tag de
-    /// autenticacao) que segue o ultimo subpacote nao e confundido com RTCP.
+    /// Reenvia os pacotes que o navegador pediu por NACK. Sem isto um unico
+    /// pacote perdido no Wi-Fi parava o decoder ate o proximo keyframe (1 a 3 s).
     /// </summary>
-    public static bool ContainsKeyFrameRequest(ReadOnlySpan<byte> packet)
+    private void RetransmitLostPackets(byte[] buffer)
     {
-        const byte PayloadSpecificFeedback = 206;
-        const int FmtPli = 1;
-        const int FmtFir = 4;
-
-        int offset = 0;
-        while (offset + 4 <= packet.Length)
+        var stream = _peerConnection?.VideoStream;
+        var channel = _rtpChannel;
+        var track = stream?.LocalTrack;
+        if (stream is null || channel is null || track is null || Volatile.Read(ref _disposed) != 0)
         {
-            byte first = packet[offset];
-            byte packetType = packet[offset + 1];
-
-            // Versao 2 e PT na faixa RTCP (RFC 5761 §4); RTP, STUN e DTLS que
-            // dividem o socket (BUNDLE + rtcp-mux) param aqui no primeiro byte.
-            if ((first >> 6) != 2 || packetType < 192 || packetType > 223)
-            {
-                break;
-            }
-
-            int length = (BinaryPrimitives.ReadUInt16BigEndian(packet.Slice(offset + 2, 2)) + 1) * 4;
-            if (offset + length > packet.Length)
-            {
-                break;
-            }
-
-            int fmt = first & 0x1F;
-            if (packetType == PayloadSpecificFeedback && (fmt == FmtPli || fmt == FmtFir))
-            {
-                return true;
-            }
-
-            offset += length;
+            return;
         }
 
-        return false;
+        lock (_sendLock)
+        {
+            _nackedSequenceNumbers.Clear();
+            RtcpFeedback.ReadNacks(buffer, track.Ssrc, _nackedSequenceNumbers);
+            if (_nackedSequenceNumbers.Count == 0)
+            {
+                return;
+            }
+
+            double rttMs = _metricsCollector.LatestClientRttMs ?? DefaultRttMs;
+            long now = Stopwatch.GetTimestamp();
+            foreach (ushort sequenceNumber in _nackedSequenceNumbers)
+            {
+                var decision = _retransmissions.TryTake(
+                    sequenceNumber, now, rttMs, _currentTargetBitrateKbps, out byte[]? packet);
+                if (decision == RetransmissionDecision.Send)
+                {
+                    channel.Send(RTPChannelSocketsEnum.RTP, stream.DestinationEndPoint, packet);
+                    _retransmittedCount++;
+                }
+            }
+
+            _nackedCount += _nackedSequenceNumbers.Count;
+            if (_nackLogTicks == 0 || Stopwatch.GetElapsedTime(_nackLogTicks, now).TotalMilliseconds >= NackLogIntervalMs)
+            {
+                Console.Error.WriteLine($"[session] reenvio de video nesta sessao: {_nackedCount} pacotes pedidos, {_retransmittedCount} reenviados");
+                _nackLogTicks = now;
+            }
+        }
     }
 
     public async Task<string> CreateIceRestartOfferAsync(bool forceRelay, CancellationToken ct)
@@ -397,7 +469,7 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         _peerConnection.restartIce();
         var offer = _peerConnection.createOffer(null);
         await _peerConnection.setLocalDescription(offer).ConfigureAwait(false);
-        return offer.sdp;
+        return VideoFeedbackSdp.AddNack(offer.sdp);
     }
 
     private void HandleControlDataChannelMessage(RTCDataChannel dc, DataChannelPayloadProtocols protocol, byte[] data)
@@ -555,6 +627,11 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         if (result != SetDescriptionResultEnum.OK)
         {
             throw new InvalidOperationException($"Failed to set remote SDP answer: {result}");
+        }
+
+        if (!VideoFeedbackSdp.AcceptsNack(sdpAnswer))
+        {
+            Console.Error.WriteLine("[session] o navegador nao aceitou o NACK: pacote perdido so se recupera com keyframe");
         }
 
         return Task.CompletedTask;

@@ -148,6 +148,18 @@ public sealed class PerformanceMetricsCollector
         }
     }
 
+    /// <summary>Último RTT medido pelo cliente (null antes da primeira amostra).</summary>
+    public double? LatestClientRttMs
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _latestClientStats?.RttMs;
+            }
+        }
+    }
+
     public async Task<StageMetricsSnapshot> EmitSnapshotAsync(string sessionId, CancellationToken ct)
     {
         DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
