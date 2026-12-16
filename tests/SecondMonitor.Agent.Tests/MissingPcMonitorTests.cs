@@ -254,6 +254,22 @@ public sealed class MissingPcMonitorTests
         Assert.Equal([PcMonitorChange.Covered], await agent.CheckAsync(Enough));
     }
 
+    [Theory]
+    [InlineData(false, false)] // sem driver
+    [InlineData(true, true)]   // driver presente, Windows recusa
+    public async Task StreamStartedWithTheTvOffAndNoVirtualDisplay_StillWarns(bool driverAvailable, bool configureFails)
+    {
+        // A resposta do início só diz "monitor físico"; quem avisa a pessoa é a
+        // conferência seguinte (pc_monitor: not_covered), logo após conectar.
+        var pc = new FakePc { TvOn = false, DriverAvailable = driverAvailable, ConfigureFails = configureFails };
+        await using var agent = await Agent.CreateAsync(pc);
+        await agent.StartStreamAsync();
+        Assert.False(agent.Lifecycle.IsVirtualDisplayActive);
+
+        Assert.Equal([PcMonitorChange.NotCovered], await agent.CheckAsync(Enough));
+        Assert.Equal(SessionState.Connected, agent.Sessions.CurrentState);
+    }
+
     [Fact]
     public async Task WindowsRefusingTheVirtualDisplay_ReturnsTheSlotAndKeepsTheStream()
     {
