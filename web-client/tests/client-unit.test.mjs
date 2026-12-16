@@ -1096,3 +1096,31 @@ test('app.js explains the switch when the PC monitor is turned off', async () =>
   // Duplicar com a TV já desligada: o motivo da troca vem do agente. Estender segue sem aviso.
   assert.match(src, /mostrarAviso\(modoPedido === 'virtual' \|\| isRestart \? '' : msg\.virtualDisplayStatusMessage, \{ tom: 'info' \}\)/);
 });
+
+test('remote video is resized with interpolation, never nearest-neighbor', async () => {
+  const fsMod = await import('node:fs');
+  const css = fsMod.readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const inicio = css.indexOf('#remote-video {');
+  const regra = css.slice(inicio, css.indexOf('}', inicio));
+  assert.match(regra, /image-rendering: auto;/);
+  assert.doesNotMatch(regra, /image-rendering: (crisp-edges|pixelated|-webkit-optimize-contrast)/);
+});
+
+test('pixelExactBox shows 1:1 when the stage nearly matches the video', async () => {
+  const { pixelExactBox } = await import('../src/video-fit.js');
+  assert.deepEqual(pixelExactBox(1366, 768, 1366, 768), { left: 0, top: 0, width: 1366, height: 768 });
+  // Sobra de poucos pixels: centralizado, sem esticar.
+  assert.deepEqual(pixelExactBox(1366, 768, 1360, 768), { left: 3, top: 0, width: 1360, height: 768 });
+  // Tela densa: medidas CSS são metade dos pixels.
+  assert.deepEqual(pixelExactBox(960, 540, 1920, 1080, 2), { left: 0, top: 0, width: 960, height: 540 });
+  // 1 px a menos de tela por arredondamento do zoom: corta esse pixel em vez de borrar tudo.
+  assert.deepEqual(pixelExactBox(1365, 768, 1366, 768), { left: -1, top: 0, width: 1366, height: 768 });
+});
+
+test('pixelExactBox leaves real resizes to the browser', async () => {
+  const { pixelExactBox } = await import('../src/video-fit.js');
+  assert.equal(pixelExactBox(1366, 640, 1366, 768), null); // janela com as barras do navegador
+  assert.equal(pixelExactBox(1366, 760, 1366, 768), null); // cortaria a barra de tarefas
+  assert.equal(pixelExactBox(1920, 1080, 1366, 768), null);
+  assert.equal(pixelExactBox(1366, 768, 0, 0), null); // vídeo ainda sem tamanho
+});

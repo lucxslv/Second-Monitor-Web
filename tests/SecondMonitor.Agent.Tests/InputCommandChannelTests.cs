@@ -489,9 +489,8 @@ public sealed class InputCommandChannelTests
     [Fact]
     public async Task ProcessCommand_At1366Wide_RightEdgeOfVideoReachesTheLastColumnOfTheScreen()
     {
-        // 1366x768 é o padrão do Chromebook. O encoder envia 1360 de largura,
-        // mas a captura reduz a tela INTEIRA para esse tamanho (antes cortava
-        // os 6 px da direita): a borda direita do vídeo é a borda da tela.
+        // 1366x768 é o padrão do Chromebook. A captura reduz a tela INTEIRA para
+        // esse tamanho: a borda direita do vídeo é a borda da tela.
         var options = new AgentOptions();
         var (sessionManager, token, now) = await CreateConnectedSessionAsync(options, displayIndex: 0, width: 1366, height: 768);
         var capture = new FakeScreenCaptureSource();
@@ -513,18 +512,18 @@ public sealed class InputCommandChannelTests
     }
 
     [Theory]
-    [InlineData(1366, 1360)]
+    [InlineData(1366, 1366)]
+    [InlineData(1367, 1366)]
     [InlineData(1280, 1280)]
     [InlineData(1600, 1600)]
     [InlineData(1920, 1920)]
     [InlineData(200, 320)]
     public void VideoFrameGeometry_AlignEncodeWidth_MatchesEncoderAndNeverReportsMoreThanCaptured(int width, int expected)
     {
-        // Tamanho da 1.0.3 (alinha para baixo). Completar para cima congelava
-        // o vídeo no Chromebook. A captura é reduzida para esse tamanho.
+        // Só par (croma 4:2:0): 1366 sai 1366, sem redução nem corte.
         int encoded = SecondMonitor.Agent.Streaming.VideoFrameGeometry.AlignEncodeWidth(width);
         Assert.Equal(expected, encoded);
-        Assert.Equal(0, encoded % 16);
+        Assert.Equal(0, encoded % 2);
         Assert.True(encoded <= Math.Max(width, 320));
     }
 

@@ -12,25 +12,11 @@ public static class FrameSampling
     public const int GridRows = 18;
 
     /// <summary>
-    /// Coluna (ou linha) da tela nativa que o redimensionamento
-    /// nearest-neighbor do DxgiScreenCapture usa para o pixel de destino —
-    /// a mesma conta em ponto fixo 16.16, para os dois lados casarem pixel a pixel.
-    /// </summary>
-    public static int SourceIndex(int target, int sourceSize, int targetSize)
-    {
-        if (sourceSize == targetSize || targetSize <= 0)
-        {
-            return Math.Clamp(target, 0, Math.Max(0, sourceSize - 1));
-        }
-
-        long step = ((long)sourceSize << 16) / targetSize;
-        int source = (int)((target * step) >> 16);
-        return Math.Min(source, sourceSize - 1);
-    }
-
-    /// <summary>
     /// Fração (0 a 1) dos pontos de uma grade 32x18 em que os dois quadros
-    /// diferem além da tolerância por canal. Ambos em BGRA de 32 bits.
+    /// diferem além da tolerância por canal. Ambos em BGRA de 32 bits. Com
+    /// tamanhos diferentes, a tela passa no ponto pelo mesmo filtro da captura
+    /// (<see cref="FrameScaler"/>): comparar com um pixel só acusaria mudança em
+    /// cima de qualquer texto.
     /// </summary>
     public static double MismatchFraction(
         ReadOnlySpan<byte> target, int targetWidth, int targetHeight, int targetStride,
@@ -42,28 +28,37 @@ public static class FrameSampling
             return 0;
         }
 
+        var scaler = targetWidth == sourceWidth && targetHeight == sourceHeight
+            ? null
+            : new FrameScaler(sourceWidth, sourceHeight, targetWidth, targetHeight);
+        if (scaler is not null && source.Length < ((long)(sourceHeight - 1) * sourceStride) + (sourceWidth * 4L))
+        {
+            return 0;
+        }
+
         int total = 0;
         int differing = 0;
         for (int row = 0; row < GridRows; row++)
         {
             int ty = (int)((row + 0.5) * targetHeight / GridRows);
-            int sy = SourceIndex(ty, sourceHeight, targetHeight);
             for (int col = 0; col < GridColumns; col++)
             {
                 int tx = (int)((col + 0.5) * targetWidth / GridColumns);
-                int sx = SourceIndex(tx, sourceWidth, targetWidth);
-
                 int t = (ty * targetStride) + (tx * 4);
-                int s = (sy * sourceStride) + (sx * 4);
-                if (t + 2 >= target.Length || s + 2 >= source.Length)
+                if (t + 2 >= target.Length || (scaler is null && (ty * sourceStride) + (tx * 4) + 2 >= source.Length))
                 {
                     continue;
                 }
 
                 total++;
-                if (Math.Abs(target[t] - source[s]) > tolerance ||
-                    Math.Abs(target[t + 1] - source[s + 1]) > tolerance ||
-                    Math.Abs(target[t + 2] - source[s + 2]) > tolerance)
+                bool differs = false;
+                for (int c = 0; c < 3 && !differs; c++)
+                {
+                    byte expected = scaler?.Sample(source, sourceStride, tx, ty, c) ?? source[(ty * sourceStride) + (tx * 4) + c];
+                    differs = Math.Abs(target[t + c] - expected) > tolerance;
+                }
+
+                if (differs)
                 {
                     differing++;
                 }

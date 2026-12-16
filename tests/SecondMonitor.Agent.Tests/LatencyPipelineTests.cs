@@ -21,7 +21,8 @@ public sealed class LatencyPipelineTests
     {
         // srcW, srcH, targetW, targetH, stridePadding (bytes)
         { 64, 32, 64, 32, 0 },
-        { 1366, 768, 1360, 768, 0 },   // largura alinhada: as 6 colunas da direita ficam de fora
+        { 1366, 768, 1360, 768, 0 },   // destino mais estreito: as 6 colunas da direita ficam de fora
+        { 1366, 768, 1366, 768, 0 },   // tela do Chromebook: croma de 683 colunas
         { 1920, 1080, 1920, 1080, 64 }, // stride com sobra (linha da textura do DXGI)
         { 100, 51, 98, 52, 0 },         // altura impar na origem: ultima linha duplicada
         { 33, 17, 32, 16, 12 },         // cauda escalar (largura nao multipla de 16)
@@ -416,9 +417,9 @@ public sealed class LatencyPipelineTests
 
     [Theory]
     [InlineData(1920, 1080, 1920, 1080)] // sem escala: retângulos
-    [InlineData(1366, 768, 1360, 768)]   // 1366 -> 1360: trechos contínuos
-    [InlineData(1920, 1080, 1366, 768)]  // redução (gather)
-    [InlineData(1280, 720, 1920, 1080)]  // ampliação (linhas repetidas)
+    [InlineData(1366, 768, 1360, 768)]   // escala quase 1
+    [InlineData(1920, 1080, 1366, 768)]  // redução
+    [InlineData(1280, 720, 1920, 1080)]  // ampliação
     public void PartialRead_GivesTheSameFrameAsReadingTheWholeImage(int srcW, int srcH, int outW, int outH)
     {
         var rnd = new Random(7);

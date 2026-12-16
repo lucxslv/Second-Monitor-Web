@@ -84,7 +84,6 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
     private static extern bool CloseDesktop(IntPtr hDesktop);
 
     private const int SRCCOPY = 0x00CC0020;
-    private const int COLORONCOLOR = 3;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct BITMAPINFOHEADER
@@ -129,13 +128,6 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
     [DllImport("gdi32.dll", SetLastError = true)]
     private static extern bool BitBlt(IntPtr hdcDest, int nXDest, int nYDest, int nWidth, int nHeight, IntPtr hdcSrc, int nXSrc, int nYSrc, int dwRop);
 
-    [DllImport("gdi32.dll", SetLastError = true)]
-    private static extern bool StretchBlt(IntPtr hdcDest, int nXOriginDest, int nYOriginDest, int nWidthDest, int nHeightDest,
-        IntPtr hdcSrc, int nXOriginSrc, int nYOriginSrc, int nWidthSrc, int nHeightSrc, int dwRop);
-
-    [DllImport("gdi32.dll")]
-    private static extern int SetStretchBltMode(IntPtr hdc, int iStretchMode);
-
     [DllImport("gdi32.dll")]
     private static extern bool GdiFlush();
 
@@ -149,7 +141,10 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
     private int _targetHeight = 720;
     private int _packedStride;
     private int _totalBytes;
-    private bool _directBlit;
+    private int _surfaceWidth;
+    private int _surfaceHeight;
+    private FrameScaler? _scaler; // nulo = monitor no tamanho da transmissão
+    private byte[]? _scaled;
 
     // Captura sob demanda, na thread de quem pede o quadro. Antes uma thread
     // copiava a tela sem parar (BitBlt + cópia a cada ~2 ms, ~300 vezes por
@@ -251,33 +246,7 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
             _targetHeight = targetHeight > 0 ? targetHeight : 720;
             _packedStride = _targetWidth * 4;
             _totalBytes = _packedStride * _targetHeight;
-            // Tamanho diferente sempre reduz a tela inteira (StretchBlt). O atalho
-            // antigo copiava só o canto esquerdo quando a diferença era <= 8 px,
-            // cortando a borda direita (1366 -> 1360).
-            _directBlit = _targetWidth == chosen.Width && _targetHeight == chosen.Height;
-
-            _memDc = CreateCompatibleDC(IntPtr.Zero);
-            if (_memDc == IntPtr.Zero)
-            {
-                throw new InvalidOperationException("Falha ao iniciar a captura de tela: não foi possível criar o DC de memória.");
-            }
-
-            var bmi = new BITMAPINFO();
-            bmi.bmiHeader.biSize = Marshal.SizeOf<BITMAPINFOHEADER>();
-            bmi.bmiHeader.biWidth = _targetWidth;
-            bmi.bmiHeader.biHeight = -_targetHeight; // DIB de cima para baixo (BGRA32)
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-
-            _dib = CreateDIBSection(_memDc, ref bmi, 0, out _dibBits, IntPtr.Zero, 0);
-            if (_dib == IntPtr.Zero || _dibBits == IntPtr.Zero)
-            {
-                ReleaseGdiResources();
-                throw new InvalidOperationException("Falha ao iniciar a captura de tela: não foi possível criar a DIBSection.");
-            }
-
-            _oldDib = SelectObject(_memDc, _dib);
-            SetStretchBltMode(_memDc, COLORONCOLOR);
+            CreateSurface(chosen);
 
             _frame = new byte[_totalBytes];
             _hasImage = false;
@@ -286,6 +255,57 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
             _cursor.Forget();
             _isRunning = true;
         }
+    }
+
+    /// <summary>
+    /// Superfície da foto, sempre no tamanho do monitor: a redução é a mesma do
+    /// DXGI (<see cref="FrameScaler"/>). O StretchBlt descartava linhas e
+    /// colunas, e a imagem mudava de aspecto quando o GDI cobria o DXGI.
+    /// </summary>
+    private void CreateSurface(DisplayInfo display)
+    {
+        _memDc = CreateCompatibleDC(IntPtr.Zero);
+        if (_memDc == IntPtr.Zero)
+        {
+            throw new InvalidOperationException("Falha ao iniciar a captura de tela: não foi possível criar o DC de memória.");
+        }
+
+        var bmi = new BITMAPINFO();
+        bmi.bmiHeader.biSize = Marshal.SizeOf<BITMAPINFOHEADER>();
+        bmi.bmiHeader.biWidth = display.Width;
+        bmi.bmiHeader.biHeight = -display.Height; // DIB de cima para baixo (BGRA32)
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+
+        _dib = CreateDIBSection(_memDc, ref bmi, 0, out _dibBits, IntPtr.Zero, 0);
+        if (_dib == IntPtr.Zero || _dibBits == IntPtr.Zero)
+        {
+            ReleaseGdiResources();
+            throw new InvalidOperationException("Falha ao iniciar a captura de tela: não foi possível criar a DIBSection.");
+        }
+
+        _oldDib = SelectObject(_memDc, _dib);
+        _surfaceWidth = display.Width;
+        _surfaceHeight = display.Height;
+        bool sameSize = _targetWidth == display.Width && _targetHeight == display.Height;
+        _scaler = sameSize ? null : new FrameScaler(display.Width, display.Height, _targetWidth, _targetHeight);
+        _scaled = sameSize ? null : new byte[_totalBytes];
+    }
+
+    /// <summary>A última foto no tamanho da transmissão.</summary>
+    private unsafe ReadOnlySpan<byte> Picture()
+    {
+        if (_scaler is null || _scaled is null)
+        {
+            return new ReadOnlySpan<byte>((void*)_dibBits, _totalBytes);
+        }
+
+        fixed (byte* target = _scaled)
+        {
+            _scaler.ScaleAll((byte*)_dibBits, _surfaceWidth * 4, target, _packedStride);
+        }
+
+        return _scaled;
     }
 
     /// <summary>O monitor mudou de lugar ou de tamanho: a próxima foto já sai da região nova.</summary>
@@ -299,7 +319,12 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
             }
 
             _selectedDisplay = display;
-            _directBlit = _targetWidth == display.Width && _targetHeight == display.Height;
+            if (display.Width != _surfaceWidth || display.Height != _surfaceHeight)
+            {
+                ReleaseGdiResources();
+                CreateSurface(display);
+                _everCaptured = false; // a foto antiga foi embora com a superfície
+            }
         }
     }
 
@@ -327,7 +352,7 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
             }
 
             byte[] buffer = ArrayPool<byte>.Shared.Rent(_totalBytes);
-            Marshal.Copy(_dibBits, buffer, 0, _totalBytes);
+            Picture().CopyTo(buffer);
             _cursor.DrawOnce(buffer, _targetWidth, _targetHeight, _packedStride,
                 _cursor.Locate(display, _targetWidth, _targetHeight));
 
@@ -379,7 +404,7 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
     }
 
     /// <summary>Uma foto da tela comparada com o último quadro entregue.</summary>
-    private unsafe RawFrame? PollOnce()
+    private RawFrame? PollOnce()
     {
         DisplayInfo? display = _selectedDisplay;
         if (!_isRunning || display is null || _frame is null || _dibBits == IntPtr.Zero)
@@ -397,7 +422,7 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
         _everCaptured = true;
         var drawn = _cursor.Drawn;
         _cursor.Erase(_frame, _packedStride);
-        var screen = new ReadOnlySpan<byte>((void*)_dibBits, _totalBytes);
+        var screen = Picture();
         bool imageChanged = !_hasImage || !screen.SequenceEqual(_frame.AsSpan(0, _totalBytes));
         var placement = _cursor.Locate(display, _targetWidth, _targetHeight);
 
@@ -453,9 +478,7 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
         bool ok;
         try
         {
-            ok = _directBlit
-                ? BitBlt(_memDc, 0, 0, _targetWidth, _targetHeight, screenDc, display.BoundsX, display.BoundsY, SRCCOPY)
-                : StretchBlt(_memDc, 0, 0, _targetWidth, _targetHeight, screenDc, display.BoundsX, display.BoundsY, display.Width, display.Height, SRCCOPY);
+            ok = BitBlt(_memDc, 0, 0, _surfaceWidth, _surfaceHeight, screenDc, display.BoundsX, display.BoundsY, SRCCOPY);
             GdiFlush();
         }
         finally

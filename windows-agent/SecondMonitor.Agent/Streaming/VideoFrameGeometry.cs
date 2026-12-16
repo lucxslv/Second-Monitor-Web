@@ -2,17 +2,15 @@ namespace SecondMonitor.Agent.Streaming;
 
 /// <summary>
 /// Tamanho do quadro que o encoder VP8 realmente envia, a partir do tamanho
-/// pedido pelo cliente. A largura é alinhada para baixo a múltiplos de 16 e a
-/// altura a número par (o tamanho da 1.0.3, estável no Chromebook: completar a
-/// largura para cima, 1366 -> 1376, ou mandar 1366 exato congelaram o vídeo
-/// no primeiro quadro lá; não voltar a isso sem testar no aparelho).
+/// pedido pelo cliente. Largura e altura só precisam ser pares (croma 4:2:0);
+/// a largura não múltipla de 16 o próprio VP8 completa por dentro e recorta no
+/// decoder.
 ///
-/// A captura já sai nesse tamanho: a tela INTEIRA é reduzida para ele. Antes a
-/// captura saía em 1366 e a conversão para I420 cortava a sobra — os 6 px da
-/// direita da tela nunca chegavam ao cliente (meia barra de rolagem, a borda
-/// das janelas maximizadas). Agora 1366 x 768 vira 1360 x 768 com tudo, 0,4%
-/// mais estreito, e o vídeo inteiro corresponde à tela inteira (o clique na
-/// borda direita do vídeo cai na última coluna da tela).
+/// Já foi cortada para múltiplos de 16 (1366 -> 1360), o que obrigava a reduzir
+/// a tela na captura e a ampliá-la no navegador: texto fora da grade de pixels
+/// nas duas pontas. O corte voltou na 1.0.4 por causa de um congelamento no
+/// Chromebook cuja causa era outra, a captura presa a uma saída errada
+/// (357122c, cfde948).
 /// </summary>
 public static class VideoFrameGeometry
 {
@@ -23,7 +21,7 @@ public static class VideoFrameGeometry
     public const int MaxWidth = 3840;
     public const int MaxHeight = 2400;
 
-    public static int AlignEncodeWidth(int width) => Math.Max(MinWidth, (width / 16) * 16);
+    public static int AlignEncodeWidth(int width) => EvenWidth(width);
 
     public static int AlignEncodeHeight(int height) => Math.Max(MinHeight, (height / 2) * 2);
 
