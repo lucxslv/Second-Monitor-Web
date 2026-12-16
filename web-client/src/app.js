@@ -12,6 +12,7 @@ import {
   writeLatencyPreference
 } from './latency-mode.js';
 import { keepVideoPixelExact } from './video-fit.js';
+import { RetractableBar } from './retractable-bar.js';
 import { readAudioPreference, writeAudioPreference } from './audio-output.js';
 import {
   buildStartSessionPayload,
@@ -78,6 +79,10 @@ const els = {
   metricsHud: document.getElementById('metrics-hud'),
   topbar: document.getElementById('topbar'),
   topbarHandle: document.getElementById('topbar-handle'),
+  pinBarBtn: document.getElementById('pin-bar-btn'),
+  latencyBtn: document.getElementById('latency-btn'),
+  latencyMarker: document.getElementById('latency-marker'),
+  audioLabel: document.getElementById('audio-label'),
   placementField: document.getElementById('placement-field'),
   placementHint: document.getElementById('placement-hint'),
   resolutionHint: document.getElementById('resolution-hint'),
@@ -114,63 +119,105 @@ function aplicarLayout() {
   if (els.metricsHud) {
     els.metricsHud.hidden = !(fase === 'streaming' && metricasVisiveis && !ajustesAbertos);
   }
+  atualizarMarcador();
 }
 
-// ---------- Barra recolhível durante a transmissão ----------
-let barraTimer = null;
-let mouseNaBarra = false;
+// ---------- Barra retrátil durante a transmissão (ver retractable-bar.js) ----------
+const barra = new RetractableBar({
+  setVisible: (visivel) => document.body.classList.toggle('toolbar-visible', visivel),
+  setInteractive: (liberada) => document.body.classList.toggle('toolbar-interactive', liberada),
+  isActive: () => fase === 'streaming',
+  // Ajustes abertos ou conexão instável: o estado precisa ficar à vista.
+  mustStayOpen: () => ajustesAbertos || stateMachine.state !== SessionStates.Connected,
+  pinned: localStorage.getItem('sm.barraFixa') === '1'
+});
 
-function mostrarBarra(ms = 2500) {
-  document.body.classList.add('toolbar-visible');
-  clearTimeout(barraTimer);
-  barraTimer = setTimeout(recolherBarra, ms);
-}
-
-function recolherBarra() {
-  if (fase !== 'streaming') return;
-  // Fica visível enquanto o mouse está nela, os ajustes estão abertos ou a
-  // conexão ainda não estabilizou (o estado precisa ficar à vista).
-  if (mouseNaBarra || ajustesAbertos || stateMachine.state !== SessionStates.Connected) {
-    barraTimer = setTimeout(recolherBarra, 1000);
-    return;
-  }
-  document.body.classList.remove('toolbar-visible');
-}
-
-// A barra só aparece quando o mouse ENCOSTA na borda de cima e para ali um
-// instante. Antes qualquer movimento nos 56 px do topo a abria: ela cobria
-// abas, barras de título e menus do PC justo quando o usuário ia clicar neles.
-const BORDA_TOPO_PX = 3;
-const ESPERA_BORDA_MS = 250;
-let bordaTimer = null;
-
-function cancelarEsperaBorda() {
-  if (bordaTimer) clearTimeout(bordaTimer);
-  bordaTimer = null;
+function mostrarBarra(ms) {
+  barra.show(ms);
 }
 
 window.addEventListener('pointermove', (ev) => {
-  if (ev.pointerType !== 'mouse' || fase !== 'streaming' || document.pointerLockElement) return;
-  // Botão pressionado = arrasto no PC (ex.: janela levada ao topo): não abre.
-  if (ev.clientY <= BORDA_TOPO_PX && ev.buttons === 0) {
-    if (!bordaTimer && !document.body.classList.contains('toolbar-visible')) {
-      bordaTimer = setTimeout(() => {
-        bordaTimer = null;
-        if (fase === 'streaming') mostrarBarra();
-      }, ESPERA_BORDA_MS);
-    }
-  } else {
-    cancelarEsperaBorda();
-  }
+  if (ev.pointerType !== 'mouse' || document.pointerLockElement) return;
+  barra.pointerMoved({
+    x: ev.clientX,
+    y: ev.clientY,
+    buttons: ev.buttons,
+    viewportWidth: window.innerWidth,
+    barWidth: els.topbar?.offsetWidth ?? 0
+  });
 });
+document.documentElement.addEventListener('pointerleave', () => barra.pointerLeftPage());
 if (els.topbar) {
-  els.topbar.addEventListener('mouseenter', () => { mouseNaBarra = true; });
-  els.topbar.addEventListener('mouseleave', () => { mouseNaBarra = false; });
+  els.topbar.addEventListener('pointerenter', (ev) => { if (ev.pointerType === 'mouse') barra.pointerEntered(); });
+  els.topbar.addEventListener('pointerleave', (ev) => { if (ev.pointerType === 'mouse') barra.pointerLeft(); });
+  els.topbar.addEventListener('pointerdown', (ev) => {
+    if (fase !== 'streaming') return;
+    barra.gestureStarted();
+    // Toque não deixa o ponteiro "em cima": cada toque renova os 3 s.
+    if (ev.pointerType !== 'mouse') mostrarBarra();
+  }, true);
+  els.topbar.addEventListener('click', (ev) => {
+    // detail 0 = teclado ou leitor de tela, sem toque por trás.
+    if (fase !== 'streaming' || ev.detail === 0 || barra.acceptsClick()) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+  }, true);
 }
 if (els.topbarHandle) {
-  els.topbarHandle.addEventListener('pointerdown', (ev) => {
+  // Com o mouse a aproximação já abre (pointermove acima); no toque e na caneta
+  // é o primeiro toque. Esse gesto só abre: nada dele chega aos botões nem ao PC.
+  const consumir = (ev) => {
+    if (ev.cancelable) ev.preventDefault();
     ev.stopPropagation();
-    mostrarBarra(4000);
+  };
+  els.topbarHandle.addEventListener('pointerdown', (ev) => {
+    consumir(ev);
+    mostrarBarra();
+  });
+  for (const tipo of ['pointerup', 'touchstart', 'touchend', 'mousedown', 'mouseup', 'click', 'contextmenu']) {
+    els.topbarHandle.addEventListener(tipo, consumir, { passive: false });
+  }
+}
+
+function atualizarBotaoFixar() {
+  if (!els.pinBarBtn) return;
+  els.pinBarBtn.setAttribute('aria-pressed', String(barra.isPinned));
+  els.pinBarBtn.dataset.tip = barra.isPinned ? 'Soltar barra' : 'Fixar barra';
+}
+atualizarBotaoFixar();
+if (els.pinBarBtn) {
+  els.pinBarBtn.addEventListener('click', () => {
+    barra.setPinned(!barra.isPinned);
+    localStorage.setItem('sm.barraFixa', barra.isPinned ? '1' : '0');
+    atualizarBotaoFixar();
+  });
+}
+
+// ---------- Latência na barra e marcador sobre o vídeo ----------
+let marcadorVisivel = false;
+
+function atualizarLatencia(rttMs = null) {
+  if (!els.latencyBtn) return;
+  els.latencyBtn.hidden = stateMachine.state !== SessionStates.Connected;
+  const texto = typeof rttMs === 'number' ? `${Math.round(rttMs)} ms` : '– ms';
+  els.latencyBtn.textContent = texto;
+  els.latencyBtn.setAttribute('aria-label', `Latência da rede: ${texto}. Mostrar o marcador de latência`);
+}
+
+function atualizarMarcador() {
+  const visivel = marcadorVisivel && fase === 'streaming';
+  els.latencyBtn?.setAttribute('aria-pressed', String(visivel));
+  if (!els.latencyMarker || els.latencyMarker.hidden === !visivel) return;
+  // Sem página carregada enquanto oculto: o relógio redesenha a cada quadro.
+  if (visivel) els.latencyMarker.src = '/latency-stamp.html?sobreposto';
+  else els.latencyMarker.removeAttribute('src');
+  els.latencyMarker.hidden = !visivel;
+}
+
+if (els.latencyBtn) {
+  els.latencyBtn.addEventListener('click', () => {
+    marcadorVisivel = !marcadorVisivel;
+    atualizarMarcador();
   });
 }
 
@@ -281,7 +328,11 @@ let somAguardandoToque = false;
 
 function sincronizarBotaoSom() {
   if (!els.audioBtn) return;
-  els.audioBtn.textContent = !somLigado ? 'Som desligado' : (somAguardandoToque ? 'Som: toque na tela' : 'Som ligado');
+  const esperando = somLigado && somAguardandoToque;
+  if (els.audioLabel) els.audioLabel.textContent = esperando ? 'Toque para ouvir' : 'Áudio';
+  els.audioBtn.title = esperando
+    ? 'O navegador só libera o som depois de um toque ou tecla nesta página.'
+    : `Som do PC neste aparelho: ${somLigado ? 'ligado' : 'desligado'}. O PC continua tocando: abaixe o volume dele para ouvir só aqui.`;
   els.audioBtn.dataset.enabled = String(somLigado);
   els.audioBtn.setAttribute('aria-pressed', String(somLigado));
 }
@@ -462,7 +513,9 @@ function updateInputUi(enabled, stats = null) {
   }
 
   if (els.toggleInputBtn) {
-    els.toggleInputBtn.textContent = enabled ? 'Controle ligado' : 'Só visualizar';
+    els.toggleInputBtn.title = enabled
+      ? 'Controle do PC ligado. Clique para só visualizar.'
+      : 'Só visualizando: cliques e teclas não são enviados ao PC.';
     els.toggleInputBtn.dataset.enabled = String(enabled);
     els.toggleInputBtn.setAttribute('aria-pressed', String(enabled));
   }
@@ -494,14 +547,13 @@ function atualizarModoJogo({ locked = inputController.isPointerLocked, error = n
   const ligado = inputController.isGameMode;
   if (els.gameModeBtn) {
     els.gameModeBtn.setAttribute('aria-pressed', String(ligado));
-    // O rótulo fica fixo; o selo mostra o estado (ligado / mouse travado).
+    // Ligado = botão realçado; o selo aparece com o mouse travado.
     els.gameModeBtn.title = ligado
       ? (locked ? 'Mouse travado no vídeo. Esc solta o mouse.' : 'Modo jogo ligado: clique no vídeo para travar o mouse.')
       : 'Trava o mouse no vídeo para jogos em primeira pessoa (mira no centro). Esc solta.';
   }
   if (els.gameModeBadge) {
-    els.gameModeBadge.hidden = !ligado;
-    els.gameModeBadge.textContent = locked ? 'travado' : 'ativo';
+    els.gameModeBadge.hidden = !(ligado && locked);
   }
   document.body.classList.toggle('pointer-locked', Boolean(locked));
 
@@ -613,6 +665,7 @@ stateMachine.onChange((newState, _prev, reason) => {
   els.stateBadge.textContent = ROTULOS_ESTADO[newState] || newState;
   els.stateBadge.dataset.state = newState;
   els.stateBadge.title = reason || '';
+  atualizarLatencia();
   if (newState === SessionStates.Failed) {
     showError('A conexão com o PC caiu. Encerre e conecte de novo.');
   } else if (newState === SessionStates.Revoked) {
@@ -924,6 +977,7 @@ signaling.on('server_metrics', (msg) => {
   const m = msg.metrics;
   if (!m) return;
   quadroDoPcMs = (m.captureDurationMs ?? 0) + (m.encodeDurationMs ?? 0);
+  atualizarLatencia(m.rttMs);
   els.mCapture.textContent = `${m.captureDurationMs?.toFixed(2) ?? '–'} ms · ${m.width} × ${m.height}`;
   els.mEncode.textContent = typeof m.changedFps === 'number'
     ? `${m.encodeDurationMs?.toFixed(2) ?? '–'} ms · ${m.encodedFps ?? 0} fps (${m.changedFps} com imagem nova)`
@@ -1129,7 +1183,7 @@ function teardownClient(targetState, reason) {
   fase = 'pairing';
   ajustesAbertos = false;
   aplicarLayout();
-  document.body.classList.remove('toolbar-visible');
+  barra.hide();
   stateMachine.transitionTo(targetState, reason);
 }
 
@@ -1274,6 +1328,9 @@ async function atualizarCapturaDeAtalhos() {
 }
 
 document.addEventListener('fullscreenchange', () => {
+  const emTelaCheia = Boolean(document.fullscreenElement);
+  els.fullscreenBtn.setAttribute('aria-pressed', String(emTelaCheia));
+  els.fullscreenBtn.dataset.tip = emTelaCheia ? 'Sair da tela cheia (F4)' : 'Tela cheia (F4)';
   atualizarCapturaDeAtalhos();
 });
 

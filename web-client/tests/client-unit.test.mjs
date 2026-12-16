@@ -1070,20 +1070,24 @@ test('selects truncate long text before the arrow', async () => {
   assert.match(regra, /padding: 0 2rem 0 12px;/);
 });
 
-test('topbar groups: modes, diagnostics, and Encerrar isolated as a destructive action', async () => {
+test('topbar groups: modes, utilities, and Encerrar isolated as a destructive action', async () => {
   const fsMod = await import('node:fs');
   const html = fsMod.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   const grupo = (nome) => {
     const inicio = html.indexOf(`aria-label="${nome}"`);
     return html.slice(inicio, html.indexOf('</div>', inicio));
   };
-  assert.match(grupo('Modos'), /id="fullscreen-btn"/);
+  assert.match(grupo('Modos'), /id="toggle-input-btn"/);
+  assert.match(grupo('Modos'), /id="audio-btn"/);
   assert.match(grupo('Modos'), /id="game-mode-btn"/);
   assert.match(grupo('Modos'), /id="game-mode-badge"/);
-  assert.match(grupo('Diagnóstico'), /id="shortcuts-btn"/);
-  assert.match(grupo('Diagnóstico'), /Marcador de latência/);
+  assert.match(grupo('Utilitários'), /id="shortcuts-btn"/);
+  assert.match(grupo('Utilitários'), /Marcador de latência/);
+  for (const id of ['metrics-btn', 'fullscreen-btn', 'pin-bar-btn']) {
+    assert.match(grupo('Utilitários'), new RegExp(`id="${id}"`));
+  }
   assert.doesNotMatch(grupo('Modos'), /end-session-btn/);
-  assert.doesNotMatch(grupo('Diagnóstico'), /end-session-btn/);
+  assert.doesNotMatch(grupo('Utilitários'), /end-session-btn/);
   assert.match(html, /id="end-session-btn" type="button" class="tool tool-danger"/);
 });
 
