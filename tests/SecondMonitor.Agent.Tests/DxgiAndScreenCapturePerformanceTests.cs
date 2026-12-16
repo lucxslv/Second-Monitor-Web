@@ -214,6 +214,131 @@ public sealed class DxgiAndScreenCapturePerformanceTests
         }
     }
 
+    /// <summary>
+    /// Um processo só duplica cada saída uma vez: com a saída ocupada a captura
+    /// cai para o GDI, e tem de voltar ao DXGI sozinha quando ela é liberada,
+    /// em todo monitor (principal ou não, virtual ou não).
+    /// </summary>
+    [Fact]
+    public async Task DxgiScreenCapture_WhenOutputIsBusy_FallsBackToGdiAndReturnsToDxgi()
+    {
+        using var probe = new DxgiScreenCapture();
+        foreach (var display in probe.GetAvailableDisplays())
+        {
+            using var holder = new DxgiScreenCapture();
+            await holder.StartAsync(display.Index, 1280, 720, CancellationToken.None);
+            await holder.WaitForFrameAsync(100, CancellationToken.None);
+            if (!holder.IsDeliveringFromDxgi)
+            {
+                continue; // saída sem DXGI agora (monitor desligado, tela bloqueada)
+            }
+
+            using var capture = new DxgiScreenCapture();
+            await capture.StartAsync(display.Index, 1280, 720, CancellationToken.None);
+            var first = await capture.WaitForFrameAsync(100, CancellationToken.None);
+            Assert.NotNull(first);
+            Assert.False(capture.IsDeliveringFromDxgi);
+
+            await holder.StopAsync();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            int missing = 0;
+            while (!capture.IsDeliveringFromDxgi && watch.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                if (await capture.WaitForFrameAsync(20, CancellationToken.None) is null)
+                {
+                    missing++;
+                }
+            }
+
+            Console.WriteLine($"{display.Name}: de volta ao DXGI em {watch.ElapsedMilliseconds} ms, {missing} chamadas sem quadro");
+            Assert.True(capture.IsDeliveringFromDxgi, $"{display.Name} ficou no GDI");
+            Assert.Equal(0, missing);
+        }
+    }
+
+    /// <summary>A duplicação nova responde primeiro com uma textura vazia: ela não pode virar quadro.</summary>
+    [Fact]
+    public async Task DxgiScreenCapture_AfterEachRestart_NeverDeliversTheEmptyFirstTexture()
+    {
+        using var gdi = new GdiScreenCapture();
+        foreach (var display in gdi.GetAvailableDisplays())
+        {
+            await gdi.StartAsync(display.Index, 640, 360, CancellationToken.None);
+            using var reference = await gdi.CaptureFrameAsync(CancellationToken.None);
+            if (reference is null || IsBlack(reference))
+            {
+                continue; // a tela está mesmo preta agora
+            }
+
+            for (int i = 0; i < 5; i++)
+            {
+                using var capture = new DxgiScreenCapture();
+                await capture.StartAsync(display.Index, 640, 360, CancellationToken.None);
+                using var frame = await capture.CaptureFrameAsync(CancellationToken.None);
+                Assert.NotNull(frame);
+                Assert.False(IsBlack(frame!), $"primeiro quadro preto em {display.Name} (recomeço {i + 1})");
+            }
+        }
+
+        static bool IsBlack(RawFrame frame) => frame.Buffer.AsSpan(0, frame.DataLength).IndexOfAnyExcept((byte)0, (byte)255) < 0;
+    }
+
+    [Fact]
+    public async Task DxgiScreenCapture_WhenDisplayMoves_FollowsItWithoutRestarting()
+    {
+        using var capture = new DxgiScreenCapture();
+        await capture.StartAsync(0, 1280, 720, CancellationToken.None);
+        await capture.WaitForFrameAsync(100, CancellationToken.None);
+        var before = capture.SelectedDisplay!;
+
+        capture.ReadGeometry = d => d with { BoundsX = -before.Width, BoundsY = 40, IsPrimary = false };
+        await Task.Delay(150);
+        await capture.WaitForFrameAsync(0, CancellationToken.None);
+
+        Assert.Equal((-before.Width, 40, false), (capture.SelectedDisplay!.BoundsX, capture.SelectedDisplay.BoundsY, capture.SelectedDisplay.IsPrimary));
+        Assert.Equal(before.Name, capture.SelectedDisplay.Name);
+    }
+
+    /// <summary>
+    /// Monitor da sessão desligado: depois de uma folga a imagem segue no
+    /// principal, e volta ao monitor da sessão quando ele voltar.
+    /// </summary>
+    [Fact]
+    public async Task DxgiScreenCapture_WhenTheSessionDisplayLeaves_FollowsThePrimaryAndComesBack()
+    {
+        using var capture = new DxgiScreenCapture();
+        await capture.StartAsync(0, 1280, 720, CancellationToken.None);
+        var session = capture.SelectedDisplay!;
+        // Nome e tamanho que nenhuma saída DXGI tem: o GDI cobre, com a TV ligada ou não.
+        var primary = new DisplayInfo(0, @"\\.\DISPLAY99", session.Width / 2, session.Height / 2, 0, 0, true);
+        bool sessionDisplayOn = false;
+        capture.ReadGeometry = d => sessionDisplayOn ? d : null;
+        capture.ReadDisplays = () => [primary];
+
+        async Task<string> AfterAsync(int ms)
+        {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            do
+            {
+                await capture.WaitForFrameAsync(0, CancellationToken.None);
+                await Task.Delay(10);
+            }
+            while (System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds < ms);
+            return capture.SelectedDisplay!.Name;
+        }
+
+        Assert.Equal(session.Name, await AfterAsync(120));
+        Assert.Equal(primary.Name, await AfterAsync(1500));
+        Assert.Equal("DISPLAY99 GDI", capture.ActiveSource);
+        using (var frame = await capture.CaptureFrameAsync(CancellationToken.None))
+        {
+            Assert.NotNull(frame);
+        }
+
+        sessionDisplayOn = true;
+        Assert.Equal(session.Name, await AfterAsync(400));
+    }
+
     [Fact]
     public async Task DxgiScreenCapture_ParsecVirtualDisplay_TestCapture()
     {

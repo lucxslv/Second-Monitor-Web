@@ -72,6 +72,10 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     private volatile bool _isRunning;
     private bool _useDxgi;
     private DisplayInfo? _selectedDisplay;
+    // Monitor escolhido na abertura da sessão. O capturado (_selectedDisplay) só é
+    // outro enquanto este estiver fora da área de trabalho (ver LocateDisplay).
+    private DisplayInfo? _sessionDisplay;
+    private long _sessionDisplayLostTimestamp;
     private int _targetWidth;
     private int _targetHeight;
     private int _sourceWidth;
@@ -136,7 +140,6 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     private long _initTimestamp;
     private int _framesSinceInit;
     private int _staleReinits;
-    private bool _dxgiEverDelivered;
     private long _statsTimestamp;
     private int _statsNewFrames;
     private int _statsPointerOnly;
@@ -160,35 +163,62 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     private readonly GdiScreenProbe _probe = new();
 
     // Se o DXGI cair (troca de modo, tela do UAC), a captura vai para o GDI e
-    // volta a tentar o DXGI de tempos em tempos — antes ficava no GDI de vez.
-    private const int InitialDxgiRetryMs = 2000;
-    private const int MaxDxgiRetryMs = 30000;
-    private bool _dxgiEligible;
-    private bool _isVirtualDisplay;
-    private int _dxgiRetryMs = InitialDxgiRetryMs;
+    // volta a tentar o DXGI, com espera crescente. Nenhuma falha é definitiva:
+    // o DuplicateOutput recusa a saída enquanto o arranjo de monitores muda, e
+    // uma recusa dessas deixava o monitor virtual no GDI a sessão inteira
+    // (medido: 77 ms e ~10 fps por 28 minutos, contra 4 ms no DXGI).
+    private readonly DxgiRetryBackoff _dxgiRetry = new();
     private long _nextDxgiRetryTimestamp;
+    // Tentando voltar ao DXGI: até ele entregar uma imagem, quem alimenta o
+    // encoder continua sendo o GDI.
+    private bool _probingFromGdi;
+    private long _gdiErrorLoggedTimestamp;
+
+    // Posição e tamanho do monitor conferidos durante a sessão: trocar o
+    // monitor principal move todos os outros, e nem sempre o DXGI avisa.
+    private const int TopologyCheckMs = 100; // a leitura custa ~3 µs
+    // Espera da primeira imagem de uma duplicação nova antes de o GDI cobrir.
+    private const int FirstFrameWaitMs = 100;
+    // Fatia de espera do GDI enquanto cobre: o DXGI é conferido entre elas.
+    private const int GdiCoverWaitMs = 10;
+    // Trocar o arranjo tira e põe monitores por instantes: só depois disso a
+    // falta do monitor da sessão vale.
+    private const int LostDisplayMs = 300;
+    private long _nextTopologyCheckTimestamp;
 
     public bool IsRunning => _isRunning;
 
-    public IReadOnlyList<DisplayInfo> GetAvailableDisplays() =>
-        _fallbackCapture.GetAvailableDisplays();
+    /// <summary>O último quadro veio do DXGI (falso: GDI, de reserva ou cobrindo).</summary>
+    internal bool IsDeliveringFromDxgi => _useDxgi && _lastDeliveryFromDxgi;
 
-    public async Task StartAsync(int displayIndex, int targetWidth, int targetHeight, CancellationToken ct)
+    internal DisplayInfo? SelectedDisplay => _selectedDisplay;
+
+    public string? ActiveSource =>
+        _selectedDisplay is { } display ? $"{DisplaySelection.CleanName(display.Name)} {(IsDeliveringFromDxgi ? "DXGI" : "GDI")}" : null;
+
+    /// <summary>Leitura da geometria atual; os testes trocam para simular mudanças no arranjo.</summary>
+    internal Func<DisplayInfo, DisplayInfo?> ReadGeometry { get; set; } = DisplaySelection.ReadCurrent;
+
+    /// <summary>Monitores da área de trabalho; os testes trocam junto com <see cref="ReadGeometry"/>.</summary>
+    internal Func<IReadOnlyList<DisplayInfo>>? ReadDisplays { get; set; }
+
+    public IReadOnlyList<DisplayInfo> GetAvailableDisplays() =>
+        ReadDisplays?.Invoke() ?? _fallbackCapture.GetAvailableDisplays();
+
+    public Task StartAsync(int displayIndex, int targetWidth, int targetHeight, CancellationToken ct)
     {
-        var displays = GetAvailableDisplays();
-        var chosen = displays.FirstOrDefault(d => d.Index == displayIndex)
-                     ?? (displayIndex != 0
-                         ? displays.FirstOrDefault(d => !d.IsPrimary && SecondMonitor.Agent.VirtualDisplay.Win32DisplayTopologyConfigurator.IsVirtualDisplayDevice(d.Name))
-                           ?? displays.FirstOrDefault(d => !d.IsPrimary)
-                         : null)
-                     ?? displays.FirstOrDefault(d => d.IsPrimary)
-                     ?? (displays.Count > 0 ? displays[0] : new DisplayInfo(0, "DISPLAY1", 1920, 1080, 0, 0, true));
+        var chosen = DisplaySelection.Choose(
+            GetAvailableDisplays(),
+            displayIndex,
+            SecondMonitor.Agent.VirtualDisplay.Win32DisplayTopologyConfigurator.IsVirtualDisplayDevice);
 
         lock (_sync)
         {
             StopInternal();
 
             _selectedDisplay = chosen;
+            _sessionDisplay = chosen;
+            _sessionDisplayLostTimestamp = 0;
             _targetWidth = targetWidth > 0 ? targetWidth : chosen.Width;
             _targetHeight = targetHeight > 0 ? targetHeight : chosen.Height;
             _frameStride = _targetWidth * 4;
@@ -199,32 +229,22 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
             _cursor.Forget();
 
             // O DXGI vale para qualquer monitor, inclusive o virtual (IDD) do
-            // modo estender. Antes o monitor virtual ia direto para o GDI: cópia
-            // da tela inteira pela CPU a cada poucos milissegundos, sem saber o
-            // que mudou e sem o instante da apresentação. Se o driver não
-            // suportar a duplicação (DuplicateOutput falha) ou ela não entregar
-            // quadros, o GDI assume como antes.
-            _isVirtualDisplay = !chosen.IsPrimary || SecondMonitor.Agent.VirtualDisplay.Win32DisplayTopologyConfigurator.IsVirtualDisplayDevice(chosen.Name);
-            _dxgiEligible = true;
-            _dxgiEverDelivered = false;
-            _dxgiRetryMs = InitialDxgiRetryMs;
-            if (TryInitializeDxgi(chosen))
+            // modo estender, seja ou não o principal. O GDI só cobre enquanto a
+            // duplicação não abre ou não entrega quadros.
+            _dxgiRetry.Reset();
+            _nextTopologyCheckTimestamp = Stopwatch.GetTimestamp() + MsToTicks(TopologyCheckMs);
+            _useDxgi = TryInitializeDxgi(chosen);
+            if (!_useDxgi)
             {
-                _useDxgi = true;
-                _isRunning = true;
-                return;
+                int retryMs = ScheduleDxgiRetry();
+                Console.Error.WriteLine($"[capture] usando captura GDI em {chosen.Name} (índice {displayIndex}, principal={chosen.IsPrimary}); o DXGI volta a ser tentado em {retryMs} ms");
+                _fallbackCapture.Start(chosen, _targetWidth, _targetHeight);
             }
 
-            // Monitor virtual sem duplicação: o driver não suporta, não adianta
-            // tentar de novo a cada poucos segundos.
-            _dxgiEligible = !_isVirtualDisplay;
-            Console.WriteLine($"[DxgiScreenCapture] Usando captura GDI (32-bit BGRA) para o display {chosen.Name} (índice {displayIndex}, Virtual={_isVirtualDisplay}).");
-            _useDxgi = false;
-            _nextDxgiRetryTimestamp = Stopwatch.GetTimestamp() + MsToTicks(_dxgiRetryMs);
+            _isRunning = true;
         }
 
-        await _fallbackCapture.StartAsync(chosen.Index, _targetWidth, _targetHeight, ct).ConfigureAwait(false);
-        _isRunning = true;
+        return Task.CompletedTask;
     }
 
     private bool TryInitializeDxgi(DisplayInfo display)
@@ -260,9 +280,9 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                             {
                                 var oDesc = output.Description;
                                 string cleanName = oDesc.DeviceName.Replace(@"\\.\", "").Trim();
-                                string targetClean = display.Name.Replace(@"\\.\", "").Trim();
+                                string targetClean = DisplaySelection.CleanName(display.Name);
 
-                                // Saída escolhida por FindOutput (nome > posição > 1a saída).
+                                // Saída escolhida por FindOutput.
                                 if (a != wanted.Value.Adapter || o != wanted.Value.Output) continue;
 
                                 // Recomeço limpo: uma tentativa anterior que falhou no meio
@@ -334,7 +354,7 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                                 _activity.Reset(now);
                                 _cursorAtLastAcquire = CursorPosition(out _);
                                 _cursorMovedSinceAcquireTimestamp = 0;
-                                Console.Error.WriteLine($"[capture] DXGI ativo: {cleanName} ({_sourceWidth}x{_sourceHeight}) -> {_targetWidth}x{_targetHeight} (pedido {targetClean})");
+                                Console.Error.WriteLine($"[capture] DXGI ativo: {cleanName} ({_sourceWidth}x{_sourceHeight}) -> {_targetWidth}x{_targetHeight} (pedido {targetClean}, principal={display.IsPrimary}, adaptador {a} saída {o} {adapter.Description1.Description.Trim()})");
                                 return true;
                             }
                         }
@@ -377,6 +397,7 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                 return ValueTask.FromResult<RawFrame?>(null);
             }
 
+            FollowTopology();
             if (!_useDxgi && !TryReturnToDxgi())
             {
                 return _fallbackCapture.CaptureFrameAsync(ct);
@@ -384,9 +405,14 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
 
             long startTimestamp = Stopwatch.GetTimestamp();
             RawFrame? frame = NextFrame(0, ct);
-            if (frame is null || (!frame.IsUnchanged && !ReferenceEquals(frame.Buffer, _frame)))
+            if (frame is null)
             {
-                return ValueTask.FromResult(frame); // nada, ou quadro próprio do GDI
+                return ValueTask.FromResult(frame);
+            }
+
+            if (!_lastDeliveryFromDxgi)
+            {
+                return _fallbackCapture.CaptureFrameAsync(ct); // quem está cobrindo é o GDI
             }
 
             byte[] copy = ArrayPool<byte>.Shared.Rent(_frameBytes);
@@ -421,21 +447,10 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                 return ValueTask.FromResult<RawFrame?>(null);
             }
 
-            if (!_useDxgi && !TryReturnToDxgi())
-            {
-                if (_lastDeliveryFromDxgi)
-                {
-                    // O encoder tem a imagem do DXGI: o GDI entrega a dele inteira.
-                    _fallbackCapture.ResetChangeTracking();
-                    _lastDeliveryFromDxgi = false;
-                }
-
-                return _fallbackCapture.WaitForFrameAsync(maxWaitMs, ct);
-            }
-
-            RawFrame? frame = NextFrame(maxWaitMs, ct);
-            _lastDeliveryFromDxgi = _useDxgi;
-            return ValueTask.FromResult(frame);
+            FollowTopology();
+            return ValueTask.FromResult(!_useDxgi && !TryReturnToDxgi()
+                ? GdiFrame(maxWaitMs, ct)
+                : NextFrame(maxWaitMs, ct));
         }
     }
 
@@ -452,24 +467,53 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
         LogStatsIfDue(startTimestamp);
         _statsCalls++;
 
-        if (_framesSinceInit == 0 && Stopwatch.GetElapsedTime(_initTimestamp).TotalMilliseconds > FirstFrameTimeoutMs)
+        double sinceInitMs = Stopwatch.GetElapsedTime(_initTimestamp).TotalMilliseconds;
+        if (_framesSinceInit == 0 && sinceInitMs > FirstFrameTimeoutMs)
         {
+            if (_probingFromGdi)
+            {
+                // O GDI segue sem interrupção; a próxima tentativa espera mais.
+                return SwitchToGdi(maxWaitMs, ct);
+            }
+
             _staleReinits++;
             Console.Error.WriteLine($"[capture] DXGI sem nenhum quadro em {FirstFrameTimeoutMs} ms ({display.Name}); refazendo a captura ({_staleReinits}/{MaxStaleReinits})");
             if (_staleReinits >= MaxStaleReinits || !RestartDxgi())
             {
-                return SwitchToGdi(ct);
+                return SwitchToGdi(maxWaitMs, ct);
             }
+
+            sinceInitMs = 0;
         }
 
         try
         {
-            // Antes da primeira imagem espera até 100 ms; depois, o que o loop pedir
-            // (0 = só o que já chegou). A espera acaba no instante em que o DWM
-            // apresenta um quadro novo ou o cursor muda.
+            // Antes da primeira imagem espera até 100 ms, e depois disso só
+            // confere se ela chegou (o GDI cobre); com imagem, o que o loop
+            // pedir (0 = só o que já chegou). A espera acaba no instante em que
+            // o DWM apresenta um quadro novo ou o cursor muda.
             bool awaitingFirstImage = !_hasImage || _framesSinceInit == 0;
-            uint timeout = awaitingFirstImage ? 100u : (uint)Math.Clamp(maxWaitMs, 0, 500);
+            bool gdiCovers = _probingFromGdi || sinceInitMs >= FirstFrameWaitMs;
+            uint timeout = !awaitingFirstImage ? (uint)Math.Clamp(maxWaitMs, 0, 500)
+                : gdiCovers ? 0u : FirstFrameWaitMs;
             var res = _duplication!.AcquireNextFrame(timeout, out var frameInfo, out var desktopResource);
+            while (res.Success && awaitingFirstImage && frameInfo.LastPresentTime == 0)
+            {
+                // A primeira resposta de uma duplicação nova é um aviso vazio: a
+                // textura vem preta e a imagem chega na apresentação seguinte
+                // (~1 quadro). Tratada como imagem, cada recomeço da captura
+                // (trocar o monitor principal, por exemplo) piscava preto.
+                desktopResource?.Dispose();
+                _duplication.ReleaseFrame();
+                sinceInitMs = Stopwatch.GetElapsedTime(_initTimestamp).TotalMilliseconds;
+                if (gdiCovers || sinceInitMs >= FirstFrameWaitMs)
+                {
+                    return GdiFrame(Math.Min(maxWaitMs, GdiCoverWaitMs), ct);
+                }
+
+                timeout = (uint)Math.Ceiling(FirstFrameWaitMs - sinceInitMs);
+                res = _duplication.AcquireNextFrame(timeout, out frameInfo, out desktopResource);
+            }
 
             if (res.Success)
             {
@@ -479,7 +523,7 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                 {
                     // LastPresentTime 0 = só o cursor mudou; a imagem atual já está no quadro.
                     // A primeira imagem de uma duplicação nova é sempre lida inteira.
-                    imageUpdated = desktopResource is not null && (frameInfo.LastPresentTime != 0 || awaitingFirstImage);
+                    imageUpdated = desktopResource is not null && frameInfo.LastPresentTime != 0;
                     acquiredAt = Stopwatch.GetTimestamp();
                     _activity.OnAcquire(acquiredAt, imageUpdated);
                     _cursorAtLastAcquire = CursorPosition(out _);
@@ -538,7 +582,14 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                 {
                     _statsNewFrames++;
                     _hasImage = true;
-                    _dxgiEverDelivered = true;
+                    _lastDeliveryFromDxgi = true;
+                    _dxgiRetry.OnImage(sinceInitMs);
+                    if (_probingFromGdi)
+                    {
+                        _probingFromGdi = false;
+                        Console.Error.WriteLine($"[capture] de volta ao DXGI em {display.Name}");
+                    }
+
                     if (_fallbackCapture.IsRunning)
                     {
                         // O GDI só cobriu o início; não fica com DC e DIB à toa.
@@ -562,9 +613,9 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
             {
                 if (awaitingFirstImage)
                 {
-                    // Duplicação nova ainda sem imagem: o GDI cobre até ela
-                    // entregar (ou o vigia desistir dela).
-                    return SeedFromGdi(Stopwatch.GetTimestamp(), ct);
+                    // Duplicação nova ainda sem imagem: o GDI cobre, no ritmo
+                    // dele, até ela entregar (ou o vigia desistir dela).
+                    return GdiFrame(Math.Min(maxWaitMs, GdiCoverWaitMs), ct);
                 }
 
                 return CursorUpdateOrRecover(Stopwatch.GetTimestamp(), ct);
@@ -575,7 +626,7 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
             Console.Error.WriteLine($"[capture] DXGI falhou ({res.Code:X8}); refazendo a captura de {display.Name}");
             if (!RestartDxgi())
             {
-                return SwitchToGdi(ct);
+                return SwitchToGdi(maxWaitMs, ct);
             }
 
             return _hasImage ? CursorUpdate(startTimestamp) : null;
@@ -616,6 +667,11 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     /// <summary>Redesenha o cursor se ele mudou; senão, nada mudou.</summary>
     private RawFrame CursorUpdate(long startTimestamp)
     {
+        if (!_hasImage)
+        {
+            return RawFrame.Unchanged; // o quadro interno não é o que o encoder tem
+        }
+
         var placement = _cursor.Locate(_selectedDisplay!, _targetWidth, _targetHeight);
         if (placement == _cursor.Drawn)
         {
@@ -994,7 +1050,7 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
             Console.Error.WriteLine($"[capture] DXGI parado em {_selectedDisplay!.Name}: {stall}; refazendo a captura");
             if (!RestartDxgi())
             {
-                return SwitchToGdi(ct);
+                return SwitchToGdi(0, ct);
             }
         }
 
@@ -1058,103 +1114,164 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     private bool RestartDxgi()
     {
         CleanupDxgi();
-        // O arranjo de monitores pode ter mudado (monitor virtual entrou/saiu):
-        // posição e tamanho atuais, não os do início.
-        _selectedDisplay = RefreshDisplay(_selectedDisplay!);
+        // O arranjo de monitores pode ter mudado (monitor virtual entrou/saiu,
+        // outro virou o principal): posição e tamanho atuais, não os do início.
+        _selectedDisplay = ReadGeometry(_selectedDisplay!) ?? _selectedDisplay!;
         return TryInitializeDxgi(_selectedDisplay);
     }
 
-    private RawFrame? SwitchToGdi(CancellationToken ct)
+    /// <summary>
+    /// Acompanha mudanças no arranjo de monitores durante a sessão. Trocar o
+    /// principal desloca a origem da área de trabalho: com a posição antiga o
+    /// cursor sumia do vídeo, o vigia comparava com a tela errada e o GDI
+    /// copiava a região de outro monitor. Monitor da sessão desligado: a captura
+    /// segue no principal e volta quando ele voltar.
+    /// </summary>
+    private void FollowTopology()
     {
-        CleanupDxgi();
-        _useDxgi = false;
-        if (_isVirtualDisplay && !_dxgiEverDelivered)
+        long now = Stopwatch.GetTimestamp();
+        if (now < _nextTopologyCheckTimestamp)
         {
-            // Monitor virtual em que a duplicação nunca entregou imagem: o
-            // driver não serve para o DXGI; fica no GDI até o fim da sessão.
-            _dxgiEligible = false;
-            Console.Error.WriteLine($"[capture] DXGI não entrega quadros do monitor virtual {_selectedDisplay!.Name}; usando GDI nesta sessão");
-        }
-        else
-        {
-            _nextDxgiRetryTimestamp = Stopwatch.GetTimestamp() + MsToTicks(_dxgiRetryMs);
-            Console.Error.WriteLine($"[capture] usando captura GDI em {_selectedDisplay!.Name}; o DXGI volta a ser tentado em {_dxgiRetryMs / 1000} s");
+            return;
         }
 
-        try
+        _nextTopologyCheckTimestamp = now + MsToTicks(TopologyCheckMs);
+        var previous = _selectedDisplay!;
+        if (LocateDisplay(now) is not { } current)
         {
-            if (!_fallbackCapture.IsRunning)
-            {
-                _fallbackCapture.StartAsync(_selectedDisplay.Index, _targetWidth, _targetHeight, ct).GetAwaiter().GetResult();
-            }
-
-            _fallbackCapture.ResetChangeTracking();
-            _lastDeliveryFromDxgi = false;
-            return _fallbackCapture.CaptureFrameAsync(ct).GetAwaiter().GetResult();
+            return;
         }
-        catch (Exception ex)
+
+        bool switched = !DisplaySelection.SameDevice(current.Name, previous.Name);
+        bool resized = current.Width != previous.Width || current.Height != previous.Height;
+        if (!switched && !resized && current.BoundsX == previous.BoundsX && current.BoundsY == previous.BoundsY)
         {
-            Console.Error.WriteLine($"[capture] GDI também falhou em {_selectedDisplay.Name}: {ex.Message}");
-            return _hasImage ? CursorUpdate(Stopwatch.GetTimestamp()) : null;
+            return;
+        }
+
+        _selectedDisplay = current;
+        _dxgiRetry.Reset();
+        Console.Error.WriteLine($"[capture] {previous.Name} {previous.Width}x{previous.Height} em ({previous.BoundsX},{previous.BoundsY}) -> {current.Name} {current.Width}x{current.Height} em ({current.BoundsX},{current.BoundsY}), principal={current.IsPrimary}");
+        if (_fallbackCapture.IsRunning)
+        {
+            _fallbackCapture.MoveTo(current);
+        }
+
+        if (!_useDxgi)
+        {
+            _nextDxgiRetryTimestamp = now; // o motivo da queda pode ter acabado
+        }
+        else if ((switched || resized) && !RestartDxgi())
+        {
+            LeaveDxgi();
         }
     }
 
     /// <summary>
-    /// Estando no GDI por uma falha passageira do DXGI (troca de modo, tela do
-    /// UAC), tenta voltar ao DXGI com espera crescente (2 s, 4 s... até 30 s).
+    /// O monitor da sessão como está agora ou, se ele saiu da área de trabalho,
+    /// o que a sessão mostra no lugar (<see cref="DisplaySelection.Follow"/>).
+    /// </summary>
+    private DisplayInfo? LocateDisplay(long now)
+    {
+        var session = _sessionDisplay!;
+        if (ReadGeometry(session) is { } current)
+        {
+            _sessionDisplayLostTimestamp = 0;
+            return current;
+        }
+
+        if (_sessionDisplayLostTimestamp == 0)
+        {
+            _sessionDisplayLostTimestamp = now;
+        }
+
+        return Stopwatch.GetElapsedTime(_sessionDisplayLostTimestamp, now).TotalMilliseconds < LostDisplayMs
+            ? null
+            : DisplaySelection.Follow(GetAvailableDisplays(), session.Name);
+    }
+
+    /// <summary>Marca a próxima tentativa de voltar ao DXGI e devolve a espera em ms.</summary>
+    private int ScheduleDxgiRetry()
+    {
+        int waitMs = _dxgiRetry.Next();
+        _nextDxgiRetryTimestamp = Stopwatch.GetTimestamp() + MsToTicks(waitMs);
+        return waitMs;
+    }
+
+    private void LeaveDxgi()
+    {
+        CleanupDxgi();
+        _useDxgi = false;
+        _probingFromGdi = false;
+        _staleReinits = 0;
+        int retryMs = ScheduleDxgiRetry();
+        Console.Error.WriteLine($"[capture] usando captura GDI em {_selectedDisplay!.Name}; o DXGI volta a ser tentado em {retryMs} ms");
+    }
+
+    private RawFrame? SwitchToGdi(int maxWaitMs, CancellationToken ct)
+    {
+        LeaveDxgi();
+        return GdiFrame(maxWaitMs, ct);
+    }
+
+    /// <summary>Próximo quadro pelo GDI: a captura de reserva, ou a cobertura de uma duplicação ainda sem imagem.</summary>
+    private RawFrame? GdiFrame(int maxWaitMs, CancellationToken ct)
+    {
+        // O quadro interno deixa de ser o que o encoder tem: só volta a valer
+        // com uma imagem nova do DXGI.
+        _hasImage = false;
+        try
+        {
+            if (!_fallbackCapture.IsRunning)
+            {
+                _fallbackCapture.Start(_selectedDisplay!, _targetWidth, _targetHeight);
+            }
+            else if (_lastDeliveryFromDxgi)
+            {
+                // O encoder tem a imagem do DXGI: o GDI entrega a dele inteira.
+                _fallbackCapture.ResetChangeTracking();
+            }
+
+            _lastDeliveryFromDxgi = false;
+            var pending = _fallbackCapture.WaitForFrameAsync(maxWaitMs, ct);
+            return pending.IsCompleted ? pending.Result : pending.AsTask().GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            if (_gdiErrorLoggedTimestamp == 0 || Stopwatch.GetElapsedTime(_gdiErrorLoggedTimestamp).TotalSeconds >= 5)
+            {
+                _gdiErrorLoggedTimestamp = Stopwatch.GetTimestamp();
+                Console.Error.WriteLine($"[capture] GDI também falhou em {_selectedDisplay?.Name}: {ex.Message}");
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Estando no GDI, tenta voltar ao DXGI na hora marcada. A duplicação abre
+    /// em paralelo: o GDI continua alimentando o encoder até ela entregar a
+    /// primeira imagem (ver <see cref="NextFrame"/>).
     /// </summary>
     private bool TryReturnToDxgi()
     {
-        if (!_dxgiEligible || Stopwatch.GetTimestamp() < _nextDxgiRetryTimestamp)
+        if (Stopwatch.GetTimestamp() < _nextDxgiRetryTimestamp)
         {
             return false;
         }
 
         if (!RestartDxgi())
         {
-            _dxgiRetryMs = Math.Min(_dxgiRetryMs * 2, MaxDxgiRetryMs);
-            _nextDxgiRetryTimestamp = Stopwatch.GetTimestamp() + MsToTicks(_dxgiRetryMs);
+            ScheduleDxgiRetry();
             return false;
         }
 
-        Console.Error.WriteLine($"[capture] de volta ao DXGI em {_selectedDisplay!.Name}");
         _useDxgi = true;
-        _dxgiRetryMs = InitialDxgiRetryMs;
+        _probingFromGdi = true;
         // A imagem do quadro é de antes do GDI: só vale a que o DXGI entregar agora.
         _hasImage = false;
         _cursor.Forget();
         return true;
-    }
-
-    /// <summary>
-    /// Duplicação nova ainda sem imagem: foto do GDI (sem cursor) no quadro,
-    /// para o encoder não ficar sem nada nem com imagem velha.
-    /// </summary>
-    private RawFrame? SeedFromGdi(long startTimestamp, CancellationToken ct)
-    {
-        try
-        {
-            if (!_fallbackCapture.IsRunning)
-            {
-                _fallbackCapture.StartAsync(_selectedDisplay!.Index, _targetWidth, _targetHeight, ct).GetAwaiter().GetResult();
-            }
-
-            if (_fallbackCapture.TryCaptureClean(_frame!, out long capturedAt))
-            {
-                _frameFromStaging = false;
-                _hasImage = true;
-                _cursor.Forget();
-                _cursor.Apply(_frame!, _targetWidth, _targetHeight, _frameStride,
-                    _cursor.Locate(_selectedDisplay!, _targetWidth, _targetHeight));
-                return SharedFrame(startTimestamp, capturedAt);
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[capture] GDI não conseguiu cobrir o início do DXGI em {_selectedDisplay?.Name}: {ex.Message}");
-        }
-
-        return _hasImage ? CursorUpdate(startTimestamp) : null;
     }
 
     private void LogStatsIfDue(long now)
@@ -1208,17 +1325,12 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
     private static long MsToTicks(int ms) => Stopwatch.Frequency * ms / 1000;
 
     /// <summary>
-    /// Saída DXGI do monitor pedido. Antes qualquer critério valia e o laço
-    /// pegava a PRIMEIRA saída que casasse — inclusive "é o principal e é a
-    /// 1a saída do 1o adaptador", que pode ser outro monitor (o virtual)
-    /// logo depois de o arranjo mudar. Agora: nome exato, senão a posição na
-    /// área de trabalho, e só então a 1a saída.
+    /// Saída DXGI do monitor pedido, procurada em todos os adaptadores (GPU
+    /// híbrida, monitor virtual): ver <see cref="DisplaySelection.MatchOutput"/>.
     /// </summary>
     private static (uint Adapter, uint Output)? FindOutput(IDXGIFactory1 factory, DisplayInfo display)
     {
-        string target = display.Name.Replace(@"\\.\", "").Trim();
-        (uint, uint)? byPosition = null;
-        (uint, uint)? firstOutput = null;
+        var outputs = new List<DxgiOutputCandidate>();
         for (uint a = 0; factory.EnumAdapters1(a, out IDXGIAdapter1? adapter).Success; a++)
         {
             if (adapter is null) continue;
@@ -1230,42 +1342,16 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
                     using (output)
                     {
                         var desc = output.Description;
-                        string name = desc.DeviceName.Replace(@"\\.\", "").Trim();
-                        if (string.Equals(name, target, StringComparison.OrdinalIgnoreCase))
-                        {
-                            return (a, o);
-                        }
-
-                        if (byPosition is null && desc.AttachedToDesktop &&
-                            desc.DesktopCoordinates.Left == display.BoundsX && desc.DesktopCoordinates.Top == display.BoundsY)
-                        {
-                            byPosition = (a, o);
-                        }
-
-                        if (firstOutput is null && display.IsPrimary && desc.AttachedToDesktop && a == 0 && o == 0)
-                        {
-                            firstOutput = (a, o);
-                        }
+                        var r = desc.DesktopCoordinates;
+                        outputs.Add(new DxgiOutputCandidate(
+                            a, o, desc.DeviceName, desc.AttachedToDesktop,
+                            r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top));
                     }
                 }
             }
         }
 
-        return byPosition ?? firstOutput;
-    }
-
-    /// <summary>Geometria atual do monitor (pelo nome); a antiga se ele sumiu.</summary>
-    private DisplayInfo RefreshDisplay(DisplayInfo display)
-    {
-        try
-        {
-            return _fallbackCapture.GetAvailableDisplays()
-                .FirstOrDefault(d => string.Equals(d.Name, display.Name, StringComparison.OrdinalIgnoreCase)) ?? display;
-        }
-        catch
-        {
-            return display;
-        }
+        return DisplaySelection.MatchOutput(outputs, display) is { } match ? (match.Adapter, match.Output) : null;
     }
 
     public ValueTask StopAsync()
@@ -1295,8 +1381,8 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
         _staleReinits = 0;
         _statsTimestamp = 0;
         _lastStallRecoveryTimestamp = 0;
-        _dxgiEligible = false;
-        _dxgiEverDelivered = false;
+        _probingFromGdi = false;
+        _gdiErrorLoggedTimestamp = 0;
 
         CleanupDxgi();
         _cursor.Dispose();

@@ -238,6 +238,7 @@ const DICAS_LATENCIA = {
 };
 let preferenciaLatencia = readLatencyPreference(globalThis.localStorage);
 let latenciaAuto = createAutoLatencyState();
+let quadroDoPcMs = 0; // captura + codificação por quadro na última janela do PC
 
 function modoLatenciaAtual() {
   return resolveLatencyMode(preferenciaLatencia, latenciaAuto);
@@ -854,7 +855,9 @@ signaling.on('webrtc_offer', async (msg) => {
       inputController.setEnabled(msg.inputEnabled, false);
     }
     if (msg.virtualDisplayActive) {
-      mostrarAviso(''); // monitor virtual subiu limpo: some qualquer aviso anterior
+      // Monitor virtual subiu limpo: some qualquer aviso anterior. Se a pessoa
+      // pediu um monitor do PC, ele está desligado e o agente explica a troca.
+      mostrarAviso(modoPedido === 'virtual' || isRestart ? '' : msg.virtualDisplayStatusMessage, { tom: 'info' });
       if (els.mInput) {
         els.mInput.title = `Monitor Virtual Estendido Ativo: Display #${msg.activeDisplayIndex}`;
       }
@@ -887,6 +890,16 @@ signaling.on('quality_changed', (msg) => {
   }
 });
 
+// Monitor do PC desligado durante a transmissão. Sem monitor o Windows desenha
+// a tela ~11 vezes por segundo: o agente passa a imagem para o monitor virtual.
+signaling.on('pc_monitor', (msg) => {
+  if (msg.state === 'covered') {
+    mostrarAviso('O monitor do PC foi desligado. A imagem passou para o monitor virtual, para continuar fluida.', { tom: 'info' });
+  } else if (msg.state === 'not_covered') {
+    mostrarAviso('O monitor do PC está desligado e o Windows está desenhando a tela devagar. Ligue o monitor para a imagem voltar a ser fluida.', { tom: 'alerta', duracaoMs: 20000 });
+  }
+});
+
 signaling.on('ice_candidate', async (msg) => {
   await receiver.addServerIceCandidate({
     candidate: msg.candidate,
@@ -908,6 +921,7 @@ signaling.on('input_mode_changed', (msg) => {
 signaling.on('server_metrics', (msg) => {
   const m = msg.metrics;
   if (!m) return;
+  quadroDoPcMs = (m.captureDurationMs ?? 0) + (m.encodeDurationMs ?? 0);
   els.mCapture.textContent = `${m.captureDurationMs?.toFixed(2) ?? '–'} ms · ${m.width} × ${m.height}`;
   els.mEncode.textContent = typeof m.changedFps === 'number'
     ? `${m.encodeDurationMs?.toFixed(2) ?? '–'} ms · ${m.encodedFps ?? 0} fps (${m.changedFps} com imagem nova)`
@@ -1012,7 +1026,8 @@ function startMetricsReporting() {
             jitterMs: payload.jitterMs,
             packetsLost: payload.packetsLost,
             packetsReceived: payload.packetsReceived,
-            stalled: decoderStuck && packetsAreMoving
+            stalled: decoderStuck && packetsAreMoving,
+            pcFrameMs: quadroDoPcMs
           });
           latenciaAuto = passo.state;
           if (passo.changed) {
@@ -1154,6 +1169,7 @@ els.startStreamBtn.addEventListener('click', () => {
   modoPedido = selecionado;
   setStreamingUi(true);
   latenciaAuto = createAutoLatencyState(); // sessão nova começa no mínimo
+  quadroDoPcMs = 0;
 
   const payload = buildStartSessionPayload({
     sessionToken,

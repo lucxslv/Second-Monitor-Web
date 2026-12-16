@@ -8,7 +8,9 @@ namespace SecondMonitor.Agent.Input;
 
 public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
 {
-    private static readonly TimeSpan DisplayCacheTtl = TimeSpan.FromSeconds(30);
+    // Rede de segurança: a mudança de arranjo já é percebida pela área de
+    // trabalho (ver ResolveSelectedDisplay). Eram 30 s de cliques no lugar errado.
+    private static readonly TimeSpan DisplayCacheTtl = TimeSpan.FromSeconds(1);
     // Um mouse de 8000 DPI em 10 ms de giro rápido não passa disso; acima é lixo.
     private const int MaxRelativeDelta = 4000;
 
@@ -23,6 +25,11 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
 
     private IReadOnlyList<DisplayInfo>? _cachedDisplays;
     private DateTimeOffset _displaysCachedAtUtc = DateTimeOffset.MinValue;
+    private VirtualDesktopBounds _cachedVirtualDesktop;
+    // Monitor desta sessão pelo nome: os índices são refeitos quando um monitor
+    // entra ou sai, e o mesmo índice passaria a apontar para outro.
+    private string? _targetDeviceName;
+    private int _targetDeviceIndex = -1;
     private volatile bool _isEnabled = true;
     private bool _disposed;
 
@@ -207,7 +214,10 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
             return !requireCoordinates;
         }
 
-        DisplayInfo? targetDisplay = ResolveSelectedDisplay(nowUtc);
+        // Lido a cada movimento (GetSystemMetrics, sem custo): trocar o monitor
+        // principal ou mover um monitor muda a origem ou o tamanho.
+        VirtualDesktopBounds virtualDesktop = _inputSender.GetVirtualDesktopBounds();
+        DisplayInfo? targetDisplay = ResolveSelectedDisplay(nowUtc, virtualDesktop);
         if (targetDisplay is null)
         {
             return false;
@@ -216,7 +226,6 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
         // O cliente normaliza sobre o vídeo que recebeu, e o vídeo é a tela
         // inteira (a captura reduz a tela para o tamanho codificado em vez de
         // cortar a sobra; ver VideoFrameGeometry): 0..1 cobre a tela de ponta a ponta.
-        VirtualDesktopBounds virtualDesktop = _inputSender.GetVirtualDesktopBounds();
         if (!DisplayCoordinateMapper.TryMapToVirtualDesktop(
                 normX.Value,
                 normY.Value,
@@ -231,44 +240,50 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
         return true;
     }
 
-    private DisplayInfo? ResolveSelectedDisplay(DateTimeOffset nowUtc)
+    private DisplayInfo? ResolveSelectedDisplay(DateTimeOffset nowUtc, VirtualDesktopBounds virtualDesktop)
     {
-        IReadOnlyList<DisplayInfo> displays;
+        int desiredIndex = _sessionManager.ActiveSession?.DisplayIndex ?? 0;
         lock (_displayCacheSync)
         {
             if (_cachedDisplays is null ||
-                _displaysCachedAtUtc == DateTimeOffset.MinValue ||
+                _cachedVirtualDesktop != virtualDesktop ||
                 (nowUtc - _displaysCachedAtUtc) > DisplayCacheTtl)
             {
                 _cachedDisplays = _screenCaptureSource.GetAvailableDisplays();
                 _displaysCachedAtUtc = nowUtc;
+                _cachedVirtualDesktop = virtualDesktop;
             }
 
-            displays = _cachedDisplays;
-        }
-
-        if (displays.Count == 0)
-        {
-            return new DisplayInfo(
-                0,
-                @"\\.\DISPLAY1",
-                Math.Max(1, _options.DefaultWidth),
-                Math.Max(1, _options.DefaultHeight),
-                0,
-                0,
-                true);
-        }
-
-        int desiredIndex = _sessionManager.ActiveSession?.DisplayIndex ?? 0;
-        foreach (DisplayInfo display in displays)
-        {
-            if (display.Index == desiredIndex)
+            IReadOnlyList<DisplayInfo> displays = _cachedDisplays;
+            if (displays.Count == 0)
             {
-                return display;
+                return new DisplayInfo(
+                    0,
+                    @"\\.\DISPLAY1",
+                    Math.Max(1, _options.DefaultWidth),
+                    Math.Max(1, _options.DefaultHeight),
+                    0,
+                    0,
+                    true);
             }
-        }
 
-        return displays[0];
+            if (_targetDeviceName is null || _targetDeviceIndex != desiredIndex)
+            {
+                RememberTargetLocked(displays, desiredIndex);
+            }
+
+            // O mesmo monitor que a captura está mostrando.
+            return DisplaySelection.Follow(displays, _targetDeviceName);
+        }
+    }
+
+    private void RememberTargetLocked(IReadOnlyList<DisplayInfo> displays, int displayIndex)
+    {
+        _targetDeviceName = DisplaySelection.Choose(
+            displays,
+            displayIndex,
+            SecondMonitor.Agent.VirtualDisplay.Win32DisplayTopologyConfigurator.IsVirtualDisplayDevice).Name;
+        _targetDeviceIndex = displayIndex;
     }
 
     private static bool TryParseMouseButton(string? buttonName, out MouseButton button)
@@ -296,6 +311,17 @@ public sealed class InputCommandChannel : IInputCommandChannel, IDisposable
         {
             _cachedDisplays = null;
             _displaysCachedAtUtc = DateTimeOffset.MinValue;
+            if (nextState is not (SessionState.Connected or SessionState.Recovering))
+            {
+                _targetDeviceName = null; // outra sessão pode ser de outro monitor
+            }
+
+            if (nextState == SessionState.Negotiating && _sessionManager.ActiveSession is { } session)
+            {
+                // Agora, junto com a captura: até o primeiro movimento do mouse um
+                // monitor pode sair e o índice passar a ser de outro.
+                RememberTargetLocked(_screenCaptureSource.GetAvailableDisplays(), session.DisplayIndex);
+            }
         }
 
         if (nextState != SessionState.Connected)

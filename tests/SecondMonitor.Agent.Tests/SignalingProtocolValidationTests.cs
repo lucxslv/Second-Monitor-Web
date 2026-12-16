@@ -400,6 +400,7 @@ public class SignalingProtocolValidationTests
     {
         public int? LastInitializedDisplayIndex { get; private set; }
         public List<bool> AudioEnabledCalls { get; } = new();
+        public List<int> TargetFpsCalls { get; } = new();
 
         public IVideoStreamSession CreateSession() => new CapturingVideoStreamSession(this);
 
@@ -423,7 +424,11 @@ public class SignalingProtocolValidationTests
 
             public Task ApplyRemoteAnswerAsync(string sdpAnswer, CancellationToken ct) => Task.CompletedTask;
             public Task AddRemoteIceCandidateAsync(IceCandidateDto candidate, CancellationToken ct) => Task.CompletedTask;
-            public Task SetTargetQualityAsync(int bitrateKbps, int fps, CancellationToken ct) => Task.CompletedTask;
+            public Task SetTargetQualityAsync(int bitrateKbps, int fps, CancellationToken ct)
+            {
+                parent.TargetFpsCalls.Add(fps);
+                return Task.CompletedTask;
+            }
             public Task<string> CreateIceRestartOfferAsync(bool forceRelay, CancellationToken ct) => Task.FromResult("v=0\r\n");
             public void RequestKeyFrame() { }
             public void SetAudioEnabled(bool enabled) => parent.AudioEnabledCalls.Add(enabled);
@@ -477,11 +482,66 @@ public class SignalingProtocolValidationTests
         Assert.Equal(2, streamFactory.AudioEnabledCalls.Count);
     }
 
+    [Fact]
+    public async Task PcMonitorTurnedOff_RestoresTheFpsAndTellsTheClient()
+    {
+        var options = new AgentOptions();
+        var pinManager = new PairingPinManager(TimeSpan.FromMinutes(5));
+        var streamFactory = new CapturingVideoStreamSessionFactory();
+        var virtualDisplay = new FakeSignalingVirtualDisplayController();
+        var quality = new SecondMonitor.Agent.Streaming.AdaptiveQualityController();
+        var handler = new SignalingWebSocketHandler(
+            options,
+            new SessionManager(options, pinManager, new AuthRateLimiter()),
+            new IceServerConfigurationService(options),
+            new CompositeScreenCaptureFactory(),
+            new PerformanceMetricsCollector(options),
+            streamFactory,
+            virtualDisplayController: virtualDisplay,
+            adaptiveQualityController: quality);
+        var socket = new FakeTrackingWebSocket();
+        string pin = pinManager.GenerateNewPin(DateTimeOffset.UtcNow);
+        var auth = await handler.ProcessMessageForSocketAsync(
+            socket, "192.168.1.20", $$"""{"type":"auth_request","pin":"{{pin}}","clientName":"Chromebook"}""", CancellationToken.None);
+        await handler.ProcessMessageForSocketAsync(
+            socket, "192.168.1.20", $$"""{"type":"start_session","sessionToken":"{{auth.SessionToken}}","displayIndex":0,"width":1280,"height":720,"fps":60}""", CancellationToken.None);
+
+        await handler.CheckPcMonitorAsync(CancellationToken.None);
+        Assert.Empty(socket.Sent);
+
+        // A captura lenta do monitor anterior baixou o teto de fps.
+        for (int i = 1; i <= 12; i++)
+        {
+            quality.ProcessMetricsSample(new SecondMonitor.Agent.Streaming.ClientMetricsSample(
+                RttMs: 5, JitterMs: 3, PacketsLost: 0, PacketsReceived: i * 500, FramesDecoded: i * 50, FramesDropped: 0,
+                RenderedFps: 11, AvgDecodeTimeMs: 2, ServerFrameTimeMs: 46, ServerBusyRatio: 0.95));
+        }
+        Assert.True(quality.EffectiveFps < 60);
+
+        // Sem monitor virtual para cobrir, nada melhorou: só avisa.
+        streamFactory.TargetFpsCalls.Clear();
+        virtualDisplay.NextPcMonitorChange = SecondMonitor.Agent.VirtualDisplay.PcMonitorChange.NotCovered;
+        await handler.CheckPcMonitorAsync(CancellationToken.None);
+        Assert.Empty(streamFactory.TargetFpsCalls);
+
+        virtualDisplay.NextPcMonitorChange = SecondMonitor.Agent.VirtualDisplay.PcMonitorChange.Covered;
+        await handler.CheckPcMonitorAsync(CancellationToken.None);
+        Assert.Equal([60], streamFactory.TargetFpsCalls);
+
+        Assert.Equal(
+            ["""{"type":"pc_monitor","state":"not_covered"}""", """{"type":"pc_monitor","state":"covered"}"""],
+            socket.Sent);
+    }
+
     private sealed class FakeSignalingVirtualDisplayController : SecondMonitor.Agent.VirtualDisplay.IVirtualDisplayController
     {
         public bool IsVirtualDisplayActive { get; private set; }
         public int? ActiveVirtualDisplayIndex { get; private set; }
         public SecondMonitor.Agent.VirtualDisplay.VirtualDisplaySessionRequest? LastRequest { get; private set; }
+        public SecondMonitor.Agent.VirtualDisplay.PcMonitorChange NextPcMonitorChange { get; set; }
+
+        public Task<SecondMonitor.Agent.VirtualDisplay.PcMonitorChange> CheckPcMonitorAsync(CancellationToken ct = default) =>
+            Task.FromResult(NextPcMonitorChange);
 
         public SecondMonitor.Agent.VirtualDisplay.VirtualDisplayDriverStatus GetDriverStatus() =>
             new(true, "Test IDD Driver", "Ready");
@@ -524,6 +584,7 @@ public class SignalingProtocolValidationTests
 
     private sealed class FakeTrackingWebSocket : System.Net.WebSockets.WebSocket
     {
+        public List<string> Sent { get; } = [];
         public override System.Net.WebSockets.WebSocketCloseStatus? CloseStatus => null;
         public override string? CloseStatusDescription => null;
         public override System.Net.WebSockets.WebSocketState State => System.Net.WebSockets.WebSocketState.Open;
@@ -534,7 +595,10 @@ public class SignalingProtocolValidationTests
         public override void Dispose() { }
         public override Task<System.Net.WebSockets.WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
-        public override Task SendAsync(ArraySegment<byte> buffer, System.Net.WebSockets.WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken) =>
-            Task.CompletedTask;
+        public override Task SendAsync(ArraySegment<byte> buffer, System.Net.WebSockets.WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
+        {
+            Sent.Add(System.Text.Encoding.UTF8.GetString(buffer));
+            return Task.CompletedTask;
+        }
     }
 }

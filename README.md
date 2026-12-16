@@ -61,6 +61,7 @@ Solução modular para transformar um Chromebook (ou qualquer dispositivo com na
    - Remoção imediata e atômica (`UnplugMonitorAsync`) em qualquer saída de sessão (`Disconnected`, `Revoked`, `Expired`, `Failed`) ou encerramento do Agente (`DisposeAsync`).
    - Prevenção de vazamento de slots em re-negociações consecutivas (`start_session` repetido).
    - Fallback transparente para o monitor físico primário caso nenhum driver IDD esteja instalado, sem interromper a transmissão.
+   - Monitor do PC desligado durante a transmissão (`IPcMonitorPresence`): sem vsync o Windows compõe a tela a ~11 fps; o monitor virtual assume no lugar dele e sai quando ele volta.
 4. **Integração Ponta a Ponta de Captura e Entrada (M4):**
    - Redirecionamento automático da captura de vídeo (`IScreenCaptureSource`) e do canal de controle remoto (`InputCommandChannel`) para o índice do monitor virtual estendido recém-criado.
    - Seletor de Monitor Virtual Estendido e de Posição (`À Direita` / `À Esquerda`) na interface web do Chromebook.

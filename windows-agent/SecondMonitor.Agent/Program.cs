@@ -98,6 +98,7 @@ builder.Services.AddSingleton<CompositeScreenCaptureFactory>();
 builder.Services.AddSingleton<IScreenCaptureSource>(sp => sp.GetRequiredService<CompositeScreenCaptureFactory>().CreateCaptureSource());
 builder.Services.AddSingleton<IVirtualDisplayDriverAdapter, CompositeVirtualDisplayAdapter>();
 builder.Services.AddSingleton<IDisplayTopologyConfigurator, Win32DisplayTopologyConfigurator>();
+builder.Services.AddSingleton<IPcMonitorPresence, Win32PcMonitorPresence>();
 builder.Services.AddSingleton<IVirtualDisplayController, VirtualDisplayLifecycleManager>();
 builder.Services.AddSingleton<PressedInputStateTracker>();
 builder.Services.AddSingleton<ILowLevelInputSender, Win32LowLevelInputSender>();
@@ -292,6 +293,25 @@ _ = Task.Run(async () =>
         await sessionManager.EvaluateRecoveryDeadlineAsync(nowUtc);
         inputChannel.EvaluateIdleWatchdog(nowUtc);
         await virtualDisplayController.TickWatchdogAsync(lifetime.ApplicationStopping);
+    }
+});
+
+// Monitor do PC desligado no meio da sessão. Laço próprio: plugar o monitor
+// virtual leva segundos, e o de cima solta teclas presas e encerra sessões.
+var signalingHandler = app.Services.GetRequiredService<SignalingWebSocketHandler>();
+_ = Task.Run(async () =>
+{
+    using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(VirtualDisplayLifecycleManager.PcMonitorCheckIntervalMs));
+    while (await timer.WaitForNextTickAsync(lifetime.ApplicationStopping))
+    {
+        try
+        {
+            await signalingHandler.CheckPcMonitorAsync(lifetime.ApplicationStopping);
+        }
+        catch (Exception ex) when (!lifetime.ApplicationStopping.IsCancellationRequested)
+        {
+            Console.Error.WriteLine($"[monitor] falha ao conferir o monitor do PC: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 });
 

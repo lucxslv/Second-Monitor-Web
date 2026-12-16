@@ -226,15 +226,22 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
 
     public Task StartAsync(int displayIndex, int targetWidth, int targetHeight, CancellationToken ct)
     {
-        var displays = GetAvailableDisplays();
-        var chosen = displays.FirstOrDefault(d => d.Index == displayIndex)
-                     ?? (displayIndex != 0
-                         ? displays.FirstOrDefault(d => !d.IsPrimary && SecondMonitor.Agent.VirtualDisplay.Win32DisplayTopologyConfigurator.IsVirtualDisplayDevice(d.Name))
-                           ?? displays.FirstOrDefault(d => !d.IsPrimary)
-                         : null)
-                     ?? displays.FirstOrDefault(d => d.IsPrimary)
-                     ?? displays[0];
+        Start(
+            DisplaySelection.Choose(
+                GetAvailableDisplays(),
+                displayIndex,
+                SecondMonitor.Agent.VirtualDisplay.Win32DisplayTopologyConfigurator.IsVirtualDisplayDevice),
+            targetWidth,
+            targetHeight);
+        return Task.CompletedTask;
+    }
 
+    /// <summary>
+    /// Inicia no monitor dado. O DXGI passa o dele por aqui: o índice pode
+    /// apontar para outro monitor depois de uma mudança no arranjo.
+    /// </summary>
+    internal void Start(DisplayInfo chosen, int targetWidth, int targetHeight)
+    {
         lock (_sync)
         {
             StopInternal();
@@ -279,8 +286,21 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
             _cursor.Forget();
             _isRunning = true;
         }
+    }
 
-        return Task.CompletedTask;
+    /// <summary>O monitor mudou de lugar ou de tamanho: a próxima foto já sai da região nova.</summary>
+    internal void MoveTo(DisplayInfo display)
+    {
+        lock (_sync)
+        {
+            if (!_isRunning)
+            {
+                return;
+            }
+
+            _selectedDisplay = display;
+            _directBlit = _targetWidth == display.Width && _targetHeight == display.Height;
+        }
     }
 
     /// <summary>Quadro avulso com buffer próprio: foto da tela agora, com o cursor.</summary>
@@ -410,26 +430,6 @@ public sealed class GdiScreenCapture : IScreenCaptureSource
         Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds,
         capturedAt,
         returnToPool: false);
-
-    /// <summary>
-    /// Foto da tela sem cursor direto em <paramref name="destination"/> (mesmo
-    /// tamanho). Usada pelo DXGI enquanto uma duplicação nova não entrega imagem.
-    /// </summary>
-    internal bool TryCaptureClean(byte[] destination, out long capturedAt)
-    {
-        lock (_sync)
-        {
-            capturedAt = Stopwatch.GetTimestamp();
-            if (!_isRunning || _dibBits == IntPtr.Zero || destination.Length < _totalBytes || !Blit())
-            {
-                return false;
-            }
-
-            _everCaptured = true;
-            Marshal.Copy(_dibBits, destination, 0, _totalBytes);
-            return true;
-        }
-    }
 
     /// <summary>O encoder recebeu imagem de outra fonte: o próximo quadro sai inteiro.</summary>
     internal void ResetChangeTracking()

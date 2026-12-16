@@ -3,6 +3,10 @@ namespace SecondMonitor.Agent.Capture;
 public interface IScreenCaptureSource : IAsyncDisposable, IDisposable
 {
     bool IsRunning { get; }
+
+    /// <summary>Monitor e método do último quadro ("DISPLAY1 DXGI"), para as métricas.</summary>
+    string? ActiveSource => null;
+
     IReadOnlyList<DisplayInfo> GetAvailableDisplays();
     Task StartAsync(int displayIndex, int targetWidth, int targetHeight, CancellationToken ct);
     ValueTask<RawFrame?> CaptureFrameAsync(CancellationToken ct);

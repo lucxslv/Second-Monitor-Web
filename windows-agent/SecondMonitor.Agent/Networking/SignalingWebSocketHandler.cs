@@ -769,6 +769,47 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Confere o monitor do PC durante a sessão (ver
+    /// <see cref="IVirtualDisplayController.CheckPcMonitorAsync"/>). Quando outro
+    /// monitor assume, o fps volta já ao pedido (o teto tinha baixado pela
+    /// lentidão do anterior) e o cliente avisa a pessoa.
+    /// </summary>
+    public async Task CheckPcMonitorAsync(CancellationToken ct)
+    {
+        if (_virtualDisplayController is null)
+        {
+            return;
+        }
+
+        PcMonitorChange change = await _virtualDisplayController.CheckPcMonitorAsync(ct).ConfigureAwait(false);
+        if (change == PcMonitorChange.None)
+        {
+            return;
+        }
+
+        if (change != PcMonitorChange.NotCovered &&
+            _adaptiveQualityController is not null && _activeStreamSession is { } streamSession)
+        {
+            _adaptiveQualityController.RestoreFps();
+            await streamSession.SetTargetQualityAsync(
+                _adaptiveQualityController.CurrentProfile.TargetBitrateKbps,
+                _adaptiveQualityController.EffectiveFps,
+                ct).ConfigureAwait(false);
+        }
+
+        await SendAsyncJsonToActiveSocket(new
+        {
+            type = "pc_monitor",
+            state = change switch
+            {
+                PcMonitorChange.Covered => "covered",
+                PcMonitorChange.Restored => "restored",
+                _ => "not_covered",
+            }
+        }).ConfigureAwait(false);
+    }
+
     private async Task<SignalingResponseEnvelope> HandleWebRtcAnswerAsync(
         JsonElement root,
         CancellationToken ct)
@@ -899,7 +940,10 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 FramesDropped: payload.FramesDropped ?? 0,
                 RenderedFps: payload.RenderedFps ?? 0,
                 AvgDecodeTimeMs: payload.AvgDecodeTimeMs ?? 0,
-                ServerFrameTimeMs: snapshot.CaptureDurationMs + snapshot.EncodeDurationMs);
+                ServerFrameTimeMs: snapshot.CaptureDurationMs + snapshot.EncodeDurationMs,
+                // Quadro repetido so codifica; a captura conta nos que mudaram.
+                ServerBusyRatio: (((snapshot.ChangedFps ?? snapshot.EncodedFps) * snapshot.CaptureDurationMs) +
+                                  (snapshot.EncodedFps * snapshot.EncodeDurationMs)) / 1000.0);
 
             var eval = _adaptiveQualityController.ProcessMetricsSample(sample);
             if (eval.ProfileChanged || eval.FpsChanged)

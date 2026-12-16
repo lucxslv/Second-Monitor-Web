@@ -152,6 +152,11 @@ Quando o agente estiver em execução no modo interativo, basta pressionar as te
 1. O Windows requer que o driver de monitor virtual esteja instalado para a extensão de desktop. Verifique se `Parsec VDD` está instalado executando `virtual-display\scripts\install-virtual-display.ps1`.
 2. Caso o driver não esteja instalado, o agente operará no modo de espelhamento do monitor principal.
 
+### Posso desligar a TV ou o monitor do PC durante a transmissão?
+Pode. Sem nenhum monitor ligado, o Windows passa a desenhar a tela só umas 11 vezes por segundo, e a imagem ficaria lenta em qualquer aparelho. O agente percebe isso em cerca de 1 segundo e passa a transmissão para o monitor virtual, com a mesma resolução. Quando o monitor do PC é ligado de novo, a transmissão volta para ele.
+
+Isso usa o driver `Parsec VDD`. Sem ele, o Chromebook mostra um aviso pedindo para ligar o monitor do PC.
+
 ### O mouse parou de responder ou ficou preso
 1. Pressione `Esc` no Chromebook para soltar o ponteiro do mouse.
 2. Pressione `[I]` no console do Windows para reativar as entradas.

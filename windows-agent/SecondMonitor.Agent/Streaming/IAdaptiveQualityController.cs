@@ -11,4 +11,7 @@ public interface IAdaptiveQualityController
 
     QualityEvaluationResult ProcessMetricsSample(ClientMetricsSample sample);
     void Reset(QualityProfileLevel initialLevel = QualityProfileLevel.Balanced, int requestedFps = 60);
+
+    /// <summary>O motivo da lentidão acabou (outro monitor assumiu): volta já ao fps pedido.</summary>
+    void RestoreFps();
 }
