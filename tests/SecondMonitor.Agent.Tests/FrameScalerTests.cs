@@ -70,6 +70,39 @@ public sealed class FrameScalerTests
         }
     }
 
+    [Theory]
+    [InlineData(3)]    // poucas: só as regiões
+    [InlineData(80)]   // muitas, ainda em separado
+    [InlineData(1500)] // passa a refazer a tela inteira
+    public unsafe void ScaleRegions_GivesTheSameFrameAsScalingEverything(int count)
+    {
+        const int sw = 1920, sh = 1080, tw = 1366, th = 768;
+        var random = new Random(count);
+        var source = new byte[sw * sh * 4];
+        random.NextBytes(source);
+        var target = Scale(source, sw * 4, sw, sh, tw, th);
+
+        var regions = new Vortice.RawRect[count];
+        for (int i = 0; i < count; i++)
+        {
+            int x = random.Next(sw - 16);
+            int y = random.Next(sh - 16);
+            regions[i] = new Vortice.RawRect(x, y, x + random.Next(1, 17), y + random.Next(1, 17));
+            for (int row = regions[i].Top; row < regions[i].Bottom; row++)
+            {
+                random.NextBytes(source.AsSpan(((row * sw) + x) * 4, (regions[i].Right - x) * 4));
+            }
+        }
+
+        fixed (byte* pSource = source)
+        fixed (byte* pTarget = target)
+        {
+            new FrameScaler(sw, sh, tw, th).ScaleRegions(pSource, sw * 4, pTarget, tw * 4, regions);
+        }
+
+        Assert.True(Scale(source, sw * 4, sw, sh, tw, th).AsSpan().SequenceEqual(target));
+    }
+
     internal static unsafe byte[] Scale(byte[] source, int stride, int sw, int sh, int tw, int th)
     {
         var target = new byte[tw * th * 4];

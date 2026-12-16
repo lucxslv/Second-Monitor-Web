@@ -873,12 +873,7 @@ public sealed class DxgiScreenCapture : IScreenCaptureSource
             return;
         }
 
-        var scaler = Scaler(outW, outH);
-        for (int i = 0; i < _changedCount; i++)
-        {
-            var r = _changedRects[i];
-            scaler.ScaleRegion(pSrc, rowPitch, pDst, stride, r.Left, r.Top, r.Right, r.Bottom);
-        }
+        Scaler(outW, outH).ScaleRegions(pSrc, rowPitch, pDst, stride, _changedRects.AsSpan(0, _changedCount));
     }
 
     /// <summary>
