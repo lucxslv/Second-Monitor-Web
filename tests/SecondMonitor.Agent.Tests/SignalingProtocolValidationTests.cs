@@ -514,7 +514,7 @@ public class SignalingProtocolValidationTests
         {
             quality.ProcessMetricsSample(new SecondMonitor.Agent.Streaming.ClientMetricsSample(
                 RttMs: 5, JitterMs: 3, PacketsLost: 0, PacketsReceived: i * 500, FramesDecoded: i * 50, FramesDropped: 0,
-                RenderedFps: 11, AvgDecodeTimeMs: 2, ServerFrameTimeMs: 40, ServerBusyRatio: 0.95));
+                RenderedFps: 11, AvgDecodeTimeMs: 2, ServerFrameTimeMs: 46, ServerBusyRatio: 0.95));
         }
         Assert.True(quality.EffectiveFps < 60);
 

@@ -53,6 +53,13 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
     // (religar a TV, por exemplo) prendiam o teto em 30-45 fps, uma das vezes
     // por mais de 7 min, com 13 ms por quadro no PC (60 fps pedem até 16,7).
     public const int ServerOverloadWindowsToLowerFps = 10;
+    // Só vale um degrau perto do que o PC já entrega (tira no máximo 10%). Entre
+    // degraus, o teto só tiraria fluidez: 28 ms por quadro são 36 fps, e o teto
+    // ia a 30 e ficava lá depois de o PC voltar a fazer 40-48 (medido).
+    private const double MinServerStepFill = 0.9;
+    // Sem fila para esvaziar, a volta pode ser rápida: um terço das janelas do
+    // decoder. Com 15, o fim da carga ainda custava 14 s a 30 fps (medido).
+    public const int ServerRaiseSpeedup = 3;
     // Subida que não se sustenta (sobrecarga logo depois dela): a próxima
     // tentativa espera o dobro de janelas, até MaxRelaxedWindowsToRaiseFps.
     // Uma subida que dura RaiseHoldWindows janelas volta a espera ao normal.
@@ -96,6 +103,7 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
     private int _serverOverloadedWindows;
     private double _serverOverloadSumMs;
     private int _relaxedWindows;
+    private bool _loweredByServer;
 
     public QualityProfile CurrentProfile { get; private set; } = Profiles[QualityProfileLevel.Balanced];
     public QualityProfileLevel MaxAllowedProfile { get; set; } = QualityProfileLevel.Ultra;
@@ -198,9 +206,13 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
         {
             _relaxedWindows = 0;
             int lower = NextFpsStep(EffectiveFps, down: true);
-            return _decoderOverloadedWindows >= OverloadWindowsToLowerFps && lower < EffectiveFps
-                ? LowerFpsLocked(lower, $"decodificação no cliente ({sample.AvgDecodeTimeMs:F1} ms/quadro, {dropRatio:P0} descartados)")
-                : null;
+            if (_decoderOverloadedWindows < OverloadWindowsToLowerFps || lower >= EffectiveFps)
+            {
+                return null;
+            }
+
+            _loweredByServer = false;
+            return LowerFpsLocked(lower, $"decodificação no cliente ({sample.AvgDecodeTimeMs:F1} ms/quadro, {dropRatio:P0} descartados)");
         }
 
         if (serverOverloaded)
@@ -211,14 +223,21 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
                 return null;
             }
 
-            // Vai direto ao maior fps em que o tempo médio cabe. Se não cabe nem
-            // no menor (monitor desligado: ~90 ms por quadro), baixar não muda
-            // nada agora e só atrasaria a volta: a captura já dita o ritmo.
+            // Vai direto ao degrau em que o tempo médio cabe quase justo. Se não
+            // há um (entre degraus, ou monitor desligado: ~90 ms por quadro),
+            // deixa o teto: a captura já dita o ritmo.
             double averageMs = _serverOverloadSumMs / _serverOverloadedWindows;
             _serverOverloadedWindows = 0;
             _serverOverloadSumMs = 0;
-            int fits = FpsSteps.FirstOrDefault(step => step < EffectiveFps && averageMs <= 1000.0 / step);
-            return fits > 0 ? LowerFpsLocked(fits, $"captura + codificação no PC ({averageMs:F1} ms/quadro)") : null;
+            int fits = FpsSteps.FirstOrDefault(step => step < EffectiveFps &&
+                averageMs <= 1000.0 / step && averageMs >= 1000.0 / step * MinServerStepFill);
+            if (fits == 0)
+            {
+                return null;
+            }
+
+            _loweredByServer = true;
+            return LowerFpsLocked(fits, $"captura + codificação no PC ({averageMs:F1} ms/quadro)");
         }
 
         if (_windowsSinceRaise >= RaiseHoldWindows)
@@ -265,9 +284,9 @@ public sealed class AdaptiveQualityController : IAdaptiveQualityController
             _relaxedWindows = Math.Max(0, _relaxedWindows - 1);
         }
 
-        if (_relaxedWindows >= _raiseAfterWindows)
+        int waited = _loweredByServer ? _raiseAfterWindows / ServerRaiseSpeedup : _raiseAfterWindows;
+        if (_relaxedWindows >= waited)
         {
-            int waited = _raiseAfterWindows;
             _relaxedWindows = 0;
             _windowsSinceRaise = 0;
             EffectiveFps = upper;

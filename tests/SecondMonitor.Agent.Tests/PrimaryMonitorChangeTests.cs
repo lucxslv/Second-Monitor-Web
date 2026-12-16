@@ -156,13 +156,27 @@ public sealed class PrimaryMonitorChangeTests
     public void SustainedPcLoad_GoesStraightToTheStepThatFitsAndBack()
     {
         var load = new Load();
-        load.Windows(AdaptiveQualityController.ServerOverloadWindowsToLowerFps, serverMs: 40, busy: 0.95);
+        load.Windows(AdaptiveQualityController.ServerOverloadWindowsToLowerFps, serverMs: 46, busy: 0.95);
         Assert.Equal(60, load.Controller.EffectiveFps); // a primeira amostra só serve de base
 
-        load.Windows(1, serverMs: 40, busy: 0.95);
+        load.Windows(1, serverMs: 46, busy: 0.95);
         Assert.Equal(20, load.Controller.EffectiveFps);
 
-        load.Windows(AdaptiveQualityController.RelaxedWindowsToRaiseFps, serverMs: 6, busy: 0.3);
+        // Fim da carga: volta em 5 janelas, não nas 15 do decoder.
+        int wait = AdaptiveQualityController.RelaxedWindowsToRaiseFps / AdaptiveQualityController.ServerRaiseSpeedup;
+        load.Windows(wait - 1, serverMs: 6, busy: 0.3);
+        Assert.Equal(20, load.Controller.EffectiveFps);
+        load.Windows(1, serverMs: 6, busy: 0.3);
+        Assert.Equal(60, load.Controller.EffectiveFps);
+    }
+
+    [Theory]
+    [InlineData(28)] // 36 fps: o teto de 30 tiraria 6
+    [InlineData(40)] // 25 fps: o teto de 20 tiraria 5
+    public void PcLoadBetweenSteps_LeavesTheCapAlone(double serverMs)
+    {
+        var load = new Load();
+        load.Windows(60, serverMs, busy: 0.95);
         Assert.Equal(60, load.Controller.EffectiveFps);
     }
 
@@ -239,7 +253,7 @@ public sealed class PrimaryMonitorChangeTests
     public void RestoreFps_AfterAnotherMonitorTakesOver_DoesNotWaitForTheRelaxedWindows()
     {
         var load = new Load();
-        load.Windows(12, serverMs: 40, busy: 0.95);
+        load.Windows(12, serverMs: 46, busy: 0.95);
         Assert.True(load.Controller.EffectiveFps < 60);
 
         var profile = load.Controller.CurrentProfile;
