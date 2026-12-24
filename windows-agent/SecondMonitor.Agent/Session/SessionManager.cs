@@ -22,6 +22,9 @@ public enum SessionTokenStatus
 
 public sealed class SessionManager : IAsyncDisposable
 {
+    /// <summary>Quantos tokens substituídos são lembrados; além disso, o mais antigo sai.</summary>
+    internal const int MaxReplacedTokens = 32;
+
     private readonly AgentOptions _options;
     private readonly PairingPinManager _pinManager;
     private readonly AuthRateLimiter _rateLimiter;
@@ -35,9 +38,12 @@ public sealed class SessionManager : IAsyncDisposable
     // "digite um novo PIN".
     private SessionContext? _suspendedSession;
 
-    // Último token trocado por outro cliente: quem perdeu o lugar precisa saber
-    // disso, senão os dois ficariam se derrubando ao reconectar sozinhos.
-    private string? _replacedToken;
+    // Tokens trocados por outro cliente, do mais antigo ao mais novo: quem perdeu
+    // o lugar precisa saber disso, senão os dois ficariam se derrubando ao
+    // reconectar sozinhos. Guardar só o último não basta: com A dormindo, uma
+    // recarga da página de B já apagava o de A. A lista é trocada inteira, nunca
+    // alterada, porque GetTokenStatus a lê sem o _mutex.
+    private ReplacedToken[] _replacedTokens = [];
     private long _generationId;
     private Func<Task>? _activeSessionTeardownCallback;
 
@@ -181,7 +187,14 @@ public sealed class SessionManager : IAsyncDisposable
         string? previousToken = (_activeSession ?? _suspendedSession)?.SessionToken;
         var teardown = DetachActiveSession();
         _suspendedSession = null;
-        _replacedToken = previousToken ?? _replacedToken;
+        if (previousToken is not null)
+        {
+            _replacedTokens =
+            [
+                .. _replacedTokens.Where(t => nowUtc < t.ForgetAtUtc).TakeLast(MaxReplacedTokens - 1),
+                new ReplacedToken(previousToken, nowUtc + TokenLifetime),
+            ];
+        }
 
         var session = new SessionContext
         {
@@ -250,7 +263,7 @@ public sealed class SessionManager : IAsyncDisposable
             return SessionTokenStatus.Suspended;
         }
 
-        return _replacedToken is { } replaced && TokensMatch(replaced, sessionToken)
+        return _replacedTokens.Any(t => nowUtc < t.ForgetAtUtc && TokensMatch(t.Token, sessionToken))
             ? SessionTokenStatus.Replaced
             : SessionTokenStatus.Unknown;
     }
@@ -259,6 +272,9 @@ public sealed class SessionManager : IAsyncDisposable
     /// Reativa a sessão cuja transmissão caiu: volta a Authorized, com o mesmo
     /// token, pronta para um novo start_session. Se o token já é o da sessão
     /// atual não muda nada (a conexão WebSocket caiu, mas o vídeo não).
+    /// Com outro cliente transmitindo, um token desconhecido (o agente reiniciou,
+    /// o prazo venceu) também perdeu o lugar: responder Unknown faria a página
+    /// entrar sozinha com a chave salva e derrubar quem está em uso.
     /// </summary>
     public async Task<SessionTokenStatus> TryResumeAsync(string? sessionToken, DateTimeOffset nowUtc)
     {
@@ -266,6 +282,11 @@ public sealed class SessionManager : IAsyncDisposable
         try
         {
             var status = GetTokenStatus(sessionToken, nowUtc);
+            if (status == SessionTokenStatus.Unknown && IsCaptureAllowed)
+            {
+                return SessionTokenStatus.Replaced;
+            }
+
             if (status != SessionTokenStatus.Suspended)
             {
                 return status;
@@ -283,6 +304,8 @@ public sealed class SessionManager : IAsyncDisposable
             _mutex.Release();
         }
     }
+
+    private sealed record ReplacedToken(string Token, DateTimeOffset ForgetAtUtc);
 
     private static bool TokensMatch(string expectedToken, string actualToken)
     {
@@ -471,7 +494,7 @@ public sealed class SessionManager : IAsyncDisposable
         try
         {
             _suspendedSession = null;
-            _replacedToken = null;
+            _replacedTokens = [];
             teardown = CloseActiveSession(SessionState.Revoked, reason, "Session revoked and resources released");
         }
         finally

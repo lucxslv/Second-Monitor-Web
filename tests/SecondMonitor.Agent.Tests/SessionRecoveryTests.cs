@@ -110,6 +110,49 @@ public sealed class SessionRecoveryTests
     }
 
     [Fact]
+    public async Task EveryReplacedClient_IsToldSo_NotOnlyTheLastOne()
+    {
+        var (sessions, _, first) = await ConnectedSessionAsync();
+        string second = await TakeOverAsync(sessions, "192.168.1.11");
+        string third = await TakeOverAsync(sessions, "192.168.1.12");
+
+        Assert.Equal(SessionTokenStatus.Replaced, await sessions.TryResumeAsync(first, Now));
+        Assert.Equal(SessionTokenStatus.Replaced, await sessions.TryResumeAsync(second, Now));
+        Assert.True(sessions.ValidateToken(third, Now));
+    }
+
+    [Fact]
+    public async Task ReplacedClients_AreForgotten_AfterTheTokenLifetime_AndWhenRevoked()
+    {
+        var (sessions, _, first) = await ConnectedSessionAsync();
+        string second = await TakeOverAsync(sessions, "192.168.1.11", Now.AddHours(1));
+        await TakeOverAsync(sessions, "192.168.1.12", Now.AddHours(2));
+
+        Assert.Equal(SessionTokenStatus.Replaced, sessions.GetTokenStatus(first, Now.AddHours(8.9)));
+        Assert.Equal(SessionTokenStatus.Unknown, sessions.GetTokenStatus(first, Now.AddHours(9)));
+        Assert.Equal(SessionTokenStatus.Replaced, sessions.GetTokenStatus(second, Now.AddHours(9)));
+
+        await sessions.RevokeSessionAsync("painel");
+        Assert.Equal(SessionTokenStatus.Unknown, sessions.GetTokenStatus(second, Now.AddHours(9)));
+    }
+
+    [Fact]
+    public async Task ReplacedClients_AreRememberedUpToALimit_TheOldestGoesFirst()
+    {
+        var (sessions, _, first) = await ConnectedSessionAsync();
+        string second = await TakeOverAsync(sessions, "192.168.1.11");
+        for (int i = 1; i < SessionManager.MaxReplacedTokens; i++)
+        {
+            await TakeOverAsync(sessions, "192.168.1.11");
+        }
+
+        Assert.Equal(SessionTokenStatus.Replaced, sessions.GetTokenStatus(first, Now));
+        await TakeOverAsync(sessions, "192.168.1.11");
+        Assert.Equal(SessionTokenStatus.Unknown, sessions.GetTokenStatus(first, Now));
+        Assert.Equal(SessionTokenStatus.Replaced, sessions.GetTokenStatus(second, Now));
+    }
+
+    [Fact]
     public async Task ConnectedSession_NeverExpires_ButAnIdleTokenDoes()
     {
         var (sessions, _, token) = await ConnectedSessionAsync();
@@ -204,13 +247,41 @@ public sealed class SessionRecoveryTests
     {
         var (sessions, handler, token) = await ConnectedSessionAsync();
 
-        var unknown = await SendAsync(handler, "resume_session", "de-antes-do-agente-reiniciar");
-        Assert.Equal("UNAUTHORIZED", unknown.ErrorCode);
-        Assert.False(unknown.ShouldCloseConnection); // o cliente se autentica pela mesma conexão
-
         await sessions.AuthenticateWithPrevalidatedTokenAsync("192.168.1.11", "outro", Now);
         Assert.Equal("SESSION_REPLACED", (await SendAsync(handler, "resume_session", token)).ErrorCode);
         Assert.Equal("SESSION_REPLACED", (await SendAsync(handler, "client_metrics", token)).ErrorCode);
+
+        // Ninguém transmitindo: quem tem uma chave salva pode entrar com ela.
+        var unknown = await SendAsync(handler, "resume_session", "de-antes-do-agente-reiniciar");
+        Assert.Equal("UNAUTHORIZED", unknown.ErrorCode);
+        Assert.False(unknown.ShouldCloseConnection); // o cliente se autentica pela mesma conexão
+    }
+
+    [Fact]
+    public async Task Protocol_ASleepingDevice_DoesNotTakeTheStream_AfterTheOtherOneReloadsThePage()
+    {
+        var (sessions, handler, sleeping) = await ConnectedSessionAsync();
+        await TakeOverAsync(sessions, "192.168.1.11");
+        string reloaded = await TakeOverAsync(sessions, "192.168.1.11"); // F5: entra de novo com a chave salva
+
+        // UNAUTHORIZED aqui faz a página entrar com a chave e derrubar quem está em uso.
+        Assert.Equal("SESSION_REPLACED", (await SendAsync(handler, "resume_session", sleeping)).ErrorCode);
+        Assert.Equal("webrtc_offer", (await SendAsync(handler, "start_session", reloaded)).Type);
+    }
+
+    [Fact]
+    public async Task Protocol_AfterTheAgentRestarts_ASleepingDevice_DoesNotTakeTheStreamInUse()
+    {
+        // Agente recém-iniciado: não conhece nenhum token de antes, mas outro
+        // aparelho já voltou com a chave salva e está transmitindo.
+        var factory = new FakeStreamFactory();
+        var (sessions, handler, inUse) = await ConnectedSessionAsync(factory);
+
+        Assert.Equal("SESSION_REPLACED", (await SendAsync(handler, "resume_session", "de-antes-do-agente-reiniciar")).ErrorCode);
+
+        Assert.Equal(SessionState.Connected, sessions.CurrentState);
+        Assert.True(sessions.ValidateToken(inUse, Now));
+        Assert.Equal(1, factory.Alive);
     }
 
     [Fact]
@@ -366,6 +437,10 @@ public sealed class SessionRecoveryTests
         Assert.Equal(SessionState.Connected, sessions.CurrentState);
         return (sessions, handler, auth.SessionToken!);
     }
+
+    /// <summary>Um aparelho entra com a chave salva e assume o lugar de quem estava.</summary>
+    private static async Task<string> TakeOverAsync(SessionManager sessions, string clientIp, DateTimeOffset? at = null) =>
+        (await sessions.AuthenticateWithPrevalidatedTokenAsync(clientIp, "outro", at ?? Now)).SessionToken!;
 
     private static Task<SignalingResponseEnvelope> SendAsync(SignalingWebSocketHandler handler, string type, string token) =>
         handler.ProcessMessageAsync(
