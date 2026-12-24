@@ -109,6 +109,10 @@ Graças ao recurso **"Lembrar este dispositivo"**:
 - Basta abrir a URL no Chromebook: o sistema detecta a credencial segura criptografada com SHA-256 e reconecta automaticamente em menos de 1 segundo!
 - Se desejar revogar o acesso de todos os dispositivos salvos, pressione a tecla `[R]` no console do Windows.
 
+**Se a imagem cair no meio do uso** (Wi-Fi instável, PC travado por alguns segundos, servidor reiniciado), a página mostra "Reconectando…" e volta sozinha à mesma transmissão, sem PIN. Ela continua tentando até o PC responder. Se o servidor tiver sido reiniciado, isso depende de "Lembrar este Chromebook" estar marcado.
+
+A página só para de tentar quando você clica em **Encerrar**, quando o acesso é revogado no PC ou quando outro aparelho (ou outra aba) assume a conexão. Para voltar, clique em **Reconectar**.
+
 ---
 
 ## 7. Comandos da Linha de Comando (CLI)
@@ -157,6 +161,9 @@ Quando o agente estiver em execução no modo interativo, basta pressionar as te
 Pode. Sem nenhum monitor ligado, o Windows passa a desenhar a tela só umas 11 vezes por segundo, e a imagem ficaria lenta em qualquer aparelho. O agente percebe isso em cerca de 1 segundo e passa a transmissão para o monitor virtual, com a mesma resolução. Quando o monitor do PC é ligado de novo, a transmissão volta para ele.
 
 Isso usa o driver `Parsec VDD`. Sem ele, o Chromebook mostra um aviso pedindo para ligar o monitor do PC.
+
+### A conexão cai com frequência
+O motivo de cada queda fica em `sessoes.log`, na pasta de registros do agente (`%LOCALAPPDATA%\SecondMonitorAgent\logs`), com a hora e a memória que o agente usava. Uma linha `[vigia] o agente ficou X s parado` indica que o PC travou, não a rede.
 
 ### O mouse parou de responder ou ficou preso
 1. Pressione `Esc` no Chromebook para soltar o ponteiro do mouse.

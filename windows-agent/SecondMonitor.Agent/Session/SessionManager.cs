@@ -4,6 +4,22 @@ using SecondMonitor.Agent.Configuration;
 
 namespace SecondMonitor.Agent.Session;
 
+/// <summary>O que um token de sessão ainda vale (ver <see cref="SessionManager.GetTokenStatus"/>).</summary>
+public enum SessionTokenStatus
+{
+    /// <summary>Nunca existiu, venceu, foi revogado ou é de antes de o agente reiniciar.</summary>
+    Unknown,
+
+    /// <summary>É o da sessão atual.</summary>
+    Active,
+
+    /// <summary>A transmissão dele caiu; o dono pode retomar (<see cref="SessionManager.TryResumeAsync"/>).</summary>
+    Suspended,
+
+    /// <summary>Outro cliente autorizado assumiu o lugar dele.</summary>
+    Replaced,
+}
+
 public sealed class SessionManager : IAsyncDisposable
 {
     private readonly AgentOptions _options;
@@ -13,6 +29,15 @@ public sealed class SessionManager : IAsyncDisposable
 
     private SessionState _currentState = SessionState.Disconnected;
     private SessionContext? _activeSession;
+
+    // Sessão cuja transmissão caiu (rede, PC congelado). A autorização continua
+    // valendo: antes ela morria junto com o vídeo, e uma queda de 10 s virava
+    // "digite um novo PIN".
+    private SessionContext? _suspendedSession;
+
+    // Último token trocado por outro cliente: quem perdeu o lugar precisa saber
+    // disso, senão os dois ficariam se derrubando ao reconectar sozinhos.
+    private string? _replacedToken;
     private long _generationId;
     private Func<Task>? _activeSessionTeardownCallback;
 
@@ -53,6 +78,8 @@ public sealed class SessionManager : IAsyncDisposable
         string? clientName,
         DateTimeOffset nowUtc)
     {
+        AuthResult result;
+        Func<Task>? teardown;
         await _mutex.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -69,7 +96,13 @@ public sealed class SessionManager : IAsyncDisposable
                     preCheck.RetryAfter);
             }
 
-            TransitionTo(SessionState.Authenticating, "PIN verification started");
+            // Um PIN errado, vindo de qualquer aparelho da rede, não pode derrubar
+            // a sessão que está transmitindo: o estado só muda se não houver uma.
+            bool idle = _activeSession is null;
+            if (idle)
+            {
+                TransitionTo(SessionState.Authenticating, "PIN verification started");
+            }
 
             bool valid = _pinManager.TryConsumePin(pin, nowUtc);
             if (!valid)
@@ -80,7 +113,11 @@ public sealed class SessionManager : IAsyncDisposable
                     _pinManager.InvalidateActivePin();
                 }
 
-                TransitionTo(SessionState.Disconnected, "Invalid or expired PIN");
+                if (idle)
+                {
+                    TransitionTo(SessionState.Disconnected, "Invalid or expired PIN");
+                }
+
                 return new AuthResult(
                     false,
                     null,
@@ -94,38 +131,21 @@ public sealed class SessionManager : IAsyncDisposable
             }
 
             _rateLimiter.RecordSuccess(clientIp);
-
-            // Se havia sessão anterior, limpa-a antes de autorizar a nova
-            await TeardownActiveResourcesInternalAsync().ConfigureAwait(false);
-
-            string sessionId = Guid.NewGuid().ToString("N")[..12];
-            string sessionToken = GenerateSecureToken();
-            DateTimeOffset expiresAt = nowUtc.AddHours(Math.Max(1, _options.SessionTokenExpirationHours));
-
-            _activeSession = new SessionContext
-            {
-                SessionId = sessionId,
-                SessionToken = sessionToken,
-                ClientIp = clientIp,
-                ClientName = string.IsNullOrWhiteSpace(clientName) ? "Chromebook-Web" : clientName.Trim(),
-                CreatedAtUtc = nowUtc,
-                ExpiresAtUtc = expiresAt,
-                Width = _options.DefaultWidth,
-                Height = _options.DefaultHeight,
-                Fps = _options.DefaultFps
-            };
-
-            TransitionTo(SessionState.Authorized, $"Session {sessionId} authorized");
-            return new AuthResult(true, sessionId, sessionToken, expiresAt, null, null, TimeSpan.Zero);
+            (result, teardown) = AuthorizeNewSession(clientIp, clientName, "authorized", nowUtc);
         }
         finally
         {
             _mutex.Release();
         }
+
+        await RunTeardownAsync(teardown).ConfigureAwait(false);
+        return result;
     }
 
     public async Task<AuthResult> AuthenticateWithPrevalidatedTokenAsync(string clientIp, string clientName, DateTimeOffset nowUtc)
     {
+        AuthResult result;
+        Func<Task>? teardown;
         await _mutex.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -143,33 +163,49 @@ public sealed class SessionManager : IAsyncDisposable
             }
 
             _rateLimiter.RecordSuccess(clientIp);
-            await TeardownActiveResourcesInternalAsync().ConfigureAwait(false);
-
-            string sessionId = Guid.NewGuid().ToString("N")[..12];
-            string sessionToken = GenerateSecureToken();
-            DateTimeOffset expiresAt = nowUtc.AddHours(Math.Max(1, _options.SessionTokenExpirationHours));
-
-            _activeSession = new SessionContext
-            {
-                SessionId = sessionId,
-                SessionToken = sessionToken,
-                ClientIp = clientIp,
-                ClientName = string.IsNullOrWhiteSpace(clientName) ? "Chromebook-Web" : clientName.Trim(),
-                CreatedAtUtc = nowUtc,
-                ExpiresAtUtc = expiresAt,
-                Width = _options.DefaultWidth,
-                Height = _options.DefaultHeight,
-                Fps = _options.DefaultFps
-            };
-
-            TransitionTo(SessionState.Authorized, $"Session {sessionId} authorized via paired device");
-            return new AuthResult(true, sessionId, sessionToken, expiresAt, null, null, TimeSpan.Zero);
+            (result, teardown) = AuthorizeNewSession(clientIp, clientName, "authorized via paired device", nowUtc);
         }
         finally
         {
             _mutex.Release();
         }
+
+        await RunTeardownAsync(teardown).ConfigureAwait(false);
+        return result;
     }
+
+    /// <summary>Troca a sessão atual por uma nova. Chamar com o <see cref="_mutex"/>.</summary>
+    private (AuthResult Result, Func<Task>? Teardown) AuthorizeNewSession(
+        string clientIp, string? clientName, string how, DateTimeOffset nowUtc)
+    {
+        string? previousToken = (_activeSession ?? _suspendedSession)?.SessionToken;
+        var teardown = DetachActiveSession();
+        _suspendedSession = null;
+        _replacedToken = previousToken ?? _replacedToken;
+
+        var session = new SessionContext
+        {
+            SessionId = Guid.NewGuid().ToString("N")[..12],
+            SessionToken = GenerateSecureToken(),
+            ClientIp = clientIp,
+            ClientName = string.IsNullOrWhiteSpace(clientName) ? "Chromebook-Web" : clientName.Trim(),
+            CreatedAtUtc = nowUtc,
+            ExpiresAtUtc = nowUtc + TokenLifetime,
+            Width = _options.DefaultWidth,
+            Height = _options.DefaultHeight,
+            Fps = _options.DefaultFps
+        };
+        _activeSession = session;
+
+        TransitionTo(SessionState.Authorized, $"Session {session.SessionId} {how}");
+        return (new AuthResult(true, session.SessionId, session.SessionToken, session.ExpiresAtUtc, null, null, TimeSpan.Zero), teardown);
+    }
+
+    /// <summary>
+    /// Prazo do token sem transmitir. Uma sessão conectada não vence: ela era
+    /// encerrada no meio do uso 8 h depois do pareamento.
+    /// </summary>
+    private TimeSpan TokenLifetime => TimeSpan.FromHours(Math.Max(1, _options.SessionTokenExpirationHours));
 
     public bool ValidateToken(string? sessionToken, DateTimeOffset nowUtc)
     {
@@ -189,14 +225,70 @@ public sealed class SessionManager : IAsyncDisposable
             return false;
         }
 
-        byte[] expected = Encoding.UTF8.GetBytes(session.SessionToken);
-        byte[] actual = Encoding.UTF8.GetBytes(sessionToken.Trim());
-        if (expected.Length != actual.Length)
+        return TokensMatch(session.SessionToken, sessionToken);
+    }
+
+    /// <summary>
+    /// Por que <see cref="ValidateToken"/> recusou um token: quem o tem precisa
+    /// saber se retoma, se parou porque outro cliente assumiu ou se autentica de novo.
+    /// </summary>
+    public SessionTokenStatus GetTokenStatus(string? sessionToken, DateTimeOffset nowUtc)
+    {
+        if (ValidateToken(sessionToken, nowUtc))
         {
-            return false;
+            return SessionTokenStatus.Active;
         }
 
-        return CryptographicOperations.FixedTimeEquals(expected, actual);
+        if (string.IsNullOrWhiteSpace(sessionToken))
+        {
+            return SessionTokenStatus.Unknown;
+        }
+
+        if (_suspendedSession is { } suspended && nowUtc < suspended.ExpiresAtUtc &&
+            TokensMatch(suspended.SessionToken, sessionToken))
+        {
+            return SessionTokenStatus.Suspended;
+        }
+
+        return _replacedToken is { } replaced && TokensMatch(replaced, sessionToken)
+            ? SessionTokenStatus.Replaced
+            : SessionTokenStatus.Unknown;
+    }
+
+    /// <summary>
+    /// Reativa a sessão cuja transmissão caiu: volta a Authorized, com o mesmo
+    /// token, pronta para um novo start_session. Se o token já é o da sessão
+    /// atual não muda nada (a conexão WebSocket caiu, mas o vídeo não).
+    /// </summary>
+    public async Task<SessionTokenStatus> TryResumeAsync(string? sessionToken, DateTimeOffset nowUtc)
+    {
+        await _mutex.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var status = GetTokenStatus(sessionToken, nowUtc);
+            if (status != SessionTokenStatus.Suspended)
+            {
+                return status;
+            }
+
+            _activeSession = _suspendedSession!;
+            _suspendedSession = null;
+            _activeSession.ExpiresAtUtc = nowUtc + TokenLifetime;
+            _activeSession.DisconnectedSinceUtc = null;
+            TransitionTo(SessionState.Authorized, $"Session {_activeSession.SessionId} resumed");
+            return SessionTokenStatus.Active;
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
+    private static bool TokensMatch(string expectedToken, string actualToken)
+    {
+        byte[] expected = Encoding.UTF8.GetBytes(expectedToken);
+        byte[] actual = Encoding.UTF8.GetBytes(actualToken.Trim());
+        return expected.Length == actual.Length && CryptographicOperations.FixedTimeEquals(expected, actual);
     }
 
     public async Task<NegotiationLease> BeginNegotiationAsync(
@@ -309,41 +401,49 @@ public sealed class SessionManager : IAsyncDisposable
 
     public async Task EvaluateRecoveryDeadlineAsync(DateTimeOffset nowUtc)
     {
+        Func<Task>? teardown = null;
         await _mutex.WaitAsync().ConfigureAwait(false);
         try
         {
+            if (_suspendedSession is not null && nowUtc >= _suspendedSession.ExpiresAtUtc)
+            {
+                _suspendedSession = null;
+            }
+
             if (_activeSession is null)
             {
                 return;
             }
 
-            if (nowUtc >= _activeSession.ExpiresAtUtc)
+            if (_currentState == SessionState.Connected)
             {
-                TransitionTo(SessionState.Expired, "Session token TTL reached");
-                await TeardownActiveResourcesInternalAsync().ConfigureAwait(false);
-                TransitionTo(SessionState.Disconnected, "Cleaned up expired session");
+                _activeSession.ExpiresAtUtc = nowUtc + TokenLifetime;
                 return;
             }
 
-            if (_currentState == SessionState.Recovering && _activeSession.DisconnectedSinceUtc.HasValue)
+            if (nowUtc >= _activeSession.ExpiresAtUtc)
             {
-                TimeSpan elapsed = nowUtc - _activeSession.DisconnectedSinceUtc.Value;
-                if (elapsed > TimeSpan.FromSeconds(_options.DisconnectGracePeriodSeconds))
-                {
-                    TransitionTo(SessionState.Failed, "Disconnect grace period exceeded");
-                    await TeardownActiveResourcesInternalAsync().ConfigureAwait(false);
-                    TransitionTo(SessionState.Disconnected, "Cleaned up failed session");
-                }
+                teardown = CloseActiveSession(SessionState.Expired, "Session token TTL reached", "Cleaned up expired session");
+            }
+            else if (_currentState == SessionState.Recovering && _activeSession.DisconnectedSinceUtc.HasValue &&
+                     nowUtc - _activeSession.DisconnectedSinceUtc.Value > TimeSpan.FromSeconds(_options.DisconnectGracePeriodSeconds))
+            {
+                _suspendedSession = _activeSession;
+                teardown = CloseActiveSession(
+                    SessionState.Failed, "Disconnect grace period exceeded", "Cleaned up failed session; waiting for the client to resume");
             }
         }
         finally
         {
             _mutex.Release();
         }
+
+        await RunTeardownAsync(teardown).ConfigureAwait(false);
     }
 
     public async Task HandleTransportFailedAsync(long generationId, string reason)
     {
+        Func<Task>? teardown;
         await _mutex.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -352,74 +452,114 @@ public sealed class SessionManager : IAsyncDisposable
                 return;
             }
 
-            TransitionTo(SessionState.Failed, reason);
-            await TeardownActiveResourcesInternalAsync().ConfigureAwait(false);
-            TransitionTo(SessionState.Disconnected, "Cleaned up after transport failure");
+            _suspendedSession = _activeSession;
+            teardown = CloseActiveSession(
+                SessionState.Failed, reason, "Cleaned up after transport failure; waiting for the client to resume");
         }
         finally
         {
             _mutex.Release();
         }
+
+        await RunTeardownAsync(teardown).ConfigureAwait(false);
     }
 
     public async Task RevokeSessionAsync(string reason)
     {
+        Func<Task>? teardown;
         await _mutex.WaitAsync().ConfigureAwait(false);
         try
         {
-            TransitionTo(SessionState.Revoked, reason);
-            await TeardownActiveResourcesInternalAsync().ConfigureAwait(false);
-            TransitionTo(SessionState.Disconnected, "Session revoked and resources released");
+            _suspendedSession = null;
+            _replacedToken = null;
+            teardown = CloseActiveSession(SessionState.Revoked, reason, "Session revoked and resources released");
         }
         finally
         {
             _mutex.Release();
         }
+
+        await RunTeardownAsync(teardown).ConfigureAwait(false);
     }
 
     public async Task EndSessionAsync(string? sessionToken)
     {
+        Func<Task>? teardown;
         await _mutex.WaitAsync().ConfigureAwait(false);
         try
         {
+            _suspendedSession = null;
             if (_activeSession is null)
             {
                 return;
             }
 
-            await TeardownActiveResourcesInternalAsync().ConfigureAwait(false);
+            teardown = DetachActiveSession();
             TransitionTo(SessionState.Disconnected, "Session ended cleanly");
         }
         finally
         {
             _mutex.Release();
         }
+
+        await RunTeardownAsync(teardown).ConfigureAwait(false);
     }
 
-    private async Task TeardownActiveResourcesInternalAsync()
+    private Func<Task>? CloseActiveSession(SessionState finalState, string reason, string cleanupReason)
+    {
+        TransitionTo(finalState, reason);
+        var teardown = DetachActiveSession();
+        TransitionTo(SessionState.Disconnected, cleanupReason);
+        return teardown;
+    }
+
+    /// <summary>
+    /// Tira a sessão do ar e devolve a limpeza dela. Quem chama a executa depois
+    /// de soltar o <see cref="_mutex"/>: a limpeza espera a troca de stream do
+    /// SignalingWebSocketHandler, que por sua vez espera este mutex ao negociar.
+    /// Com a limpeza aqui dentro, uma queda no instante de um start_session
+    /// travava os dois para sempre.
+    /// </summary>
+    private Func<Task>? DetachActiveSession()
     {
         Interlocked.Increment(ref _generationId);
         _activeSession = null;
+        return Interlocked.Exchange(ref _activeSessionTeardownCallback, null);
+    }
 
-        var callback = _activeSessionTeardownCallback;
-        _activeSessionTeardownCallback = null;
-        if (callback is not null)
+    private static async Task RunTeardownAsync(Func<Task>? teardown)
+    {
+        if (teardown is null)
         {
-            try
-            {
-                await callback().ConfigureAwait(false);
-            }
-            catch
-            {
-                // Garantir limpeza sem propagar falha de socket/peer já fechado
-            }
+            return;
+        }
+
+        try
+        {
+            await teardown().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Garantir limpeza sem propagar falha de socket/peer já fechado
         }
     }
 
     private void TransitionTo(SessionState nextState, string reason)
     {
         _currentState = nextState;
-        OnStateChanged?.Invoke(nextState, reason);
+        foreach (var listener in OnStateChanged?.GetInvocationList() ?? [])
+        {
+            try
+            {
+                ((Action<SessionState, string>)listener)(nextState, reason);
+            }
+            catch (Exception ex)
+            {
+                // Falha de quem escuta (ex.: driver do monitor virtual) não pode
+                // interromper a troca de estado no meio.
+                Console.Error.WriteLine($"[session] falha ao avisar a mudança para {nextState}: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
     }
 
     private static string GenerateSecureToken()
@@ -433,16 +573,20 @@ public sealed class SessionManager : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        Func<Task>? teardown;
         await _mutex.WaitAsync().ConfigureAwait(false);
         try
         {
-            await TeardownActiveResourcesInternalAsync().ConfigureAwait(false);
+            _suspendedSession = null;
+            teardown = DetachActiveSession();
             TransitionTo(SessionState.Disconnected, "SessionManager disposed");
         }
         finally
         {
             _mutex.Release();
-            _mutex.Dispose();
         }
+
+        await RunTeardownAsync(teardown).ConfigureAwait(false);
+        _mutex.Dispose();
     }
 }

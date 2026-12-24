@@ -30,3 +30,18 @@
 ## ADR-005: Tratamento Diferenciado entre `disconnected` e `failed`
 - **Contexto:** Oscilações breves de Wi-Fi levam o ICE ao estado `disconnected` temporariamente antes de recuperar a conexão.
 - **Decisão:** Transicionar `disconnected` para o estado intermediário `Recovering` com janela de tolerância de `8 segundos`, retornando a `Connected` se o transporte se restabelecer, e acionar reconstrução/encerramento apenas em `failed` ou após expiração da janela, protegido por trava de exclusão mútua (`SemaphoreSlim` + `GenerationId`).
+- **Revisão (2026-12-24):** em `disconnected` o agente só espera; não envia mais oferta de ICE Restart. Medido com cortes de 9 s na rede: com o reinício, a imagem voltava 7 s depois da rede; sem ele, em cerca de 0,6 s. O relay TURN, quando configurado, continua sendo tentado aos 4 s. Pelo mesmo motivo, pedidos repetidos de keyframe não reiniciam mais o ICE.
+
+## ADR-006: Sessão Retomável e Recuperação Automática no Cliente
+- **Contexto:** Qualquer queda (congelamento do agente, Wi-Fi, reinício do servidor) destruía a autorização. O comando seguinte recebia `UNAUTHORIZED`, o cliente entendia "acesso revogado", apagava a chave de pareamento ainda válida e pedia um PIN novo. Além disso, o token de 8 horas encerrava sessões em uso.
+- **Decisão:**
+  - Uma falha de transporte **suspende** a sessão. O cliente a retoma com `resume_session` e o mesmo token, sem PIN, e repete o último `start_session`.
+  - Os erros dizem o que houve: `SESSION_SUSPENDED` (retomar), `SESSION_REPLACED` (outro cliente assumiu; não insistir) e `UNAUTHORIZED` (token desconhecido; entrar com a chave salva). A chave só é apagada quando o `auth_response` a recusa.
+  - O prazo do token conta só fora da transmissão; em `Connected` ele se renova.
+  - O cliente tenta de novo com espera crescente (0,5 s a 5 s) até o PC voltar.
+- **Consequências:** Encerrar, revogar ou expirar continua definitivo. As mudanças de estado ficam em `sessoes.log`, na pasta das métricas, com o motivo e a memória do agente.
+
+## ADR-007: Memória Nativa do Codificador VP8
+- **Contexto:** O `CppSharp` guarda em um mapa estático cada `VpxFixedBuf` lido do codificador (dois por quadro) e nunca os remove. Em dias de uso o agente chegou a 5 GB; a coleta de lixo trazia tudo do disco e congelava o processo por 8 a 11 s, o que derrubava a sessão.
+- **Decisão:** `VpxBufferCollector` retira esses descritores do mapa e os libera uma coleta depois (quarentena de 1 s, para não tocar em um que outra sessão ainda use). O codificador é liberado ao fim de cada transmissão.
+- **Consequências:** Depende de um campo interno do `SIPSorceryMedia.Encoders` 8.0.7, acessado por reflexão. `EncoderMemoryTests` falha se uma atualização do pacote mudar isso.

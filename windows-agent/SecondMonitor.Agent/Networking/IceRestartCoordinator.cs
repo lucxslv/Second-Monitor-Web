@@ -105,23 +105,14 @@ public sealed class IceRestartCoordinator : IIceRestartCoordinator
             _currentRecoveryPhase = 1;
         }
 
-        _logger.LogWarning("WebRTC transport transitório 'disconnected' detectado. Iniciando Fase 1 de ICE Restart.");
+        // Fase 1: só espera. "disconnected" é a rede calada por alguns segundos, e a
+        // conexão se refaz sozinha assim que ela volta. Reiniciar o ICE aqui trocava
+        // as credenciais no meio da falha: a rede voltava e o vídeo não, até o prazo
+        // acabar. Se não voltar, o cliente abre uma transmissão nova.
+        _logger.LogWarning("Rede do vídeo sem resposta; esperando ela voltar.");
         if (_sessionManager.CurrentState == SessionState.Connected)
         {
             await _sessionManager.HandleTransportDisconnectedAsync(_sessionManager.GenerationId, DateTimeOffset.UtcNow).ConfigureAwait(false);
-        }
-
-        // Dispara oferta de ICE Restart (Fase 1: Direto / STUN)
-        if (OnIceRestartOfferRequired is not null)
-        {
-            try
-            {
-                await OnIceRestartOfferRequired.Invoke(false, ct).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Falha ao emitir oferta de ICE Restart na Fase 1.");
-            }
         }
 
         // Agenda transição para Fase 2 (Escalada para TURN relay)

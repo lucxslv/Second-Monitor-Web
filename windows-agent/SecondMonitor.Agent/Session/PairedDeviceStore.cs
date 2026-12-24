@@ -95,8 +95,17 @@ public sealed class PairedDeviceStore : IPairedDeviceStore, IDisposable
 
             var matched = devices[matchIndex];
             devices[matchIndex] = matched with { LastUsedAtUtc = DateTimeOffset.UtcNow };
-            await SaveDevicesInternalAsync(devices, ct).ConfigureAwait(false);
             _cachedDevices = devices;
+            try
+            {
+                await SaveDevicesInternalAsync(devices, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Só a data do último uso deixou de ser gravada: a chave é válida.
+                Console.Error.WriteLine($"[pareamento] não gravei o último uso do aparelho: {ex.Message}");
+            }
+
             return true;
         }
         finally
@@ -173,16 +182,26 @@ public sealed class PairedDeviceStore : IPairedDeviceStore, IDisposable
             return new List<PairedDeviceRecord>();
         }
 
-        try
+        // Arquivo em uso por um instante (antivírus, backup) não é arquivo vazio:
+        // tratá-lo como vazio recusava uma chave válida, e o próximo pareamento
+        // apagava as chaves dos outros aparelhos. Persistindo, o erro sobe.
+        for (int attempt = 1; ; attempt++)
         {
-            await using var stream = File.OpenRead(_filePath);
-            var items = await JsonSerializer.DeserializeAsync<List<PairedDeviceRecord>>(stream, JsonOptions, ct).ConfigureAwait(false);
-            return items ?? new List<PairedDeviceRecord>();
-        }
-        catch
-        {
-            // Resiliência a arquivo corrompido
-            return new List<PairedDeviceRecord>();
+            try
+            {
+                await using var stream = File.OpenRead(_filePath);
+                var items = await JsonSerializer.DeserializeAsync<List<PairedDeviceRecord>>(stream, JsonOptions, ct).ConfigureAwait(false);
+                return items ?? new List<PairedDeviceRecord>();
+            }
+            catch (JsonException)
+            {
+                // Resiliência a arquivo corrompido
+                return new List<PairedDeviceRecord>();
+            }
+            catch (Exception ex) when (attempt < 5 && (ex is IOException or UnauthorizedAccessException))
+            {
+                await Task.Delay(100, ct).ConfigureAwait(false);
+            }
         }
     }
 

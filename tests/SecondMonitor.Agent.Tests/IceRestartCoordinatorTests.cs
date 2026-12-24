@@ -29,7 +29,7 @@ public sealed class IceRestartCoordinatorTests
     }
 
     [Fact]
-    public async Task NotifyConnectionStateChanged_WhenDisconnected_TransitionsToRecoveringAndFiresPhase1()
+    public async Task NotifyConnectionStateChanged_WhenDisconnected_WaitsForTheNetworkWithoutRestartingIce()
     {
         var options = new AgentOptions();
         var (sessionManager, _) = await CreateConnectedSessionManagerAsync(options);
@@ -40,11 +40,9 @@ public sealed class IceRestartCoordinatorTests
             NullLogger<IceRestartCoordinator>.Instance);
 
         bool offerFired = false;
-        bool receivedForceRelay = true;
-        coordinator.OnIceRestartOfferRequired += (forceRelay, ct) =>
+        coordinator.OnIceRestartOfferRequired += (_, _) =>
         {
             offerFired = true;
-            receivedForceRelay = forceRelay;
             return Task.CompletedTask;
         };
 
@@ -53,8 +51,8 @@ public sealed class IceRestartCoordinatorTests
         Assert.Equal(SessionState.Recovering, sessionManager.CurrentState);
         Assert.True(coordinator.IsRecovering);
         Assert.Equal(1, coordinator.CurrentRecoveryPhase);
-        Assert.True(offerFired);
-        Assert.False(receivedForceRelay); // Phase 1 is direct / not forceRelay
+        // Trocar as credenciais do ICE aqui impedia a conexão de voltar sozinha.
+        Assert.False(offerFired);
     }
 
     [Fact]

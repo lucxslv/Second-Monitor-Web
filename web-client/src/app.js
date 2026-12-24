@@ -1,6 +1,7 @@
 import { ClientStateMachine, SessionStates } from './state-machine.js';
 import { SignalingClient } from './signaling-client.js';
 import { WebRtcReceiver } from './webrtc-receiver.js';
+import { SessionRecovery, loadStreamRequest, resolveSourceDisplay, saveStreamRequest } from './session-recovery.js';
 import { classifyStreamHealth, parseWebRtcStatsReport } from './metrics-collector.js';
 import { VideoPresentationMonitor, shouldRecoverPresentation } from './video-presentation-monitor.js';
 import { RemoteInputController } from './input-controller.js';
@@ -117,6 +118,7 @@ function aplicarLayout() {
   if (els.startStreamBtn) {
     els.startStreamBtn.textContent = fase === 'streaming' ? 'Aplicar' : 'Iniciar transmissão';
   }
+  atualizarBotaoParear();
   if (els.metricsHud) {
     els.metricsHud.hidden = !(fase === 'streaming' && metricasVisiveis && !ajustesAbertos);
   }
@@ -436,6 +438,14 @@ function mensagemDeAuth(msg) {
 }
 
 let sessionToken = null;
+// O que está sendo transmitido (ver enviarPedido). Fica guardado enquanto a
+// pessoa quiser a transmissão: é o que se repete depois de uma queda.
+let pedidoAtivo = null;
+// Já houve vídeo nesta conexão: o caminho existe, então vale insistir. Se nunca
+// houve, insistir não resolve (falta o relay TURN, por exemplo).
+let jaConectou = false;
+let esperaVideo = null;
+let pcAnterior = null; // conexão de vídeo que está sendo trocada (ver startStream)
 let iceServers = [];
 let iceTransportPolicy = 'all';
 let statsTimer = null;
@@ -645,9 +655,13 @@ const receiver = new WebRtcReceiver(els.video, {
     });
   },
   onConnectionState: (rtcState) => {
+    // Notícia atrasada da conexão que está sendo trocada: não fala da nova.
+    if (esperaVideo && receiver.peerConnection === pcAnterior) return;
     if (rtcState === 'connected') {
+      jaConectou = true;
+      saveStreamRequest(globalThis.sessionStorage, pedidoAtivo);
       esconderAvisoRtc();
-      setStreamingUi(true);
+      if (fase !== 'streaming') setStreamingUi(true);
       stateMachine.transitionTo(SessionStates.Connected, 'Media stream established');
       updateInputUi(inputController.isEnabled);
       // Relay (TURN) e o caminho quando o P2P direto nao atravessa NAT cruzado.
@@ -661,19 +675,13 @@ const receiver = new WebRtcReceiver(els.video, {
           }).catch(() => {});
         }
       }, 1500);
+      concluirEsperaDoVideo('connected');
     } else if (rtcState === 'disconnected') {
       inputController.sendReleaseAll();
       stateMachine.transitionTo(SessionStates.Recovering, 'Transient disconnect; waiting grace period');
     } else if (rtcState === 'failed') {
       inputController.sendReleaseAll();
-      stateMachine.transitionTo(SessionStates.Failed, 'WebRTC connection failed');
-      // Antes deste aviso, a tela ficava simplesmente preta — "sem sinal de
-      // vida". Agora o motivo e o caminho ficam claros para quem usa.
-      mostrarAvisoRtc(
-        'O vídeo não encontrou caminho direto entre este aparelho e o PC pela internet. ' +
-        'No PC, abra o painel do Second Monitor › Internet › Relay de vídeo (TURN), configure e conecte de novo.',
-        'erro'
-      );
+      perdeuOVideo('a conexão do vídeo falhou');
     }
   },
   onDataChannel: (channel) => {
@@ -696,9 +704,7 @@ stateMachine.onChange((newState, _prev, reason) => {
   els.stateBadge.dataset.state = newState;
   els.stateBadge.title = reason || '';
   atualizarLatencia();
-  if (newState === SessionStates.Failed) {
-    showError('A conexão com o PC caiu. Encerre e conecte de novo.');
-  } else if (newState === SessionStates.Revoked) {
+  if (newState === SessionStates.Revoked) {
     showError('O PC encerrou o acesso deste aparelho. Digite um novo PIN para parear.');
   }
   if (els.offlineBanner) {
@@ -709,17 +715,12 @@ stateMachine.onChange((newState, _prev, reason) => {
   }
 });
 
+// Resposta ao PIN. (A chave salva entra pela recuperação, mais abaixo.)
 signaling.on('auth_response', (msg) => {
   if (!msg.success) {
-    if (msg.errorCode === 'UNAUTHORIZED' || msg.errorCode === 'INVALID_PIN') {
-      clearPairedToken();
-      if (els.pinInput) {
-        els.pinInput.value = '';
-        els.pinInput.placeholder = '000000';
-      }
-      fase = 'pairing';
-      aplicarLayout();
-    }
+    if (els.pinInput) els.pinInput.value = '';
+    fase = 'pairing';
+    aplicarLayout();
     stateMachine.transitionTo(SessionStates.Disconnected, msg.message);
     showError(mensagemDeAuth(msg));
     if (els.pinInput) els.pinInput.focus();
@@ -727,16 +728,18 @@ signaling.on('auth_response', (msg) => {
   }
 
   showError('');
+  aplicarSessao(msg);
+  abrirConfiguracao();
+});
+
+/// O que o PC informa ao parear e ao retomar: token, rede e monitores.
+function aplicarSessao(msg) {
   sessionToken = msg.sessionToken;
   iceServers = msg.iceServers || [];
   iceTransportPolicy = msg.iceTransportPolicy || 'all';
 
   if (msg.pairedToken) {
     savePairedToken(msg.pairedToken);
-  }
-
-  if (els.offlineBanner) {
-    els.offlineBanner.hidden = true;
   }
 
   if (typeof msg.inputEnabled === 'boolean') {
@@ -750,18 +753,21 @@ signaling.on('auth_response', (msg) => {
 
   // Um seletor de resolução por modo (ver preencherResolucoes).
   preencherResolucoes();
-  if (els.fpsSelect) {
-    els.fpsSelect.value = '60';
-  }
-  sincronizarFps();
-  sincronizarPosicao();
+}
 
-  fase = 'setup';
+function abrirConfiguracao() {
+  if (fase !== 'setup') {
+    if (els.fpsSelect) els.fpsSelect.value = '60';
+    sincronizarFps();
+    sincronizarPosicao();
+  }
   setStreamingUi(false);
+  fase = 'setup';
+  aplicarLayout();
   // Mantém o modo que a pessoa escolheu (reconexão); o padrão é estender.
   definirModo(modoPreferido);
   stateMachine.transitionTo(SessionStates.Authorized, 'Session authorized');
-});
+}
 
 // ---------- Modo: abas "Estender tela" / "Duplicar tela" ----------
 // Cada modo mostra só os campos dele, sempre em duas colunas:
@@ -965,7 +971,8 @@ signaling.on('webrtc_offer', async (msg) => {
     });
     startMetricsReporting();
   } catch (err) {
-    stateMachine.transitionTo(SessionStates.Failed, err.message);
+    console.warn('[WebRTC] oferta recusada:', err?.message || err);
+    perdeuOVideo('o navegador recusou a oferta de vídeo');
   }
 });
 
@@ -1021,29 +1028,182 @@ signaling.on('server_metrics', (msg) => {
   els.mAgent.textContent = `CPU ${m.agentCpuPercent ?? 0}% · ${m.agentMemoryMb ?? 0} MB`;
 });
 
+const SESSAO_PERDIDA = new Set([
+  SessionStates.Disconnected, SessionStates.Failed, SessionStates.Expired, SessionStates.Revoked
+]);
+
 signaling.on('session_state', (msg) => {
-  if (msg.state && SessionStates[msg.state]) {
-    stateMachine.transitionTo(SessionStates[msg.state]);
+  const estado = SessionStates[msg.state];
+  if (!estado || recuperacao.active) return;
+  if (SESSAO_PERDIDA.has(estado)) {
+    if (pedidoAtivo) perdeuOVideo('o PC encerrou a transmissão');
+    return;
   }
+  stateMachine.transitionTo(estado);
 });
 
 signaling.on('error', (msg) => {
-  showError(msg.message || 'O PC recusou o comando.');
-  if (msg.errorCode === 'UNAUTHORIZED') {
-    clearPairedToken();
-    if (els.pinInput) {
-      els.pinInput.value = '';
-      els.pinInput.placeholder = '000000';
-    }
-    teardownClient(SessionStates.Revoked, msg.message);
+  switch (msg.errorCode) {
+    case 'SESSION_REPLACED':
+      concluirEsperaDoVideo('replaced');
+      if (!recuperacao.active) pararRecuperacao('replaced');
+      return;
+    // A transmissão caiu, ou o PC não conhece mais esta sessão (reiniciou).
+    // Nenhum dos dois é "acesso revogado": quem decide isso é a chave salva.
+    case 'SESSION_SUSPENDED':
+    case 'UNAUTHORIZED':
+      concluirEsperaDoVideo('failed');
+      recuperacao.begin(msg.errorCode);
+      return;
+    default:
+      showError(msg.message || 'O PC recusou o comando.');
   }
 });
 
 signaling.on('close', () => {
-  if (stateMachine.state !== SessionStates.Disconnected) {
-    teardownClient(SessionStates.Disconnected, 'Signaling connection closed');
+  if (sessionToken) {
+    concluirEsperaDoVideo('failed');
+    recuperacao.begin('a conexão com o PC fechou');
+  } else if (stateMachine.state === SessionStates.Authenticating && !recuperacao.active) {
+    stateMachine.transitionTo(SessionStates.Disconnected, 'Signaling connection closed');
+    showError(PC_FORA_DO_AR);
   }
 });
+
+// ---------- Recuperação automática (ver session-recovery.js) ----------
+const PC_FORA_DO_AR = 'Não foi possível falar com o PC. Confira se o Second Monitor está aberto no Windows e se os dois aparelhos estão na mesma rede.';
+const SEM_RESPOSTA_MS = 10000;
+const VIDEO_PARADO_TICKS = 8;
+const ABRIR_VIDEO_MS = 25000;
+
+const recuperacao = new SessionRecovery({
+  connect: async () => {
+    // Durante a transmissão o PC responde a cada segundo. Muito tempo calado é
+    // conexão morta que o navegador ainda não percebeu: abre outra.
+    if (signaling.isOpen && signaling.msSinceLastMessage < SEM_RESPOSTA_MS) return;
+    await signaling.connect(enderecoDaSinalizacao());
+  },
+  resume: async () => {
+    if (!sessionToken) return null;
+    const msg = await signaling.request({ type: 'resume_session', sessionToken }, (m) =>
+      m.type === 'session_resumed'
+      || (m.type === 'error' && (m.errorCode === 'UNAUTHORIZED' || m.errorCode === 'SESSION_REPLACED')));
+    if (msg.type === 'session_resumed') aplicarSessao(msg);
+    else if (msg.errorCode === 'UNAUTHORIZED') sessionToken = null;
+    return msg;
+  },
+  authenticate: async () => {
+    const pairedToken = loadPairedToken();
+    if (!pairedToken) return null;
+    const pedido = buildAuthPayload({ pairedToken, rememberDevice: true, clientName: nomeDesteAparelho() });
+    const msg = await signaling.request(pedido, (m) => m.type === 'auth_response', 15000);
+    if (msg.success) aplicarSessao(msg);
+    return msg;
+  },
+  wantsStream: () => Boolean(pedidoAtivo),
+  videoIsArriving: videoEstaChegando,
+  startStream: () => new Promise((resolve) => {
+    pcAnterior = receiver.peerConnection;
+    const prazo = setTimeout(() => concluirEsperaDoVideo('failed'), ABRIR_VIDEO_MS);
+    esperaVideo = (resultado) => {
+      clearTimeout(prazo);
+      esperaVideo = null;
+      resolve(resultado === 'failed' && !jaConectou ? 'no-path' : resultado);
+    };
+    enviarPedido();
+  })
+}, {
+  onStart: (motivo) => {
+    console.info(`[sessão] recuperando: ${motivo}`);
+    inputController.sendReleaseAll();
+    esconderAvisoRtc();
+    avisoStallExibido = false;
+    linkStallTicks = 0;
+    // Abrindo a página ainda não é uma queda: só vira uma se a primeira falhar.
+    stateMachine.transitionTo(fase === 'pairing' ? SessionStates.Authenticating : SessionStates.Recovering, motivo);
+  },
+  onRetry: (motivo) => {
+    console.info(`[sessão] ainda não voltou (${motivo}); tentando de novo`);
+    stateMachine.transitionTo(SessionStates.Recovering, motivo);
+  },
+  onRecovered: () => {
+    console.info('[sessão] recuperada');
+    showError('');
+    linkStallTicks = 0;
+    if (pedidoAtivo) stateMachine.transitionTo(SessionStates.Connected, 'Recuperada');
+    else abrirConfiguracao();
+  },
+  onStopped: pararRecuperacao
+});
+
+window.addEventListener('online', () => recuperacao.retryNow());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') recuperacao.retryNow();
+});
+
+function pararRecuperacao(motivo) {
+  switch (motivo) {
+    case 'no-path':
+      desistirDoVideo();
+      return;
+    case 'revoked':
+      clearPairedToken();
+      teardownClient(SessionStates.Revoked, 'O PC recusou a chave deste aparelho');
+      return;
+    case 'replaced':
+      teardownClient(SessionStates.Disconnected, 'Outro cliente assumiu a sessão');
+      showError(`Outro aparelho ou outra aba assumiu a conexão com o PC.${loadPairedToken() ? ' Clique em Reconectar para trazer a imagem de volta para cá.' : ''}`);
+      return;
+    default: // 'pin-needed'
+      teardownClient(SessionStates.Disconnected, 'Sessão encerrada');
+      showError('A conexão com o PC terminou. Digite o PIN para conectar de novo; com “Lembrar este Chromebook” marcado, a volta é automática.');
+  }
+}
+
+function concluirEsperaDoVideo(resultado) {
+  esperaVideo?.(resultado);
+}
+
+function perdeuOVideo(motivo) {
+  if (esperaVideo) concluirEsperaDoVideo('failed');
+  else if (jaConectou) recuperacao.begin(motivo);
+  else if (!recuperacao.active) desistirDoVideo();
+}
+
+/// Nunca houve vídeo: volta à configuração com a explicação. Antes a tela
+/// ficava preta, sem sinal de vida.
+function desistirDoVideo() {
+  pedidoAtivo = null;
+  saveStreamRequest(globalThis.sessionStorage, null);
+  stopMetricsReporting();
+  receiver.close();
+  setStreamingUi(false);
+  stateMachine.transitionTo(SessionStates.Failed, 'WebRTC connection failed');
+  mostrarAvisoRtc(
+    'O vídeo não encontrou caminho direto entre este aparelho e o PC pela internet. ' +
+    'No PC, abra o painel do Second Monitor › Internet › Relay de vídeo (TURN), configure e conecte de novo.',
+    'erro'
+  );
+}
+
+/// O vídeo desta página ainda anda? Só o WebSocket pode ter caído: nesse caso
+/// recomeçar a transmissão piscaria a tela à toa.
+async function videoEstaChegando() {
+  const quadros = async () => {
+    const pc = receiver.peerConnection;
+    if (!pc || pc.connectionState !== 'connected') return null;
+    let decodificados = null;
+    (await pc.getStats()).forEach((r) => {
+      if (r.type === 'inbound-rtp' && r.kind === 'video') decodificados = r.framesDecoded ?? 0;
+    });
+    return decodificados;
+  };
+  const antes = await quadros();
+  if (antes === null) return false;
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const depois = await quadros();
+  return depois !== null && depois > antes;
+}
 
 // O <video> esta a mostra (nao some atras do painel de pareamento nem com display:none).
 function videoVisivel() {
@@ -1086,7 +1246,11 @@ function startMetricsReporting() {
   avisoStallExibido = false;
   statsTimer = setInterval(async () => {
     const pc = receiver.peerConnection;
-    if (!pc || !sessionToken) return;
+    if (!pc || !sessionToken || recuperacao.active) return;
+    if (signaling.msSinceLastMessage > SEM_RESPOSTA_MS) {
+      recuperacao.begin('o PC parou de responder');
+      return;
+    }
     try {
       const report = await pc.getStats();
       const { payload, nextSample } = parseWebRtcStatsReport(report.values(), prevStatsSample, Date.now());
@@ -1103,8 +1267,9 @@ function startMetricsReporting() {
         // Recuperacao de congelamento — cobre as duas patologias:
         // (a) link morto: pacotes param de chegar; (b) decoder morto: pacotes
         // chegam mas nada decodifica (18 drops em producao congelaram 9 min).
-        // Nivel 1 (~5s): banner explicativo. Nivel 2 (~15s): reinicio nuclear
-        // — recarrega a pagina; com dispositivo pareado a reconexao e imediata.
+        // Nivel 1 (~5s): banner explicativo. Nivel 2 (~8s): recomeca a
+        // transmissao na propria pagina, com conexao e decoder novos (antes
+        // recarregava a pagina aos 15 s, e a pessoa tinha de iniciar de novo).
         // Modo 'auto' do atraso: rede instável por alguns segundos passa a
         // segurar o vídeo (estável); rede limpa por bastante tempo volta ao mínimo.
         if (preferenciaLatencia === 'auto') {
@@ -1140,17 +1305,14 @@ function startMetricsReporting() {
           if (linkStallTicks === 5 && !avisoStallExibido) {
             avisoStallExibido = true;
             mostrarAvisoRtc(
-              'O vídeo parou de chegar. O PC continua transmitindo; tentando recuperar…',
+              'O vídeo parou de chegar. Tentando recuperar…',
               'erro'
             );
           }
 
-          if (linkStallTicks >= 15) {
-            mostrarAvisoRtc(
-              'Sem imagem há 15 segundos. Reiniciando a conexão…',
-              'erro'
-            );
-            setTimeout(() => location.reload(), 1500);
+          if (linkStallTicks >= VIDEO_PARADO_TICKS) {
+            recuperacao.begin('o vídeo parou de chegar');
+            return;
           }
         } else {
           consecutiveStallTicks = 0;
@@ -1200,6 +1362,12 @@ function stopMetricsReporting() {
 }
 
 function teardownClient(targetState, reason) {
+  recuperacao.cancel();
+  concluirEsperaDoVideo('failed');
+  pedidoAtivo = null;
+  jaConectou = false;
+  saveStreamRequest(globalThis.sessionStorage, null);
+  esconderAvisoRtc();
   inputController.setGameMode(false);
   atualizarModoJogo();
   setStreamingUi(false);
@@ -1217,31 +1385,52 @@ function teardownClient(targetState, reason) {
   stateMachine.transitionTo(targetState, reason);
 }
 
-async function performAuthentication({ pin, pairedToken, rememberDevice }) {
+function enderecoDaSinalizacao() {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws/signaling`;
+}
+
+function nomeDesteAparelho() {
+  return navigator.userAgent.includes('CrOS') ? 'Chromebook-CrOS' : 'Browser-Client';
+}
+
+async function parearComPin(pin, rememberDevice) {
+  recuperacao.cancel();
   try {
     showError('');
+    sessionToken = null;
     stateMachine.transitionTo(SessionStates.Authenticating, 'Connecting to Windows Agent');
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/ws/signaling`;
-    await signaling.connect(wsUrl);
-    const clientName = navigator.userAgent.includes('CrOS') ? 'Chromebook-CrOS' : 'Browser-Client';
-    const authPayload = buildAuthPayload({ pin, pairedToken, rememberDevice, clientName });
-    signaling.send(authPayload);
+    await signaling.connect(enderecoDaSinalizacao());
+    signaling.send(buildAuthPayload({ pin, rememberDevice, clientName: nomeDesteAparelho() }));
   } catch {
     stateMachine.transitionTo(SessionStates.Disconnected, 'Failed to open WebSocket');
-    showError('Não foi possível falar com o PC. Confira se o Second Monitor está aberto no Windows e se os dois aparelhos estão na mesma rede.');
+    showError(PC_FORA_DO_AR);
   }
+}
+
+/// Com a chave salva, a tela do PIN também reconecta sem ele (depois de
+/// "Encerrar", ou quando outro aparelho assumiu).
+function atualizarBotaoParear() {
+  if (!els.connectBtn) return;
+  const semPin = Boolean(loadPairedToken()) && !els.pinInput?.value;
+  els.connectBtn.textContent = semPin ? 'Reconectar' : 'Parear';
+  if (els.pinInput) els.pinInput.placeholder = semPin ? '······' : '000000';
 }
 
 els.connectBtn.addEventListener('click', async () => {
   const pin = els.pinInput.value.trim();
+  if (!pin && loadPairedToken()) {
+    showError('');
+    recuperacao.begin('reconexão pedida');
+    return;
+  }
   if (!/^\d{6}$/.test(pin)) {
     showError('O PIN tem 6 dígitos. Ele aparece no painel do Second Monitor, no PC.');
     if (els.pinInput) els.pinInput.focus();
     return;
   }
   const remember = els.rememberCheckbox ? els.rememberCheckbox.checked : false;
-  await performAuthentication({ pin, rememberDevice: remember });
+  await parearComPin(pin, remember);
 });
 
 // Modo escolhido no último "Iniciar/Aplicar": 'virtual' ou o índice do monitor.
@@ -1251,25 +1440,40 @@ els.startStreamBtn.addEventListener('click', () => {
   if (!sessionToken) return;
 
   // Estender = monitor virtual; duplicar = índice do monitor escolhido.
-  const selecionado = modoTela === 'extend' ? 'virtual' : (els.sourceSelect?.value || '0');
-  modoPedido = selecionado;
-  setStreamingUi(true);
+  pedidoAtivo = {
+    selectedDisplay: modoTela === 'extend' ? 'virtual' : (els.sourceSelect?.value || '0'),
+    displayName: modoTela === 'extend' ? null : (monitorEscolhido()?.name ?? null),
+    resolution: resolucaoPedida(),
+    fps: Number(els.fpsSelect.value) || 30,
+    placement: els.placementSelect ? els.placementSelect.value : 'Right'
+  };
   latenciaAuto = createAutoLatencyState(); // sessão nova começa no mínimo
   quadroDoPcMs = 0;
 
-  const payload = buildStartSessionPayload({
+  if (recuperacao.active || !signaling.isOpen) {
+    recuperacao.cancel();
+    recuperacao.begin('transmissão pedida');
+  } else {
+    enviarPedido();
+  }
+});
+
+function enviarPedido() {
+  const pedido = resolveSourceDisplay(pedidoAtivo, monitoresDoPc);
+  if (!pedido) return;
+  modoPedido = pedido.selectedDisplay;
+  setStreamingUi(true);
+  signaling.send(buildStartSessionPayload({
     sessionToken,
-    selectedDisplay: selecionado,
-    resolution: resolucaoPedida(),
-    fps: Number(els.fpsSelect.value) || 30,
-    placement: els.placementSelect ? els.placementSelect.value : 'Right',
+    selectedDisplay: pedido.selectedDisplay,
+    resolution: pedido.resolution,
+    fps: pedido.fps,
+    placement: pedido.placement,
     fallbackDisplayIndex: 0,
     latencyMode: modoLatenciaAtual(),
     audioEnabled: somLigado
-  });
-
-  signaling.send(payload);
-});
+  }));
+}
 
 if (els.settingsToggleBtn) {
   els.settingsToggleBtn.addEventListener('click', () => {
@@ -1297,6 +1501,7 @@ if (els.pinInput) {
   els.pinInput.addEventListener('input', () => {
     const digitos = els.pinInput.value.replace(/\D/g, '').slice(0, 6);
     if (digitos !== els.pinInput.value) els.pinInput.value = digitos;
+    atualizarBotaoParear();
   });
 }
 
@@ -1427,16 +1632,14 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-// Auto-reconnect with persistent pairedToken if present in browser storage
-const savedToken = loadPairedToken();
-if (savedToken) {
-  if (els.pinInput) {
-    els.pinInput.placeholder = '······';
-  }
-  performAuthentication({ pairedToken: savedToken, rememberDevice: true });
-}
-
+// Com a chave deste aparelho salva, entra sozinho. Se a aba foi recarregada no
+// meio de uma transmissão (F5, falta de memória), ela volta também.
 aplicarLayout();
-if (!savedToken && els.pinInput) {
+if (loadPairedToken()) {
+  pedidoAtivo = loadStreamRequest(globalThis.sessionStorage);
+  jaConectou = Boolean(pedidoAtivo);
+  if (pedidoAtivo) modoPreferido = pedidoAtivo.selectedDisplay === 'virtual' ? 'extend' : 'duplicate';
+  recuperacao.begin('abrindo a página');
+} else if (els.pinInput) {
   els.pinInput.focus();
 }

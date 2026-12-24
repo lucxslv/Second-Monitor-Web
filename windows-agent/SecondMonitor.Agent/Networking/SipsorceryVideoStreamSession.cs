@@ -1143,6 +1143,7 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
                     // possui o contexto nativo (so age uma vez por encoder).
                     _encoderTuner.EnsureConfigured(
                         _videoEncoderEndPoint, encodeWidth, encodeHeight, _encoderTimebaseFps, EncoderBitrateKbps());
+                    VpxBufferCollector.CollectIfDue();
 
                     _metricsCollector.RecordServerFrame(
                         captureMs,
@@ -1291,6 +1292,18 @@ public sealed class SipsorceryVideoStreamSession : IVideoStreamSession
         }
 
         _peerConnection = null;
+
+        // O loop de encode, único dono do contexto do libvpx, já terminou. Sem
+        // isto cada sessão deixava para trás ~50 MB e as 4 threads do encoder.
+        try
+        {
+            _videoEncoderEndPoint?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[session] falha ao liberar o encoder: {ex.Message}");
+        }
+
         _videoEncoderEndPoint = null;
     }
 }
