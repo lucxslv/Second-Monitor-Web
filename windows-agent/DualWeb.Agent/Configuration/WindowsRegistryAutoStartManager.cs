@@ -9,12 +9,28 @@ public sealed class WindowsRegistryAutoStartManager : IAutoStartManager
     public const string RegistrySubKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     public const string ValueName = "DualWebAgent";
 
+    // Nome usado até a 1.0.11. Ignorá-lo deixaria o agente antigo abrindo com o
+    // Windows, sem aparecer no status nem sair com "disable".
+    internal const string LegacyValueName = "SecondMonitorAgent";
+
+    private readonly string _subKey;
+
+    public WindowsRegistryAutoStartManager()
+        : this(RegistrySubKey)
+    {
+    }
+
+    internal WindowsRegistryAutoStartManager(string subKey)
+    {
+        _subKey = subKey;
+    }
+
     public bool IsAutoStartEnabled()
     {
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RegistrySubKey, writable: false);
-            return key?.GetValue(ValueName) is not null;
+            using var key = Registry.CurrentUser.OpenSubKey(_subKey, writable: false);
+            return (key?.GetValue(ValueName) ?? key?.GetValue(LegacyValueName)) is not null;
         }
         catch
         {
@@ -26,8 +42,8 @@ public sealed class WindowsRegistryAutoStartManager : IAutoStartManager
     {
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RegistrySubKey, writable: false);
-            return key?.GetValue(ValueName) as string;
+            using var key = Registry.CurrentUser.OpenSubKey(_subKey, writable: false);
+            return (key?.GetValue(ValueName) ?? key?.GetValue(LegacyValueName)) as string;
         }
         catch
         {
@@ -46,13 +62,14 @@ public sealed class WindowsRegistryAutoStartManager : IAutoStartManager
 
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RegistrySubKey, writable: true);
+            using var key = Registry.CurrentUser.OpenSubKey(_subKey, writable: true);
             if (key is null)
             {
                 return false;
             }
 
             key.SetValue(ValueName, commandLine, RegistryValueKind.String);
+            key.DeleteValue(LegacyValueName, throwOnMissingValue: false);
             return true;
         }
         catch
@@ -65,16 +82,14 @@ public sealed class WindowsRegistryAutoStartManager : IAutoStartManager
     {
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(RegistrySubKey, writable: true);
+            using var key = Registry.CurrentUser.OpenSubKey(_subKey, writable: true);
             if (key is null)
             {
                 return false;
             }
 
-            if (key.GetValue(ValueName) is not null)
-            {
-                key.DeleteValue(ValueName, throwOnMissingValue: false);
-            }
+            key.DeleteValue(ValueName, throwOnMissingValue: false);
+            key.DeleteValue(LegacyValueName, throwOnMissingValue: false);
 
             return true;
         }

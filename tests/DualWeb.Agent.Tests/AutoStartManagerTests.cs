@@ -1,4 +1,5 @@
 using DualWeb.Agent.Configuration;
+using Microsoft.Win32;
 using Xunit;
 
 namespace DualWeb.Agent.Tests;
@@ -35,6 +36,33 @@ public sealed class AutoStartManagerTests
         var manager = new WindowsRegistryAutoStartManager();
 
         Assert.Throws<ArgumentException>((Action)(() => manager.EnableAutoStart(invalidPath!, "--minimized")));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LegacyRegistration_IsReported_AndRemovedByEnableOrDisable(bool enable)
+    {
+        string subKey = $@"Software\DualWebTestes-{Guid.NewGuid():N}";
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(subKey);
+            key.SetValue(WindowsRegistryAutoStartManager.LegacyValueName, "antigo.exe");
+            var manager = new WindowsRegistryAutoStartManager(subKey);
+
+            Assert.True(manager.IsAutoStartEnabled());
+            Assert.Equal("antigo.exe", manager.GetCurrentRegistrationCommand());
+
+            Assert.True(enable ? manager.EnableAutoStart("novo.exe", null) : manager.DisableAutoStart());
+
+            Assert.Null(key.GetValue("SecondMonitorAgent"));
+            Assert.Equal(enable, manager.IsAutoStartEnabled());
+            Assert.Equal(enable ? "novo.exe" : null, manager.GetCurrentRegistrationCommand());
+        }
+        finally
+        {
+            Registry.CurrentUser.DeleteSubKeyTree(subKey, throwOnMissingSubKey: false);
+        }
     }
 
     [Fact]
