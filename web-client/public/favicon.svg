@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- O cursor passando da tela do PC para a segunda tela. Medidas pares: em 16 px as bordas caem na grade. -->
+  <path fill="#0d57ae" d="M5 2H18V30H5a5 5 0 0 1-5-5V7a5 5 0 0 1 5-5Z"/>
+  <path fill="#2ea3f2" d="M18 8H27a5 5 0 0 1 5 5V25a5 5 0 0 1-5 5H18Z"/>
+  <path fill="#fff" d="M10 6V24.2L14.4 20.3L17.3 26.9L20.9 25.3L18 18.8H23.7Z"/>
+</svg>
