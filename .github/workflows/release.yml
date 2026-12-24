@@ -63,7 +63,7 @@ jobs:
       - name: Guardar instaladores
         uses: actions/upload-artifact@v4
         with:
-          name: SecondMonitor-${{ env.TAG }}
+          name: DualWeb-${{ env.TAG }}
           path: dist/installer/*
           if-no-files-found: error
 
@@ -78,6 +78,6 @@ jobs:
             Write-Host "Release $env:TAG ja existe: substituindo os pacotes."
             gh release upload $env:TAG @pacotes --clobber
           } else {
-            gh release create $env:TAG @pacotes --verify-tag --title "Second Monitor Web" --generate-notes
+            gh release create $env:TAG @pacotes --verify-tag --title "DualWeb" --generate-notes
           }
           if ($LASTEXITCODE -ne 0) { throw "Falha ao publicar a release $env:TAG." }

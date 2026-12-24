@@ -1,7 +1,7 @@
 //! Testes do gerenciador de túnel remoto (Task 3 do plano Tauri):
 //! parsing/validação da URL `.trycloudflare.com` e ciclo de vida do túnel.
 
-use second_monitor_desktop_host::tunnel_manager::{self, parse_tunnel_url};
+use dualweb_desktop_host::tunnel_manager::{self, parse_tunnel_url};
 
 /// Saída real (formato) do cloudflared Quick Tunnel.
 const SAIDA_REAL: &str = "\

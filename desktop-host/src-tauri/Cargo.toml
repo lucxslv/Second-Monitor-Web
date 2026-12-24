@@ -1,8 +1,8 @@
 [package]
-name = "second-monitor-desktop-host"
+name = "dualweb-desktop-host"
 version = "1.0.11"
-description = "Second Monitor Desktop Host — painel nativo e supervisor do agente Windows"
-authors = ["Second Monitor"]
+description = "DualWeb Desktop Host — painel nativo e supervisor do agente Windows"
+authors = ["DualWeb"]
 edition = "2021"
 rust-version = "1.98"
 

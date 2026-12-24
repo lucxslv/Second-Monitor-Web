@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "SecondMonitor",
+  "productName": "DualWeb",
   "version": "1.0.11",
-  "identifier": "com.secondmonitor.host",
+  "identifier": "com.dualweb.host",
   "build": {
     "frontendDist": "../ui"
   },
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Second Monitor",
+        "title": "DualWeb",
         "width": 480,
         "height": 640,
         "minWidth": 480,
@@ -45,7 +45,11 @@
         "type": "downloadBootstrapper"
       },
       "nsis": {
-        "installMode": "perMachine"
+        "installMode": "perMachine",
+        "installerHooks": "windows/hooks.nsh"
+      },
+      "wix": {
+        "upgradeCode": "fc58598e-c113-5325-8745-ee1365247638"
       }
     }
   }

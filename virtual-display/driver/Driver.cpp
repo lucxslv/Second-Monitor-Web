@@ -3,7 +3,7 @@
 #include <cstring>
 #include <sddl.h>
 
-namespace SecondMonitor::Idd
+namespace DualWeb::Idd
 {
     static NTSTATUS AttachVirtualMonitor(WDFDEVICE device)
     {

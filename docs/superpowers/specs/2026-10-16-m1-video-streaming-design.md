@@ -31,7 +31,7 @@ O **Marco 1 (M1 — Transmissão Multiplataforma)** tem como propósito reduzir 
 
 ### 2.1. Layout do Repositório
 ```text
-Second-Monitor-Web/
+DualWeb/
 ├── docs/
 │   ├── scope.md
 │   ├── architecture.md
@@ -41,7 +41,7 @@ Second-Monitor-Web/
 │       │   └── 2026-10-16-m1-video-streaming-design.md
 │       └── plans/
 ├── windows-agent/
-│   └── SecondMonitor.Agent/
+│   └── DualWeb.Agent/
 │       ├── Capture/
 │       │   ├── DisplayInfo.cs
 │       │   ├── RawFrame.cs
@@ -84,7 +84,7 @@ Second-Monitor-Web/
 ├── virtual-display/
 │   └── README.md
 ├── tests/
-│   └── SecondMonitor.Agent.Tests/
+│   └── DualWeb.Agent.Tests/
 │       ├── SessionStateMachineTests.cs
 │       ├── PairingAndRateLimiterTests.cs
 │       ├── PendingIceCandidateQueueTests.cs
@@ -92,7 +92,7 @@ Second-Monitor-Web/
 │       ├── IceServerConfigurationTests.cs
 │       ├── ScreenCaptureTests.cs
 │       └── MetricsCollectorTests.cs
-├── SecondMonitor.sln
+├── DualWeb.sln
 └── README.md
 ```
 
@@ -329,7 +329,7 @@ Cada alternativa será avaliada obrigatoriamente sob os **7 critérios**:
 
 ## 9. Estratégia de Testes e Critérios de Aceitação do M1
 
-### 9.1. Testes Automatizados (`tests/SecondMonitor.Agent.Tests/`)
+### 9.1. Testes Automatizados (`tests/DualWeb.Agent.Tests/`)
 - **Unidade e Integração em `xUnit`:**
   1. `SessionStateMachineTests`: valida todas as transições permitidas e rejeita transições inválidas (`Disconnected` $\rightarrow$ `Authenticating` $\rightarrow$ `Authorized` $\rightarrow$ `Negotiating` $\rightarrow$ `Connected` $\rightarrow$ `Recovering` $\rightarrow$ `Revoked`/`Expired`/`Failed`).
   2. `PairingAndRateLimiterTests`: valida expiração do PIN, invalidação imediata após uso único (one-time PIN), backoff progressivo por IP, lockout após 5 tentativas e invalidação global após 10 falhas/minuto.

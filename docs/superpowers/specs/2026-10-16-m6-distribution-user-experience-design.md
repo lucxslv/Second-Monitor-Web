@@ -33,7 +33,7 @@ O **Marco 6** entrega a camada operacional e de usabilidade:
                                              │
                         ┌────────────────────┴────────────────────┐
                         ▼                                         ▼
-            [ HKCU Run: SecondMonitor.exe ]             [ Execução Manual pelo Usuário ]
+            [ HKCU Run: DualWeb.exe ]             [ Execução Manual pelo Usuário ]
                  (com flag --minimized)                     (sem flags no terminal)
                         │                                         │
                         ▼                                         ▼
@@ -43,7 +43,7 @@ O **Marco 6** entrega a camada operacional e de usabilidade:
                         └────────────────────┬────────────────────┘
                                              │
                                              ▼
-                               [ SecondMonitor.Agent Core ]
+                               [ DualWeb.Agent Core ]
                                              │
                ┌─────────────────────────────┼─────────────────────────────┐
                ▼                             ▼                             ▼
@@ -68,12 +68,12 @@ O **Marco 6** entrega a camada operacional e de usabilidade:
 Responsável por interagir com o Registro do Windows para registrar ou remover o executável do agente na inicialização da conta do usuário atual (sem exigir privilégios de administrador/UAC).
 
 - **Localização no Registro:** `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-- **Nome do Valor:** `SecondMonitorAgent`
+- **Nome do Valor:** `DualWebAgent`
 - **Valor Configurado:** `"<CaminhoDoExecutavel>" --minimized`
 
 #### Interface `IAutoStartManager`
 ```csharp
-namespace SecondMonitor.Agent.Configuration;
+namespace DualWeb.Agent.Configuration;
 
 public interface IAutoStartManager
 {
@@ -85,9 +85,9 @@ public interface IAutoStartManager
 ```
 
 #### Comandos CLI Integrados no `Program.cs`
-- `SecondMonitor.Agent.exe --autostart enable`: Registra o executável atual no registro HKCU com `--minimized` e exibe confirmação. Retorna código 0.
-- `SecondMonitor.Agent.exe --autostart disable`: Remove a chave do registro HKCU. Retorna código 0.
-- `SecondMonitor.Agent.exe --autostart status`: Exibe se a inicialização automática está habilitada ou desabilitada e o comando registrado.
+- `DualWeb.Agent.exe --autostart enable`: Registra o executável atual no registro HKCU com `--minimized` e exibe confirmação. Retorna código 0.
+- `DualWeb.Agent.exe --autostart disable`: Remove a chave do registro HKCU. Retorna código 0.
+- `DualWeb.Agent.exe --autostart status`: Exibe se a inicialização automática está habilitada ou desabilitada e o comando registrado.
 
 ---
 
@@ -109,7 +109,7 @@ Quando o agente inicia automaticamente no boot do Windows (`--minimized`), a jan
 Permite que um Chromebook previamente autorizado reconecte sem exigir digitação de novo PIN dinâmico a cada reinicialização do Windows.
 
 #### Modelo de Dados e Armazenamento
-- **Arquivo Local:** `%APPDATA%\SecondMonitorAgent\paired_devices.json`
+- **Arquivo Local:** `%APPDATA%\DualWebAgent\paired_devices.json`
 - **Segurança de Armazenamento:** O token bruto gerado (UUID criptográfico de 256 bits) é enviado apenas uma vez para o cliente web. O agente Windows armazena exclusivamente o hash **SHA-256** do token. Nenhum token em texto plano fica persistido no disco.
 - **Estrutura do Registro:**
   ```csharp
@@ -123,7 +123,7 @@ Permite que um Chromebook previamente autorizado reconecte sem exigir digitaçã
 
 #### Interface `IPairedDeviceStore`
 ```csharp
-namespace SecondMonitor.Agent.Session;
+namespace DualWeb.Agent.Session;
 
 public interface IPairedDeviceStore
 {
@@ -177,7 +177,7 @@ Garante que o monitor virtual IDD nunca fique "preso" ou "órfão" no Windows ca
 
 ### 3.5. Diagnóstico Pré-Voo (`AgentSetupDiagnostics`)
 
-Disponível via CLI `SecondMonitor.Agent.exe --check-setup` e via endpoint `/api/setup-status`.
+Disponível via CLI `DualWeb.Agent.exe --check-setup` e via endpoint `/api/setup-status`.
 
 Realiza checagens automáticas e exibe relatório legível no console:
 1. **Porta HTTP/WS:** Testa se a porta configurada (default 5000) está livre ou ocupada por outro processo.
@@ -203,9 +203,9 @@ Aprimoramentos na interface web acessada pelo Chromebook:
 ### 3.7. Scripts de Publicação e Empacotamento
 
 - **`scripts/publish-agent.ps1`:**
-  - Compila `SecondMonitor.Agent` em modo Release para `win-x64` auto-contido ou framework-dependent.
+  - Compila `DualWeb.Agent` em modo Release para `win-x64` auto-contido ou framework-dependent.
   - Copia a pasta `web-client/public` e `web-client/src` para a pasta de saída.
-  - Empacota scripts de setup e drivers IDD necessários em `dist/SecondMonitor-Windows-x64/`.
+  - Empacota scripts de setup e drivers IDD necessários em `dist/DualWeb-Windows-x64/`.
 - **`scripts/setup.ps1`:**
   - Script PowerShell interativo executado no Windows que:
     1. Pergunta se deseja configurar regra de Firewall do Windows na porta 5000 (executando comando `netsh advfirewall firewall add rule`).

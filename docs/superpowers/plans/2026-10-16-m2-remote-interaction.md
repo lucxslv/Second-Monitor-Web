@@ -30,19 +30,19 @@
 ### Task 1: Mapeador de Coordenadas Multi-Monitor (`DisplayCoordinateMapper`) e Mapeador de Teclado / Filtro de Atalhos (`KeyboardKeyMapper`)
 
 **Files:**
-- Create: `windows-agent/SecondMonitor.Agent/Input/DisplayCoordinateMapper.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Input/KeyboardKeyMapper.cs`
-- Create: `tests/SecondMonitor.Agent.Tests/InputCoordinateAndKeyboardTests.cs`
+- Create: `windows-agent/DualWeb.Agent/Input/DisplayCoordinateMapper.cs`
+- Create: `windows-agent/DualWeb.Agent/Input/KeyboardKeyMapper.cs`
+- Create: `tests/DualWeb.Agent.Tests/InputCoordinateAndKeyboardTests.cs`
 
 **Interfaces:**
-- Consumes: `SecondMonitor.Agent.Capture.DisplayInfo`
+- Consumes: `DualWeb.Agent.Capture.DisplayInfo`
 - Produces:
-  - `SecondMonitor.Agent.Input.VirtualDesktopBounds(int Left, int Top, int Width, int Height)`
-  - `SecondMonitor.Agent.Input.MappedMousePosition(int PixelX, int PixelY, int AbsoluteVirtualX, int AbsoluteVirtualY)`
-  - `SecondMonitor.Agent.Input.DisplayCoordinateMapper`:
+  - `DualWeb.Agent.Input.VirtualDesktopBounds(int Left, int Top, int Width, int Height)`
+  - `DualWeb.Agent.Input.MappedMousePosition(int PixelX, int PixelY, int AbsoluteVirtualX, int AbsoluteVirtualY)`
+  - `DualWeb.Agent.Input.DisplayCoordinateMapper`:
     - `static bool TryMapToVirtualDesktop(double normX, double normY, DisplayInfo targetDisplay, VirtualDesktopBounds virtualDesktop, out MappedMousePosition position)`
-  - `SecondMonitor.Agent.Input.MappedKeyInfo(ushort VirtualKey, bool IsExtended)`
-  - `SecondMonitor.Agent.Input.KeyboardKeyMapper`:
+  - `DualWeb.Agent.Input.MappedKeyInfo(ushort VirtualKey, bool IsExtended)`
+  - `DualWeb.Agent.Input.KeyboardKeyMapper`:
     - `static bool TryMapCode(string? domCode, out MappedKeyInfo keyInfo)`
     - `static bool IsBlockedShortcut(ushort virtualKey, IReadOnlySet<ushort> currentlyPressedKeys)`
 
@@ -50,20 +50,20 @@
 
 - [ ] **Step 2: Executar `dotnet test` para verificar a falha (RED)**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --no-restore --filter InputCoordinateAndKeyboardTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --no-restore --filter InputCoordinateAndKeyboardTests`
 Expected: FAIL.
 
 - [ ] **Step 3: Implementar `DisplayCoordinateMapper.cs` e `KeyboardKeyMapper.cs`**
 
 - [ ] **Step 4: Executar `dotnet test` para verificar aprovação (GREEN)**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --no-restore --filter InputCoordinateAndKeyboardTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --no-restore --filter InputCoordinateAndKeyboardTests`
 Expected: PASS.
 
 - [ ] **Step 5: Commitar**
 
 ```powershell
-git add windows-agent/SecondMonitor.Agent/Input/ tests/SecondMonitor.Agent.Tests/InputCoordinateAndKeyboardTests.cs
+git add windows-agent/DualWeb.Agent/Input/ tests/DualWeb.Agent.Tests/InputCoordinateAndKeyboardTests.cs
 git commit -m "feat(input): add multi-monitor coordinate mapper and keyboard mapper with shortcut filter"
 ```
 
@@ -72,22 +72,22 @@ git commit -m "feat(input): add multi-monitor coordinate mapper and keyboard map
 ### Task 2: Rastreador Anti-Stuck Keys (`PressedInputStateTracker`) e Abstração Win32 (`ILowLevelInputSender`, `Win32LowLevelInputSender`)
 
 **Files:**
-- Create: `windows-agent/SecondMonitor.Agent/Input/ILowLevelInputSender.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Input/Win32LowLevelInputSender.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Input/PressedInputStateTracker.cs`
-- Create: `tests/SecondMonitor.Agent.Tests/PressedInputStateTrackerTests.cs`
+- Create: `windows-agent/DualWeb.Agent/Input/ILowLevelInputSender.cs`
+- Create: `windows-agent/DualWeb.Agent/Input/Win32LowLevelInputSender.cs`
+- Create: `windows-agent/DualWeb.Agent/Input/PressedInputStateTracker.cs`
+- Create: `tests/DualWeb.Agent.Tests/PressedInputStateTrackerTests.cs`
 
 **Interfaces:**
 - Consumes: `VirtualDesktopBounds`, `MappedKeyInfo`
 - Produces:
-  - `SecondMonitor.Agent.Input.MouseButton` (`Left`, `Right`, `Middle`)
-  - `SecondMonitor.Agent.Input.ILowLevelInputSender`:
+  - `DualWeb.Agent.Input.MouseButton` (`Left`, `Right`, `Middle`)
+  - `DualWeb.Agent.Input.ILowLevelInputSender`:
     - `VirtualDesktopBounds GetVirtualDesktopBounds()`
     - `void SendMouseMove(int absoluteVirtualX, int absoluteVirtualY)`
     - `void SendMouseButton(MouseButton button, bool isDown)`
     - `void SendMouseWheel(int deltaX, int deltaY)`
     - `void SendKey(ushort virtualKey, bool isExtended, bool isDown)`
-  - `SecondMonitor.Agent.Input.PressedInputStateTracker`:
+  - `DualWeb.Agent.Input.PressedInputStateTracker`:
     - `IReadOnlySet<ushort> PressedKeys { get; }`
     - `IReadOnlySet<MouseButton> PressedMouseButtons { get; }`
     - `void RecordMouseButton(MouseButton button, bool isDown, DateTimeOffset nowUtc)`
@@ -99,20 +99,20 @@ git commit -m "feat(input): add multi-monitor coordinate mapper and keyboard map
 
 - [ ] **Step 2: Executar `dotnet test` para verificar a falha (RED)**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --no-restore --filter PressedInputStateTrackerTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --no-restore --filter PressedInputStateTrackerTests`
 Expected: FAIL.
 
 - [ ] **Step 3: Implementar `ILowLevelInputSender.cs`, `Win32LowLevelInputSender.cs` e `PressedInputStateTracker.cs`**
 
 - [ ] **Step 4: Executar `dotnet test` para verificar aprovação (GREEN)**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --no-restore --filter PressedInputStateTrackerTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --no-restore --filter PressedInputStateTrackerTests`
 Expected: PASS.
 
 - [ ] **Step 5: Commitar**
 
 ```powershell
-git add windows-agent/SecondMonitor.Agent/Input/ tests/SecondMonitor.Agent.Tests/PressedInputStateTrackerTests.cs
+git add windows-agent/DualWeb.Agent/Input/ tests/DualWeb.Agent.Tests/PressedInputStateTrackerTests.cs
 git commit -m "feat(input): add Win32 SendInput adapter and anti-stuck keys state tracker"
 ```
 
@@ -121,18 +121,18 @@ git commit -m "feat(input): add Win32 SendInput adapter and anti-stuck keys stat
 ### Task 3: Orquestrador do Canal de Controle (`InputCommandChannel`), Rate-Limiter e Comando de Console `[I]`
 
 **Files:**
-- Modify: `windows-agent/SecondMonitor.Agent/Configuration/AgentOptions.cs`
-- Modify: `windows-agent/SecondMonitor.Agent/Input/IInputCommandChannel.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Input/InputCommandDto.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Input/InputCommandChannel.cs`
-- Modify: `windows-agent/SecondMonitor.Agent/Session/AgentConsoleCommandProcessor.cs`
-- Create: `tests/SecondMonitor.Agent.Tests/InputCommandChannelTests.cs`
+- Modify: `windows-agent/DualWeb.Agent/Configuration/AgentOptions.cs`
+- Modify: `windows-agent/DualWeb.Agent/Input/IInputCommandChannel.cs`
+- Create: `windows-agent/DualWeb.Agent/Input/InputCommandDto.cs`
+- Create: `windows-agent/DualWeb.Agent/Input/InputCommandChannel.cs`
+- Modify: `windows-agent/DualWeb.Agent/Session/AgentConsoleCommandProcessor.cs`
+- Create: `tests/DualWeb.Agent.Tests/InputCommandChannelTests.cs`
 
 **Interfaces:**
 - Consumes: `SessionManager`, `IScreenCaptureSource`, `ILowLevelInputSender`, `DisplayCoordinateMapper`, `KeyboardKeyMapper`, `PressedInputStateTracker`, `AgentOptions`
 - Produces:
-  - `SecondMonitor.Agent.Input.InputCommandDto` & `InputCommandResult(bool Accepted, string StatusCode, double ProcessDurationMs, long? EchoClientTimestampMs)`
-  - `SecondMonitor.Agent.Input.IInputCommandChannel`:
+  - `DualWeb.Agent.Input.InputCommandDto` & `InputCommandResult(bool Accepted, string StatusCode, double ProcessDurationMs, long? EchoClientTimestampMs)`
+  - `DualWeb.Agent.Input.IInputCommandChannel`:
     - `bool IsEnabled { get; }`
     - `void SetEnabled(bool enabled)`
     - `InputCommandResult ProcessCommand(InputCommandDto command, DateTimeOffset nowUtc)`
@@ -143,20 +143,20 @@ git commit -m "feat(input): add Win32 SendInput adapter and anti-stuck keys stat
 
 - [ ] **Step 2: Executar `dotnet test` para verificar a falha (RED)**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --no-restore --filter InputCommandChannelTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --no-restore --filter InputCommandChannelTests`
 Expected: FAIL.
 
 - [ ] **Step 3: Implementar `InputCommandDto.cs`, `InputCommandChannel.cs` e atualizar `IInputCommandChannel.cs`, `AgentOptions.cs` e `AgentConsoleCommandProcessor.cs` (`[I]` alterna controle de entrada)**
 
 - [ ] **Step 4: Executar `dotnet test` para verificar aprovação (GREEN)**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --no-restore --filter InputCommandChannelTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --no-restore --filter InputCommandChannelTests`
 Expected: PASS.
 
 - [ ] **Step 5: Commitar**
 
 ```powershell
-git add windows-agent/SecondMonitor.Agent/ tests/SecondMonitor.Agent.Tests/InputCommandChannelTests.cs
+git add windows-agent/DualWeb.Agent/ tests/DualWeb.Agent.Tests/InputCommandChannelTests.cs
 git commit -m "feat(input): implement InputCommandChannel with rate limiter, session hooks and [I] toggle"
 ```
 
@@ -165,10 +165,10 @@ git commit -m "feat(input): implement InputCommandChannel with rate limiter, ses
 ### Task 4: Transporte Híbrido `RTCDataChannel` (`"control"`) + Fallback WebSocket (`/ws/signaling`)
 
 **Files:**
-- Modify: `windows-agent/SecondMonitor.Agent/Networking/SipsorceryVideoStreamSession.cs`
-- Modify: `windows-agent/SecondMonitor.Agent/Networking/SignalingWebSocketHandler.cs`
-- Modify: `windows-agent/SecondMonitor.Agent/Program.cs`
-- Modify: `tests/SecondMonitor.Agent.Tests/SignalingProtocolValidationTests.cs`
+- Modify: `windows-agent/DualWeb.Agent/Networking/SipsorceryVideoStreamSession.cs`
+- Modify: `windows-agent/DualWeb.Agent/Networking/SignalingWebSocketHandler.cs`
+- Modify: `windows-agent/DualWeb.Agent/Program.cs`
+- Modify: `tests/DualWeb.Agent.Tests/SignalingProtocolValidationTests.cs`
 
 **Interfaces:**
 - Consumes: `IInputCommandChannel`
@@ -180,20 +180,20 @@ git commit -m "feat(input): implement InputCommandChannel with rate limiter, ses
 
 - [ ] **Step 2: Executar `dotnet test` para verificar a falha (RED)**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --no-restore --filter SignalingProtocolValidationTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --no-restore --filter SignalingProtocolValidationTests`
 Expected: FAIL.
 
 - [ ] **Step 3: Atualizar `SipsorceryVideoStreamSession.cs`, `SignalingWebSocketHandler.cs` e `Program.cs`**
 
 - [ ] **Step 4: Executar `dotnet test` para verificar aprovação (GREEN)**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --no-restore`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --no-restore`
 Expected: PASS.
 
 - [ ] **Step 5: Commitar**
 
 ```powershell
-git add windows-agent/SecondMonitor.Agent/ tests/SecondMonitor.Agent.Tests/SignalingProtocolValidationTests.cs
+git add windows-agent/DualWeb.Agent/ tests/DualWeb.Agent.Tests/SignalingProtocolValidationTests.cs
 git commit -m "feat(networking): wire hybrid RTCDataChannel and WebSocket input control channel"
 ```
 
@@ -208,7 +208,7 @@ git commit -m "feat(networking): wire hybrid RTCDataChannel and WebSocket input 
 - Modify: `web-client/src/app.js`
 - Modify: `web-client/public/index.html`
 - Modify: `web-client/tests/client-unit.test.mjs`
-- Modify: `tests/SecondMonitor.Agent.Tests/M1AcceptanceIntegrationTests.cs`
+- Modify: `tests/DualWeb.Agent.Tests/M1AcceptanceIntegrationTests.cs`
 - Modify: `README.md`
 
 **Interfaces:**
@@ -230,7 +230,7 @@ Expected: FAIL.
 
 Run:
 ```powershell
-dotnet test SecondMonitor.sln --no-restore
+dotnet test DualWeb.sln --no-restore
 node --test web-client/tests/client-unit.test.mjs
 ```
 Expected: PASS em 100% dos testes.

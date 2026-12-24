@@ -38,7 +38,7 @@ flowchart LR
     UI -.->|Eventos HID - M2| INP
 ```
 
-## 2. Responsabilidades dos Módulos no Agente Windows (`SecondMonitor.Agent`)
+## 2. Responsabilidades dos Módulos no Agente Windows (`DualWeb.Agent`)
 
 | Diretório / Módulo | Responsabilidade Principal | Fronteiras e Dependências |
 | :--- | :--- | :--- |

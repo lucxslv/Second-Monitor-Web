@@ -41,7 +41,7 @@ O **Marco 2 (M2 — Interação Remota)** implementa o **Módulo C** do sistema:
 ## 2. Arquitetura dos Componentes do M2
 
 ```text
-windows-agent/SecondMonitor.Agent/
+windows-agent/DualWeb.Agent/
 ├── Input/
 │   ├── IInputCommandChannel.cs        # Contrato principal de processamento, toggle e release-all
 │   ├── ILowLevelInputSender.cs        # Abstração testável sobre Win32 SendInput + VirtualScreen

@@ -1,10 +1,10 @@
-//! Second Monitor Desktop Host — biblioteca principal (Tauri v2).
+//! DualWeb Desktop Host — biblioteca principal (Tauri v2).
 //!
 //! Modulos:
 //! - [`job`]: util Win32 — Job Object com kill-on-close, CREATE_NO_WINDOW,
 //!   captura de stdout/stderr e checagem de portas.
 //! - [`ringbuf`]: buffer circular de logs em memoria.
-//! - [`agent_supervisor`]: ciclo de vida do sidecar `SecondMonitor.Agent.exe`.
+//! - [`agent_supervisor`]: ciclo de vida do sidecar `DualWeb.Agent.exe`.
 
 pub mod agent_supervisor;
 pub mod commands;
@@ -73,7 +73,7 @@ pub fn run() {
                             .app_handle()
                             .notification()
                             .builder()
-                            .title("Second Monitor continua rodando")
+                            .title("DualWeb continua rodando")
                             .body("O painel foi minimizado para a bandeja (perto do relógio do Windows).")
                             .show();
                     }
@@ -81,7 +81,7 @@ pub fn run() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("falha ao iniciar o Second Monitor Desktop Host");
+        .expect("falha ao iniciar o DualWeb Desktop Host");
 }
 
 /// Mostra, restaura e foca a janela principal.
@@ -111,20 +111,20 @@ fn montar_tray(app: &App) -> tauri::Result<()> {
         .items(&[&abrir, &copiar_pin, &copiar_link, &reiniciar, &separador, &sair])
         .build()?;
 
-    let _tray = TrayIconBuilder::with_id("second-monitor")
+    let _tray = TrayIconBuilder::with_id("dualweb")
         .icon(app.default_window_icon().expect("ícone padrão ausente").clone())
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("Second Monitor — Host")
+        .tooltip("DualWeb — Host")
         .on_menu_event(|app, event| match event.id().as_ref() {
             "abrir" => mostrar_janela_principal(app),
             "copiar_pin" => match commands::fetch_pin().pin {
                 Some(pin) => {
                     if commands::set_clipboard(&pin).is_ok() {
-                        notificar(app, "Second Monitor", "PIN copiado para a área de transferência.");
+                        notificar(app, "DualWeb", "PIN copiado para a área de transferência.");
                     }
                 }
-                None => notificar(app, "Second Monitor", "PIN indisponível — o servidor está parado."),
+                None => notificar(app, "DualWeb", "PIN indisponível — o servidor está parado."),
             },
             "copiar_link" => {
                 let link = tunnel_manager::get_remote_tunnel_url()
@@ -132,10 +132,10 @@ fn montar_tray(app: &App) -> tauri::Result<()> {
                 match link {
                     Some(link) => {
                         if commands::set_clipboard(&link).is_ok() {
-                            notificar(app, "Second Monitor", "Link copiado para a área de transferência.");
+                            notificar(app, "DualWeb", "Link copiado para a área de transferência.");
                         }
                     }
-                    None => notificar(app, "Second Monitor", "Nenhum link disponível."),
+                    None => notificar(app, "DualWeb", "Nenhum link disponível."),
                 }
             }
             "reiniciar" => {
