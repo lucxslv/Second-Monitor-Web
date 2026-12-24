@@ -56,6 +56,8 @@ public sealed class AgentOptions
     public CloudflareTurnOptions CloudflareTurn { get; set; } = new();
     public List<string> AllowedOrigins { get; set; } = new();
     public string MetricsLogDirectory { get; set; } = "logs";
+    /// <summary>Arquivo das chaves de aparelhos pareados. Vazio = %APPDATA%\SecondMonitorAgent\paired_devices.json.</summary>
+    public string? PairedDevicesFilePath { get; set; }
     public int MaxInputCommandsPerSecond { get; set; } = 250;
     public int InputIdleReleaseSeconds { get; set; } = 10;
     public bool EnableVirtualDisplay { get; set; } = true;

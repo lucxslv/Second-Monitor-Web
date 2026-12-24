@@ -89,7 +89,7 @@ var builder = WebApplication.CreateBuilder(args);
 var agentOptions = builder.Configuration.GetSection(AgentOptions.SectionName).Get<AgentOptions>() ?? new AgentOptions();
 builder.Services.AddSingleton(agentOptions);
 builder.Services.AddSingleton<IAutoStartManager, WindowsRegistryAutoStartManager>();
-builder.Services.AddSingleton<IPairedDeviceStore, PairedDeviceStore>();
+builder.Services.AddSingleton<IPairedDeviceStore>(_ => new PairedDeviceStore(agentOptions.PairedDevicesFilePath));
 builder.Services.AddSingleton(sp => new PairingPinManager(TimeSpan.FromMinutes(agentOptions.PinExpirationMinutes)));
 builder.Services.AddSingleton<AuthRateLimiter>();
 builder.Services.AddSingleton<SessionManager>();
@@ -104,6 +104,7 @@ builder.Services.AddSingleton<PressedInputStateTracker>();
 builder.Services.AddSingleton<ILowLevelInputSender, Win32LowLevelInputSender>();
 builder.Services.AddSingleton<IInputCommandChannel, InputCommandChannel>();
 builder.Services.AddSingleton<PerformanceMetricsCollector>();
+builder.Services.AddSingleton(sp => new SessionEventLog(sp.GetRequiredService<PerformanceMetricsCollector>().LogDirectory));
 builder.Services.AddSingleton(Microsoft.Extensions.Options.Options.Create(agentOptions));
 builder.Services.AddSingleton(_ => new HttpClient { Timeout = TimeSpan.FromSeconds(12) });
 builder.Services.AddSingleton(sp => new SecondMonitor.Agent.Networking.CloudflareTurnService(
@@ -283,16 +284,38 @@ lifetime.ApplicationStopping.Register(() =>
     shutdownCoordinator.InitiateShutdownAsync("ApplicationStopping").GetAwaiter().GetResult();
 });
 
+var eventLog = app.Services.GetRequiredService<SessionEventLog>();
+sessionManager.OnStateChanged += (state, reason) => eventLog.Write($"[session] {state}: {reason}");
 _ = Task.Run(async () =>
 {
     int watchdogMs = Math.Clamp(agentOptions.VirtualDisplayWatchdogIntervalMs, 200, 1000);
     using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(watchdogMs));
+    long waitingSince = System.Diagnostics.Stopwatch.GetTimestamp();
     while (await timer.WaitForNextTickAsync(lifetime.ApplicationStopping))
     {
-        DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
-        await sessionManager.EvaluateRecoveryDeadlineAsync(nowUtc);
-        inputChannel.EvaluateIdleWatchdog(nowUtc);
-        await virtualDisplayController.TickWatchdogAsync(lifetime.ApplicationStopping);
+        // Um laço que devia acordar a cada 0,5 s e demorou segundos: o processo
+        // inteiro parou (memória paginada, PC suspenso). É o que derruba a conexão.
+        TimeSpan waited = System.Diagnostics.Stopwatch.GetElapsedTime(waitingSince);
+        if (waited > TimeSpan.FromSeconds(2))
+        {
+            eventLog.Write($"[vigia] o agente ficou {waited.TotalSeconds:F1} s parado");
+        }
+
+        // Uma exceção aqui encerrava o laço em silêncio: sessão caída nunca mais
+        // era limpa e o monitor virtual ficava sem o sinal que o mantém ligado.
+        try
+        {
+            DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+            await sessionManager.EvaluateRecoveryDeadlineAsync(nowUtc);
+            inputChannel.EvaluateIdleWatchdog(nowUtc);
+            await virtualDisplayController.TickWatchdogAsync(lifetime.ApplicationStopping);
+        }
+        catch (Exception ex) when (!lifetime.ApplicationStopping.IsCancellationRequested)
+        {
+            eventLog.Write($"[vigia] falha: {ex.GetType().Name}: {ex.Message}");
+        }
+
+        waitingSince = System.Diagnostics.Stopwatch.GetTimestamp();
     }
 });
 

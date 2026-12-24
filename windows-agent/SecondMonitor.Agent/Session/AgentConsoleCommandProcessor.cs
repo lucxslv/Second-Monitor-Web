@@ -41,10 +41,18 @@ public sealed class AgentConsoleCommandProcessor
 
             case 'R':
             {
-                await _sessionManager.RevokeSessionAsync("Revogado pelo operador via console [R]").ConfigureAwait(false);
-                if (_pairedDeviceStore is not null)
+                // Chaves primeiro: o cliente se reconecta sozinho assim que perde a
+                // sessão, e entraria de novo com uma chave ainda não apagada.
+                try
                 {
-                    await _pairedDeviceStore.RevokeAllDevicesAsync().ConfigureAwait(false);
+                    if (_pairedDeviceStore is not null)
+                    {
+                        await _pairedDeviceStore.RevokeAllDevicesAsync().ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    await _sessionManager.RevokeSessionAsync("Revogado pelo operador via console [R]").ConfigureAwait(false);
                 }
                 return $"[REVOKE] Sessão revogada e dispositivos despareados. Estado atual: {_sessionManager.CurrentState}";
             }

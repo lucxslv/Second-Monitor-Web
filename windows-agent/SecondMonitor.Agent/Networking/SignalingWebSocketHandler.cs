@@ -11,7 +11,7 @@ using SecondMonitor.Agent.VirtualDisplay;
 
 namespace SecondMonitor.Agent.Networking;
 
-public sealed class SignalingResponseEnvelope
+public sealed record SignalingResponseEnvelope
 {
     [JsonPropertyName("type")]
     public required string Type { get; init; }
@@ -230,8 +230,6 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         {
             _iceRestartCoordinator.OnIceRestartOfferRequired += HandleIceRestartOfferRequiredAsync;
         }
-
-        _sessionManager.RegisterTeardownCallback(TeardownStreamSessionAsync);
     }
 
     private async Task HandleIceRestartOfferRequiredAsync(bool forceRelay, CancellationToken ct)
@@ -362,9 +360,23 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 ? tokenProp.GetString()
                 : null;
 
-            if (!_sessionManager.ValidateToken(sessionToken, nowUtc))
+            if (string.Equals(messageType, "resume_session", StringComparison.Ordinal))
             {
-                return ErrorResponse("UNAUTHORIZED", "Valid sessionToken is required for this command.", shouldClose: true);
+                return await HandleResumeSessionAsync(senderSocket, sessionToken, nowUtc, ct).ConfigureAwait(false);
+            }
+
+            switch (_sessionManager.GetTokenStatus(sessionToken, nowUtc))
+            {
+                case SessionTokenStatus.Active:
+                    break;
+                case SessionTokenStatus.Suspended when messageType == "session_end":
+                    return await HandleSessionEndAsync(sessionToken!).ConfigureAwait(false);
+                case SessionTokenStatus.Suspended:
+                    return SessionSuspendedResponse();
+                case SessionTokenStatus.Replaced:
+                    return SessionReplacedResponse();
+                default:
+                    return ErrorResponse("UNAUTHORIZED", "Valid sessionToken is required for this command.", shouldClose: true);
             }
 
             if (senderSocket is not null)
@@ -374,7 +386,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
 
             return messageType switch
             {
-                "start_session" => await HandleStartSessionAsync(sessionToken!, root, nowUtc, ct).ConfigureAwait(false),
+                "start_session" => await StartSessionOrExplainAsync(sessionToken!, root, nowUtc, ct).ConfigureAwait(false),
                 "webrtc_answer" => await HandleWebRtcAnswerAsync(root, ct).ConfigureAwait(false),
                 "ice_candidate" => await HandleRemoteIceCandidateAsync(root, ct).ConfigureAwait(false),
                 "client_metrics" => await HandleClientMetricsAsync(root, ct).ConfigureAwait(false),
@@ -515,26 +527,95 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         }
 
         _iceQueue.Reset();
-        await using var tempCapture = _captureFactory.CreateCaptureSource();
-        var displays = tempCapture.GetAvailableDisplays()
-            .Select(d => new DisplayDto(d.Index, d.Name, d.Width, d.Height, d.IsPrimary))
-            .ToArray();
-
-        var iceServers = _turnCredentialsProvider is not null
-            ? _turnCredentialsProvider.GetIceServersForSession(authResult.SessionToken)
-                .Select(s => new IceServerDto(s.Urls, s.Username, s.Credential))
-                .ToArray()
-            : _iceConfigService.BuildClientIceServers(authResult.SessionId, nowUtc);
-        var vddStatus = _virtualDisplayController?.GetDriverStatus();
-
-        return new SignalingResponseEnvelope
+        return await DescribeSessionAsync(new SignalingResponseEnvelope
         {
             Type = "auth_response",
             Success = true,
             SessionId = authResult.SessionId,
             SessionToken = authResult.SessionToken,
             PairedToken = newPairedToken,
-            ExpiresAtUtc = authResult.ExpiresAtUtc,
+            ExpiresAtUtc = authResult.ExpiresAtUtc
+        }, nowUtc).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// O cliente voltou depois de uma queda (do vídeo ou só do WebSocket) e
+    /// quer continuar com o mesmo token, sem PIN. O "state" da resposta diz se a
+    /// transmissão ainda está no ar ou se ele precisa mandar start_session.
+    /// </summary>
+    private async Task<SignalingResponseEnvelope> HandleResumeSessionAsync(
+        WebSocket? senderSocket, string? sessionToken, DateTimeOffset nowUtc, CancellationToken ct)
+    {
+        var status = await _sessionManager.TryResumeAsync(sessionToken, nowUtc).ConfigureAwait(false);
+        if (status == SessionTokenStatus.Replaced)
+        {
+            return SessionReplacedResponse();
+        }
+
+        if (status != SessionTokenStatus.Active || _sessionManager.ActiveSession is not { } session)
+        {
+            // Não fecha a conexão: por ela mesma o cliente se autentica de novo.
+            return ErrorResponse("UNAUTHORIZED", "The session no longer exists. Authenticate again.", shouldClose: false);
+        }
+
+        if (senderSocket is not null)
+        {
+            Interlocked.Exchange(ref _activeSocket, senderSocket);
+        }
+
+        return await DescribeSessionAsync(new SignalingResponseEnvelope
+        {
+            Type = "session_resumed",
+            Success = true,
+            SessionId = session.SessionId,
+            SessionToken = session.SessionToken,
+            ExpiresAtUtc = session.ExpiresAtUtc,
+            State = _sessionManager.CurrentState.ToString()
+        }, nowUtc).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A sessão pode cair no meio do start_session (iniciar leva segundos). O
+    /// cliente recebe o motivo; antes a exceção fechava a conexão dele.
+    /// </summary>
+    private async Task<SignalingResponseEnvelope> StartSessionOrExplainAsync(
+        string sessionToken, JsonElement root, DateTimeOffset nowUtc, CancellationToken ct)
+    {
+        try
+        {
+            return await HandleStartSessionAsync(sessionToken, root, nowUtc, ct).ConfigureAwait(false);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return _sessionManager.GetTokenStatus(sessionToken, nowUtc) == SessionTokenStatus.Replaced
+                ? SessionReplacedResponse()
+                : SessionSuspendedResponse();
+        }
+    }
+
+    private static SignalingResponseEnvelope SessionSuspendedResponse() =>
+        ErrorResponse("SESSION_SUSPENDED", "The stream was lost. Send resume_session, then start_session.", shouldClose: false);
+
+    private static SignalingResponseEnvelope SessionReplacedResponse() =>
+        ErrorResponse("SESSION_REPLACED", "Another authorized client took over this session.", shouldClose: true);
+
+    /// <summary>Completa a resposta com o que o cliente precisa para iniciar a transmissão.</summary>
+    private async Task<SignalingResponseEnvelope> DescribeSessionAsync(SignalingResponseEnvelope envelope, DateTimeOffset nowUtc)
+    {
+        await using var tempCapture = _captureFactory.CreateCaptureSource();
+        var displays = tempCapture.GetAvailableDisplays()
+            .Select(d => new DisplayDto(d.Index, d.Name, d.Width, d.Height, d.IsPrimary))
+            .ToArray();
+
+        var iceServers = _turnCredentialsProvider is not null
+            ? _turnCredentialsProvider.GetIceServersForSession(envelope.SessionToken!)
+                .Select(s => new IceServerDto(s.Urls, s.Username, s.Credential))
+                .ToArray()
+            : _iceConfigService.BuildClientIceServers(envelope.SessionId!, nowUtc);
+        var vddStatus = _virtualDisplayController?.GetDriverStatus();
+
+        return envelope with
+        {
             Displays = displays,
             IceServers = iceServers,
             IceTransportPolicy = _options.IceTransportPolicy,
@@ -685,7 +766,6 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                 _iceRestartCoordinator?.CancelActiveRecovery();
                 await TeardownStreamSessionInternalAsync().ConfigureAwait(false);
                 _iceQueue.Reset();
-                _sessionManager.RegisterTeardownCallback(TeardownStreamSessionAsync);
 
                 _lastClientPacketsLost = 0;
                 _lastClientFramesDropped = 0;
@@ -717,16 +797,33 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
                         .Select(s => new IceServerDto(s.Urls, s.Username, s.Credential))
                         .ToList()
                     : _iceConfigService.BuildClientIceServers(lease.SessionId, nowUtc);
-                string offerSdp = await streamSession.InitializeAndCreateOfferAsync(
-                    lease.DisplayIndex,
-                    lease.Width,
-                    lease.Height,
-                    lease.Fps,
-                    iceServers,
-                    _options.IceTransportPolicy,
-                    ct).ConfigureAwait(false);
+                string offerSdp;
+                try
+                {
+                    offerSdp = await streamSession.InitializeAndCreateOfferAsync(
+                        lease.DisplayIndex,
+                        lease.Width,
+                        lease.Height,
+                        lease.Fps,
+                        iceServers,
+                        _options.IceTransportPolicy,
+                        ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    await streamSession.DisposeAsync().ConfigureAwait(false);
+                    throw;
+                }
 
                 _activeStreamSession = streamSession;
+                _sessionManager.RegisterTeardownCallback(() => TeardownStreamSessionAsync(streamSession));
+                if (_sessionManager.GenerationId != generationId)
+                {
+                    // Revogada ou trocada enquanto o stream era criado: a limpeza
+                    // dela já passou e não conhecia este stream.
+                    await TeardownStreamSessionInternalAsync().ConfigureAwait(false);
+                    throw new UnauthorizedAccessException("The session ended while the stream was being created.");
+                }
 
                 // Perfil inicial no encoder ANTES do primeiro quadro: antes o
                 // stream comecava com um bitrate fixo por largura (9000 kbps
@@ -1020,35 +1117,12 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         };
     }
 
-    private readonly object _keyframeEscalationLock = new();
-    private readonly Queue<DateTimeOffset> _keyframeRequestTimes = new();
-
+    // Antes, três pedidos em 10 s reiniciavam o ICE. Isso derrubava uma conexão boa
+    // sem tocar no decodificador, que é onde está o problema: quando o quadro-chave
+    // não resolve, o cliente abre uma transmissão nova, com decodificador novo.
     private SignalingResponseEnvelope HandleRequestKeyFrame()
     {
         _activeStreamSession?.RequestKeyFrame();
-
-        // Escalada de decoder morto: patologia vista em producao (sessao
-        // congelada 9 min, 18 quadros dropados) — o keyframe sozinho nao
-        // ressuscitou o decoder do cliente. Tres pedidos em <=10s indicam
-        // cliente preso de verdade: ICE restart completo (nuclear), que
-        // reestabelece o transporte e forca ressincronizacao.
-        lock (_keyframeEscalationLock)
-        {
-            DateTimeOffset now = DateTimeOffset.UtcNow;
-            while (_keyframeRequestTimes.Count > 0 && now - _keyframeRequestTimes.Peek() > TimeSpan.FromSeconds(10))
-            {
-                _keyframeRequestTimes.Dequeue();
-            }
-
-            _keyframeRequestTimes.Enqueue(now);
-            if (_keyframeRequestTimes.Count >= 3)
-            {
-                _keyframeRequestTimes.Clear();
-                Console.Error.WriteLine("[handler] 3+ pedidos de keyframe em 10s — escalando para ICE restart completo");
-                _ = HandleIceRestartOfferRequiredAsync(false, CancellationToken.None);
-            }
-        }
-
         return new SignalingResponseEnvelope { Type = "keyframe_ack", Success = true };
     }
 
@@ -1065,6 +1139,14 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
 
     private async Task HandlePeerConnectionStateTransitionAsync(long generationId, string state)
     {
+        // O fechamento de um stream já trocado chega atrasado: não diz respeito ao
+        // que está no ar (cancelaria a recuperação dele ou reiniciaria o ICE à toa).
+        if (generationId != _sessionManager.GenerationId)
+        {
+            return;
+        }
+
+        Console.Error.WriteLine($"[session] WebRTC: {state}");
         DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
         switch (state)
         {
@@ -1199,16 +1281,35 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
         }
     }
 
-    private async Task TeardownStreamSessionAsync()
+    /// <summary>
+    /// Limpeza de um stream específico: se o cliente já retomou e outro stream
+    /// está no ar, o atual não é tocado.
+    /// </summary>
+    private async Task TeardownStreamSessionAsync(IVideoStreamSession? expected)
     {
         await _sessionSwitchLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            await TeardownStreamSessionInternalAsync().ConfigureAwait(false);
+            if (expected is null || ReferenceEquals(expected, _activeStreamSession))
+            {
+                await TeardownStreamSessionInternalAsync().ConfigureAwait(false);
+            }
         }
         finally
         {
             _sessionSwitchLock.Release();
+        }
+
+        // Prazo de recuperação vencido ou acesso revogado: o cliente precisa saber
+        // já, para retomar. (Trocada por outro cliente, ele fica sabendo na
+        // próxima mensagem que mandar.)
+        if (expected is not null && _sessionManager.CurrentState == SessionState.Disconnected)
+        {
+            await SendAsyncJsonToActiveSocket(new
+            {
+                type = "session_state",
+                state = SessionState.Disconnected.ToString()
+            }).ConfigureAwait(false);
         }
     }
 
@@ -1255,7 +1356,7 @@ public sealed class SignalingWebSocketHandler : IAsyncDisposable
             }
         }
 
-        await TeardownStreamSessionAsync().ConfigureAwait(false);
+        await TeardownStreamSessionAsync(expected: null).ConfigureAwait(false);
         _sessionSwitchLock.Dispose();
         _socketSendLock.Dispose();
     }
