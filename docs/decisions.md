@@ -39,7 +39,9 @@
   - Os erros dizem o que houve: `SESSION_SUSPENDED` (retomar), `SESSION_REPLACED` (outro cliente assumiu; não insistir) e `UNAUTHORIZED` (token desconhecido; entrar com a chave salva). A chave só é apagada quando o `auth_response` a recusa.
   - O prazo do token conta só fora da transmissão; em `Connected` ele se renova.
   - O cliente tenta de novo com espera crescente (0,5 s a 5 s) até o PC voltar.
+  - Quem perdeu o lugar não o toma de volta sozinho. O agente lembra os últimos 32 tokens substituídos, por 8 h cada (o prazo do token), e responde `SESSION_REPLACED` a todos eles, não só ao último. Com outro aparelho transmitindo, `resume_session` com um token desconhecido (agente reiniciado, prazo vencido) recebe a mesma resposta; sem ninguém transmitindo continua `UNAUTHORIZED`, e o aparelho volta sozinho com a chave salva.
 - **Consequências:** Encerrar, revogar ou expirar continua definitivo. As mudanças de estado ficam em `sessoes.log`, na pasta das métricas, com o motivo e a memória do agente.
+- **Limites conhecidos:** Uma página que acabou de abrir não tem token e entra direto com a chave salva. Por isso, se o navegador descartar a aba de um aparelho que dormia e a recarregar, ele ainda assume a transmissão. Depois de um reinício do agente, o mesmo vale enquanto o outro aparelho conectou mas ainda não começou a transmitir.
 
 ## ADR-007: Memória Nativa do Codificador VP8
 - **Contexto:** O `CppSharp` guarda em um mapa estático cada `VpxFixedBuf` lido do codificador (dois por quadro) e nunca os remove. Em dias de uso o agente chegou a 5 GB; a coleta de lixo trazia tudo do disco e congelava o processo por 8 a 11 s, o que derrubava a sessão.
