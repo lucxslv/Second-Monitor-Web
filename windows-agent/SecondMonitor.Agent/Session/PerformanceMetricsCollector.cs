@@ -32,7 +32,10 @@ public sealed record StageMetricsSnapshot(
     [property: JsonPropertyName("jitterBufferMs")] double? JitterBufferMs = null,
     [property: JsonPropertyName("latencyMode")] string? LatencyMode = null,
     // Monitor e método da captura ("DISPLAY1 DXGI").
-    [property: JsonPropertyName("captureSource")] string? CaptureSource = null);
+    [property: JsonPropertyName("captureSource")] string? CaptureSource = null,
+    // agentMemoryMb é só o que está na RAM: um vazamento já paginado (5 GB num
+    // caso real) não aparecia nele. Este conta tudo o que o agente alocou.
+    [property: JsonPropertyName("agentPrivateMemoryMb")] double? AgentPrivateMemoryMb = null);
 
 public sealed class PerformanceMetricsCollector
 {
@@ -125,6 +128,9 @@ public sealed class PerformanceMetricsCollector
         return true;
     }
 
+    /// <summary>Pasta gravável dos registros (null = sem registro em disco).</summary>
+    public string? LogDirectory => _metricsLogDirectory;
+
     public void RecordServerFrame(
         double captureDurationMs,
         double encodeDurationMs,
@@ -189,7 +195,7 @@ public sealed class PerformanceMetricsCollector
             _changedFrameCount = 0;
             _windowStartUtc = nowUtc;
 
-            var (cpuPercent, memoryMb) = SampleProcessResources(nowUtc);
+            var (cpuPercent, memoryMb, privateMemoryMb) = SampleProcessResources(nowUtc);
             var client = _latestClientStats;
 
             snapshot = new StageMetricsSnapshot(
@@ -215,7 +221,8 @@ public sealed class PerformanceMetricsCollector
                 changedFps,
                 client?.JitterBufferMs,
                 client?.LatencyMode,
-                _captureSource);
+                _captureSource,
+                privateMemoryMb);
         }
 
         if (!string.IsNullOrWhiteSpace(_metricsLogDirectory))
@@ -260,7 +267,7 @@ public sealed class PerformanceMetricsCollector
         return snapshot;
     }
 
-    private (double CpuPercent, double MemoryMb) SampleProcessResources(DateTimeOffset nowUtc)
+    private (double CpuPercent, double MemoryMb, double PrivateMemoryMb) SampleProcessResources(DateTimeOffset nowUtc)
     {
         try
         {
@@ -278,11 +285,11 @@ public sealed class PerformanceMetricsCollector
             }
 
             double memoryMb = Math.Round(proc.WorkingSet64 / (1024.0 * 1024.0), 2);
-            return (cpuPercent, memoryMb);
+            return (cpuPercent, memoryMb, Math.Round(proc.PrivateMemorySize64 / (1024.0 * 1024.0), 2));
         }
         catch
         {
-            return (0.0, 0.0);
+            return (0.0, 0.0, 0.0);
         }
     }
 }
