@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Instala ou verifica o driver Parsec Virtual Display Adapter (UMDF2 IDD) para o SecondMonitor.Agent.
+    Instala ou verifica o driver Parsec Virtual Display Adapter (UMDF2 IDD) para o DualWeb.Agent.
 .DESCRIPTION
     Realiza o download e a instalacao automatizada do driver oficial assinado pela Parsec (WHQL),
     necessario para que o Windows 10/11 reconheca e crie monitores virtuais estendidos reais.
@@ -32,7 +32,7 @@ function Get-ParsecIddDevice {
 }
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host " SecondMonitor - Instalador do Driver de Monitor Virtual  " -ForegroundColor Cyan
+Write-Host " DualWeb - Instalador do Driver de Monitor Virtual  " -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
 # 1. Verificacao de dispositivo existente
@@ -143,7 +143,7 @@ if ($foundDevice) {
     Write-Host " [SUCESSO] Driver Parsec VDD instalado e ativo no sistema!" -ForegroundColor Green
     Write-Host "==========================================================" -ForegroundColor Green
     $foundDevice | Format-Table Status, Class, FriendlyName, InstanceId -AutoSize
-    Write-Host "O SecondMonitor.Agent agora criara o segundo monitor virtual automaticamente." -ForegroundColor White
+    Write-Host "O DualWeb.Agent agora criara o segundo monitor virtual automaticamente." -ForegroundColor White
     exit 0
 } else {
     Write-Host ""

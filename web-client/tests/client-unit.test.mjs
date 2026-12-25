@@ -315,6 +315,28 @@ test('buildAuthPayload and pairedToken storage helpers handle persistent pairing
   assert.equal(loadPairedToken(fakeStorage), null);
 });
 
+test('a chave salva com o nome antigo do app continua valendo e é apagada junto', async () => {
+  const { savePairedToken, loadPairedToken, clearPairedToken, LEGACY_PAIRED_TOKEN_STORAGE_KEY } =
+    await import('../src/session-builder.js');
+  const dados = new Map([[LEGACY_PAIRED_TOKEN_STORAGE_KEY, 'chave-antiga']]);
+  const storage = {
+    getItem: (k) => dados.get(k) ?? null,
+    setItem: (k, v) => dados.set(k, String(v)),
+    removeItem: (k) => dados.delete(k)
+  };
+
+  assert.equal(LEGACY_PAIRED_TOKEN_STORAGE_KEY, 'second_monitor_paired_token');
+  assert.equal(loadPairedToken(storage), 'chave-antiga');
+
+  savePairedToken('chave-nova', storage);
+  assert.equal(loadPairedToken(storage), 'chave-nova');
+  assert.equal(dados.has(LEGACY_PAIRED_TOKEN_STORAGE_KEY), false);
+
+  dados.set(LEGACY_PAIRED_TOKEN_STORAGE_KEY, 'chave-antiga');
+  clearPairedToken(storage);
+  assert.equal(loadPairedToken(storage), null);
+});
+
 test('normalizeIceCandidate adds candidate: prefix if missing and preserves W3C fields', () => {
   assert.equal(normalizeIceCandidate(null), null);
   assert.equal(normalizeIceCandidate({ candidate: '' }), null);

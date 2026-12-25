@@ -22,7 +22,7 @@ Solução modular para transformar um Chromebook (ou qualquer dispositivo com na
   - [2026-10-16-m5-network-optimization.md](docs/superpowers/plans/2026-10-16-m5-network-optimization.md)
   - [2026-10-16-m6-distribution-user-experience.md](docs/superpowers/plans/2026-10-16-m6-distribution-user-experience.md)
   - [2026-10-18-tauri-desktop-host-installer.md](docs/superpowers/plans/2026-10-18-tauri-desktop-host-installer.md)
-2. **Agente Windows (`windows-agent/SecondMonitor.Agent`):**
+2. **Agente Windows (`windows-agent/DualWeb.Agent`):**
    - Captura de tela modular (`IScreenCaptureSource`, `DxgiScreenCapture` / `GdiScreenCapture`) com `ArrayPool<byte>`, enumeração real de monitores e renderização do cursor.
    - Disciplina estrita de ociosidade: nenhuma rotina de captura ou codificação é executada fora dos estados `Negotiating`, `Connected` ou `Recovering`.
    - Codificação de vídeo **VP8** e pilha WebRTC via `SIPSorcery` atuando sempre como **Ofertante SDP (Offerer)**.
@@ -51,7 +51,7 @@ Solução modular para transformar um Chromebook (ou qualquer dispositivo com na
 ### Entregáveis Implementados nos M3 e M4 (Monitor Virtual IDD e Integração da Tela Virtual)
 1. **Multi-Backend IDD Driver Adapters (`IVirtualDisplayDriverAdapter`):**
    - `ParsecVddDriverAdapter`: Integração via IOCTL nativo (`DeviceIoControl`) com driver assinado UMDF2 IDD (`SetupDiGetClassDevsW` em GUID `{00b41627-04c4-429e-a26e-0265cf50c8fa}`).
-   - `CustomIddPipeDriverAdapter`: Controle IPC via Named Pipe (`\\.\pipe\SecondMonitorIddControl`) para o driver de referência próprio.
+   - `CustomIddPipeDriverAdapter`: Controle IPC via Named Pipe (`\\.\pipe\DualWebIddControl`) para o driver de referência próprio.
    - `CompositeVirtualDisplayAdapter`: Sondagem automática e seleção dinâmica do primeiro driver disponível com fallback seguro.
 2. **Configuração de Topologia Estendida Win32 (`Win32DisplayTopologyConfigurator`):**
    - Posicionamento da tela virtual estendida à Direita (`BoundsX = Primary.X + Primary.Width`) ou à Esquerda (`BoundsX = Primary.X - Width`) do monitor primário.
@@ -85,23 +85,23 @@ Solução modular para transformar um Chromebook (ou qualquer dispositivo com na
 
 ### Entregáveis Implementados no M6 (Distribuição, Auto-Start, Pareamento Persistente e Experiência Final)
 1. **Inicialização Automática e Modo Silencioso (`IAutoStartManager` & `WindowVisibilityController`):**
-   - Gerenciamento de auto-start no Windows Registro (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\SecondMonitorAgent`) via CLI sem elevação de privilégios (`--autostart enable/disable/status`).
+   - Gerenciamento de auto-start no Windows Registro (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\DualWebAgent`) via CLI sem elevação de privilégios (`--autostart enable/disable/status`).
    - Modo silencioso `--minimized` que oculta a janela de console via Win32 `ShowWindow(GetConsoleWindow(), SW_HIDE)` ao iniciar com o Windows.
 2. **Pareamento Persistente com Hashing Criptográfico (`PairedDeviceStore`):**
-   - Armazenamento de dispositivos autorizados em `%APPDATA%\SecondMonitorAgent\paired_devices.json` com digests SHA-256 (sem segredos em texto puro).
+   - Armazenamento de dispositivos autorizados em `%APPDATA%\DualWebAgent\paired_devices.json` com digests SHA-256 (sem segredos em texto puro).
    - Suporte a autenticação dual: PIN temporário de uso único ou `pairedToken` persistente com expiração configurável (padrão: 30 dias).
    - Revogação instantânea de todos os dispositivos pareados via comando de console `[R]`.
 3. **Encerramento Seguro e Liberação Garantida de Recursos (`GracefulShutdownCoordinator`):**
    - P/Invoke Win32 `SetConsoleCtrlHandler` capturando `CTRL_C_EVENT`, `CTRL_CLOSE_EVENT`, `CTRL_LOGOFF_EVENT` e `CTRL_SHUTDOWN_EVENT`.
    - Garantia de desmontagem do monitor virtual IDD (`ReleaseActiveVirtualDisplayAsync`) com timeout de 2000 ms e liberação atômica de todas as teclas e cliques retidos no Windows desktop.
 4. **Diagnóstico Pré-Voo (`AgentSetupDiagnostics`):**
-   - Verificação automática de portas, regras de Firewall do Windows, driver IDD e captura gráfica primária via CLI `SecondMonitor.Agent.exe --check-setup` e rota HTTP `/api/setup-status`.
+   - Verificação automática de portas, regras de Firewall do Windows, driver IDD e captura gráfica primária via CLI `DualWeb.Agent.exe --check-setup` e rota HTTP `/api/setup-status`.
 5. **Experiência do Cliente Web para Chromebook (`web-client/`):**
    - Opção *"Lembrar este Chromebook"* para reconexão imediata pós-boot sem digitação de novo PIN.
    - Banner visual de desconexão/recuperação quando o Agente Windows entra em suspensão.
    - Suporte à tecla <kbd>F4</kbd> para alternância de tela cheia nativa do ChromeOS e modal com guia de atalhos e captura de mouse (*Pointer Lock*).
 6. **Scripts de Instalação, Empacotamento e Manual do Usuário:**
-   - Script de empacotamento completo `scripts/publish-agent.ps1` gerando `dist/SecondMonitor-Windows-x64/`.
+   - Script de empacotamento completo `scripts/publish-agent.ps1` gerando `dist/DualWeb-Windows-x64/`.
    - Script de configuração em 1 clique `scripts/setup.ps1` com firewall, inicialização automática e atalho na Área de Trabalho.
    - Guia completo do usuário em português em [docs/MANUAL_USUARIO.md](docs/MANUAL_USUARIO.md).
 
@@ -118,7 +118,7 @@ O `desktop-host/` contém o painel desktop nativo que substitui o console do Age
   1. Conta gratuita em [dash.cloudflare.com](https://dash.cloudflare.com) → **Realtime → TURN → Create key** (grátis até 1.000 GB/mês).
   2. No painel do host, aba **Remoto** → cole **Key ID** e **API token** → *Salvar TURN* (o agente reinicia com a config aplicada).
   3. Sem TURN, o cliente web mostra explicitamente que o P2P falhou em vez de uma tela preta; com TURN ativo, o vídeo chega via relay (latência um pouco maior que P2P direto).
-- **Blindagem anti-órfãos**: o `SecondMonitor.Agent.exe` roda invisível (`CREATE_NO_WINDOW`) dentro de um Win32 Job Object com `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` — se o app for morto no Gerenciador de Tarefas, o kernel encerra o agente e libera a porta 5000.
+- **Blindagem anti-órfãos**: o `DualWeb.Agent.exe` roda invisível (`CREATE_NO_WINDOW`) dentro de um Win32 Job Object com `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` — se o app for morto no Gerenciador de Tarefas, o kernel encerra o agente e libera a porta 5000.
 - **"Iniciar com o Windows"** (registro Run) e **instalação do driver virtual com UAC** sem congelar a interface.
 
 ### Gerar o instalador oficial (NSIS `.exe` + MSI)
@@ -127,21 +127,21 @@ O `desktop-host/` contém o painel desktop nativo que substitui o console do Age
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
-Gera `dist/installer/SecondMonitor-Setup.exe` (e `.msi`) empacotando o agente .NET 8 **self-contained**, a interface web, o driver virtual e o `cloudflared` — pronto para qualquer Windows 10/11 x64, sem pré-requisitos.
+Gera `dist/installer/DualWeb-Setup.exe` (e `.msi`) empacotando o agente .NET 8 **self-contained**, a interface web, o driver virtual e o `cloudflared` — pronto para qualquer Windows 10/11 x64, sem pré-requisitos.
 
 ### Desenvolvimento do desktop-host
 
 ```powershell
 cd desktop-host\src-tauri
 cargo test   # 14 testes de integração (Job Object, túnel, ring buffer, portas)
-cargo run    # painel em modo dev (usa o agente de dist/SecondMonitor-Windows-x64)
+cargo run    # painel em modo dev (usa o agente de dist/DualWeb-Windows-x64)
 ```
 
 ### Testes automatizados completos
 
 ```powershell
 $env:DOTNET_ROOT="$env:USERPROFILE\.dotnet"; $env:PATH="$env:USERPROFILE\.dotnet;$env:PATH"
-dotnet test SecondMonitor.sln                                # 166 testes (.NET)
+dotnet test DualWeb.sln                                # 166 testes (.NET)
 node --test web-client/tests/client-unit.test.mjs            # 12 testes (Node)
 cargo test --manifest-path desktop-host\src-tauri\Cargo.toml # 14 testes (Rust)
 ```
@@ -160,12 +160,12 @@ Na raiz do repositório, execute:
 ```powershell
 $env:DOTNET_ROOT="$env:USERPROFILE\.dotnet"
 $env:PATH="$env:USERPROFILE\.dotnet;$env:PATH"
-dotnet run --project windows-agent/SecondMonitor.Agent/SecondMonitor.Agent.csproj
+dotnet run --project windows-agent/DualWeb.Agent/DualWeb.Agent.csproj
 ```
 
 Ou execute a verificação de diagnóstico:
 ```powershell
-dotnet run --project windows-agent/SecondMonitor.Agent/SecondMonitor.Agent.csproj -- --check-setup
+dotnet run --project windows-agent/DualWeb.Agent/DualWeb.Agent.csproj -- --check-setup
 ```
 
 Comandos interativos no console do Agente:
@@ -183,7 +183,7 @@ Comandos interativos no console do Agente:
 # Suíte .NET (xUnit — Unidade + Integração + Longevidade — 112 testes)
 $env:DOTNET_ROOT="$env:USERPROFILE\.dotnet"
 $env:PATH="$env:USERPROFILE\.dotnet;$env:PATH"
-dotnet test SecondMonitor.sln
+dotnet test DualWeb.sln
 
 # Suíte Cliente Web (Node.js Test Runner — 8 testes)
 node --test web-client/tests/client-unit.test.mjs

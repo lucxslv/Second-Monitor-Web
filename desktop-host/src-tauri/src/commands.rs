@@ -250,7 +250,7 @@ fn get_status_blocking(app: AppHandle) -> StatusPayload {
     let port_conflict = (!running && !job::is_port_available(port)).then(|| {
         format!(
             "A porta {port} está em uso por outro programa — feche a instância \
-             anterior do Second Monitor (ou do Agente) antes de iniciar."
+             anterior do DualWeb (ou do Agente) antes de iniciar."
         )
     });
 

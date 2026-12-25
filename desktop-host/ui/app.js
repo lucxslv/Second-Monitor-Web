@@ -1,4 +1,4 @@
-// Second Monitor Desktop — painel de controle
+// DualWeb Desktop — painel de controle
 // Conecta aos comandos IPC do backend Rust (Task 4) com polling de status.
 
 (function () {

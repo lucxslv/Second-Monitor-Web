@@ -1,6 +1,6 @@
 # Manual do Usuário — Segundo Monitor Virtual via Navegador (Chromebook)
 
-Este guia prático explica como instalar, configurar e utilizar o **Second Monitor Web**, permitindo transformar seu Chromebook em um segundo monitor virtual estendido para o seu computador com Windows 11, sem necessidade de instalar aplicativos nativos no Chromebook.
+Este guia prático explica como instalar, configurar e utilizar o **DualWeb**, permitindo transformar seu Chromebook em um segundo monitor virtual estendido para o seu computador com Windows 11, sem necessidade de instalar aplicativos nativos no Chromebook.
 
 ---
 
@@ -29,7 +29,7 @@ Este guia prático explica como instalar, configurar e utilizar o **Second Monit
 
 ## 3. Instalação Rápida no Windows (1 Clique)
 
-1. Baixe ou acesse a pasta do **SecondMonitor**.
+1. Baixe ou acesse a pasta do **DualWeb**.
 2. Abra o PowerShell como **Administrador** e execute:
    ```powershell
    powershell.exe -ExecutionPolicy Bypass -File scripts\setup.ps1
@@ -38,7 +38,7 @@ Este guia prático explica como instalar, configurar e utilizar o **Second Monit
    - Configuração de regra no Firewall do Windows na porta 5000.
    - Ativação do Auto-Start no boot do Windows (`--autostart enable`).
    - Verificação e instalação do driver de monitor virtual IDD (Parsec VDD).
-   - Criação de um atalho amigável *"Second Monitor Agent"* na sua Área de Trabalho.
+   - Criação de um atalho amigável *"DualWeb Agent"* na sua Área de Trabalho.
    - Teste de diagnóstico pré-voo (`--check-setup`).
 
 ---
@@ -46,11 +46,11 @@ Este guia prático explica como instalar, configurar e utilizar o **Second Monit
 ## 4. Como Conectar o Chromebook pela Primeira Vez
 
 1. **Inicie o Agente no Windows:**
-   - Dê um duplo clique no atalho da Área de Trabalho ou execute `SecondMonitor.Agent.exe`.
+   - Dê um duplo clique no atalho da Área de Trabalho ou execute `DualWeb.Agent.exe`.
    - O console exibirá:
      ```text
      ==========================================================
-      SecondMonitor.Agent Ready
+      DualWeb.Agent Ready
       URLs LAN : http://192.168.1.15:5000
       PIN One-Time (expira em 10 min): 482910
       Monitor Virtual IDD: Parsec VDD (Disponível=True)
@@ -117,19 +117,19 @@ A página só para de tentar quando você clica em **Encerrar**, quando o acesso
 
 ## 7. Comandos da Linha de Comando (CLI)
 
-O executável `SecondMonitor.Agent.exe` suporta os seguintes parâmetros:
+O executável `DualWeb.Agent.exe` suporta os seguintes parâmetros:
 
-- `SecondMonitor.Agent.exe --autostart enable`  
+- `DualWeb.Agent.exe --autostart enable`  
   *Ativa a inicialização automática no boot do Windows (HKCU).*
-- `SecondMonitor.Agent.exe --autostart disable`  
+- `DualWeb.Agent.exe --autostart disable`  
   *Desativa a inicialização automática no boot do Windows.*
-- `SecondMonitor.Agent.exe --autostart status`  
+- `DualWeb.Agent.exe --autostart status`  
   *Exibe se a inicialização automática está habilitada e qual comando está registrado.*
-- `SecondMonitor.Agent.exe --minimized`  
+- `DualWeb.Agent.exe --minimized`  
   *Inicia o agente de forma oculta/silenciosa em segundo plano sem janela de console.*
-- `SecondMonitor.Agent.exe --check-setup`  
+- `DualWeb.Agent.exe --check-setup`  
   *Executa o diagnóstico pré-voo checando portas, firewall, driver IDD e captura gráfica.*
-- `SecondMonitor.Agent.exe --port 5001`  
+- `DualWeb.Agent.exe --port 5001`  
   *Inicia o servidor HTTP em uma porta personalizada (padrão: 5000).*
 
 ---
@@ -150,7 +150,7 @@ Quando o agente estiver em execução no modo interativo, basta pressionar as te
 
 ### A página não carrega no navegador do Chromebook
 1. Certifique-se de que o computador com Windows e o Chromebook estão na mesma rede Wi-Fi.
-2. No Windows, execute `SecondMonitor.Agent.exe --check-setup` para verificar se a regra de Firewall está ativa. Se não estiver, execute `scripts\setup.ps1` como Administrador.
+2. No Windows, execute `DualWeb.Agent.exe --check-setup` para verificar se a regra de Firewall está ativa. Se não estiver, execute `scripts\setup.ps1` como Administrador.
 3. Teste abrir no próprio Windows a URL `http://localhost:5000/api/health`.
 
 ### A tela fica preta ou não estende a área de trabalho
@@ -163,7 +163,7 @@ Pode. Sem nenhum monitor ligado, o Windows passa a desenhar a tela só umas 11 v
 Isso usa o driver `Parsec VDD`. Sem ele, o Chromebook mostra um aviso pedindo para ligar o monitor do PC.
 
 ### A conexão cai com frequência
-O motivo de cada queda fica em `sessoes.log`, na pasta de registros do agente (`%LOCALAPPDATA%\SecondMonitorAgent\logs`), com a hora e a memória que o agente usava. Uma linha `[vigia] o agente ficou X s parado` indica que o PC travou, não a rede.
+O motivo de cada queda fica em `sessoes.log`, na pasta de registros do agente (`%LOCALAPPDATA%\DualWebAgent\logs`), com a hora e a memória que o agente usava. Uma linha `[vigia] o agente ficou X s parado` indica que o PC travou, não a rede.
 
 ### O mouse parou de responder ou ficou preso
 1. Pressione `Esc` no Chromebook para soltar o ponteiro do mouse.

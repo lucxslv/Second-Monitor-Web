@@ -5,7 +5,7 @@
 #include <IddCx.h>
 #include <cstdint>
 
-namespace SecondMonitor::Idd
+namespace DualWeb::Idd
 {
     struct TargetMode
     {
@@ -14,7 +14,7 @@ namespace SecondMonitor::Idd
         uint32_t RefreshRateHz;
     };
 
-    // Modos nativos suportados pelo monitor virtual SecondMonitor IDD (16:9 e 16:10 para Chromebooks)
+    // Modos nativos suportados pelo monitor virtual DualWeb IDD (16:9 e 16:10 para Chromebooks)
     constexpr TargetMode SupportedModes[] = {
         { 1280,  720, 30 },
         { 1280,  720, 60 },
@@ -25,7 +25,7 @@ namespace SecondMonitor::Idd
         { 1920, 1200, 60 }
     };
 
-    constexpr const wchar_t* ControlPipeName = L"\\\\.\\pipe\\SecondMonitorIddControl";
+    constexpr const wchar_t* ControlPipeName = L"\\\\.\\pipe\\DualWebIddControl";
 
     struct AdapterContext
     {
@@ -38,12 +38,12 @@ namespace SecondMonitor::Idd
 
     WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(AdapterContext, GetAdapterContext);
 
-    EVT_WDF_DRIVER_DEVICE_ADD SecondMonitorEvtDeviceAdd;
-    EVT_IDD_CX_ADAPTER_INIT_FINISHED SecondMonitorEvtAdapterInitFinished;
-    EVT_IDD_CX_ADAPTER_COMMIT_MODES SecondMonitorEvtAdapterCommitModes;
-    EVT_IDD_CX_PARSE_MONITOR_DESCRIPTION SecondMonitorEvtParseMonitorDescription;
-    EVT_IDD_CX_MONITOR_GET_DEFAULT_DESCRIPTION_MODES SecondMonitorEvtMonitorGetDefaultModes;
-    EVT_IDD_CX_MONITOR_QUERY_TARGET_MODES SecondMonitorEvtMonitorQueryTargetModes;
-    EVT_IDD_CX_MONITOR_ASSIGN_SWAPCHAIN SecondMonitorEvtMonitorAssignSwapChain;
-    EVT_IDD_CX_MONITOR_UNASSIGN_SWAPCHAIN SecondMonitorEvtMonitorUnassignSwapChain;
+    EVT_WDF_DRIVER_DEVICE_ADD DualWebEvtDeviceAdd;
+    EVT_IDD_CX_ADAPTER_INIT_FINISHED DualWebEvtAdapterInitFinished;
+    EVT_IDD_CX_ADAPTER_COMMIT_MODES DualWebEvtAdapterCommitModes;
+    EVT_IDD_CX_PARSE_MONITOR_DESCRIPTION DualWebEvtParseMonitorDescription;
+    EVT_IDD_CX_MONITOR_GET_DEFAULT_DESCRIPTION_MODES DualWebEvtMonitorGetDefaultModes;
+    EVT_IDD_CX_MONITOR_QUERY_TARGET_MODES DualWebEvtMonitorQueryTargetModes;
+    EVT_IDD_CX_MONITOR_ASSIGN_SWAPCHAIN DualWebEvtMonitorAssignSwapChain;
+    EVT_IDD_CX_MONITOR_UNASSIGN_SWAPCHAIN DualWebEvtMonitorUnassignSwapChain;
 }

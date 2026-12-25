@@ -92,7 +92,9 @@ export function determineIceTransportPolicy(offerMsg = {}, basePolicy = 'all') {
   return basePolicy || 'all';
 }
 
-export const PAIRED_TOKEN_STORAGE_KEY = 'second_monitor_paired_token';
+export const PAIRED_TOKEN_STORAGE_KEY = 'dualweb_paired_token';
+// Nome usado até a 1.0.11: ainda é lido para o aparelho já pareado não pedir PIN.
+export const LEGACY_PAIRED_TOKEN_STORAGE_KEY = 'second_monitor_paired_token';
 
 /**
  * Constrói payload de autenticação suportando tanto PIN de uso único quanto pairedToken persistente.
@@ -127,6 +129,7 @@ export function savePairedToken(token, storage = null) {
   if (!s || !token) return false;
   try {
     s.setItem(PAIRED_TOKEN_STORAGE_KEY, String(token).trim());
+    s.removeItem(LEGACY_PAIRED_TOKEN_STORAGE_KEY);
     return true;
   } catch {
     return false;
@@ -140,7 +143,7 @@ export function loadPairedToken(storage = null) {
   const s = getSafeStorage(storage);
   if (!s) return null;
   try {
-    return s.getItem(PAIRED_TOKEN_STORAGE_KEY) || null;
+    return s.getItem(PAIRED_TOKEN_STORAGE_KEY) || s.getItem(LEGACY_PAIRED_TOKEN_STORAGE_KEY) || null;
   } catch {
     return null;
   }
@@ -154,6 +157,7 @@ export function clearPairedToken(storage = null) {
   if (!s) return false;
   try {
     s.removeItem(PAIRED_TOKEN_STORAGE_KEY);
+    s.removeItem(LEGACY_PAIRED_TOKEN_STORAGE_KEY);
     return true;
   } catch {
     return false;

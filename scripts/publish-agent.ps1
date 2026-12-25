@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    Compila e empacota o SecondMonitor.Agent para distribuição no Windows x64.
+    Compila e empacota o DualWeb.Agent para distribuição no Windows x64.
 .DESCRIPTION
-    Compila o projeto C# SecondMonitor.Agent em modo Release para win-x64,
+    Compila o projeto C# DualWeb.Agent em modo Release para win-x64,
     copia a interface Web estática (web-client), os scripts de driver IDD
-    e gera a pasta completa pronta para uso em dist/SecondMonitor-Windows-x64.
+    e gera a pasta completa pronta para uso em dist/DualWeb-Windows-x64.
 #>
 [CmdletBinding()]
 param(
@@ -17,12 +17,12 @@ $ErrorActionPreference = "Stop"
 
 $repoRoot = (Resolve-Path "$PSScriptRoot\..").Path
 if ([string]::IsNullOrWhiteSpace($OutputDir)) {
-    $targetDist = [System.IO.Path]::Combine($repoRoot, "dist", "SecondMonitor-Windows-x64")
+    $targetDist = [System.IO.Path]::Combine($repoRoot, "dist", "DualWeb-Windows-x64")
 } else {
     $targetDist = [System.IO.Path]::GetFullPath($OutputDir)
 }
 
-$projectPath = "$repoRoot\windows-agent\SecondMonitor.Agent\SecondMonitor.Agent.csproj"
+$projectPath = "$repoRoot\windows-agent\DualWeb.Agent\DualWeb.Agent.csproj"
 
 if (Test-Path $targetDist) {
     Write-Host "[1/5] Limpando diretório de distribuição anterior: $targetDist" -ForegroundColor Yellow
@@ -41,7 +41,7 @@ $dotnetCmd = if ($env:DOTNET_ROOT -and (Test-Path "$env:DOTNET_ROOT\dotnet.exe")
 $selfContainedArg = if ($SelfContained) { "true" } else { "false" }
 & $dotnetCmd publish $projectPath -c $Configuration -r win-x64 --self-contained $selfContainedArg -o $targetDist
 if ($LASTEXITCODE -ne 0) {
-    throw "Falha na compilação do SecondMonitor.Agent com código de saída $LASTEXITCODE."
+    throw "Falha na compilação do DualWeb.Agent com código de saída $LASTEXITCODE."
 }
 
 Write-Host "[3/5] Copiando arquivos estáticos do cliente web (web-client)..." -ForegroundColor Yellow
@@ -67,16 +67,16 @@ if (Test-Path "$repoRoot\docs\MANUAL_USUARIO.md") {
 
 $runBatContent = @"
 @echo off
-title Second Monitor Agent
+title DualWeb Agent
 cd /d "%~dp0"
 if not defined DOTNET_ROOT (
     if exist "%USERPROFILE%\.dotnet\dotnet.exe" set "DOTNET_ROOT=%USERPROFILE%\.dotnet"
 )
 if defined DOTNET_ROOT set "PATH=%DOTNET_ROOT%;%PATH%"
 echo ===================================================
-echo   Iniciando Second Monitor Agent (Windows x64)...
+echo   Iniciando DualWeb Agent (Windows x64)...
 echo ===================================================
-SecondMonitor.Agent.exe
+DualWeb.Agent.exe
 pause
 "@
 Set-Content -Path "$targetDist\run-agent.bat" -Value $runBatContent -Encoding ASCII

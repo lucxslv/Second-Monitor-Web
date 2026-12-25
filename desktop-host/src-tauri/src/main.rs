@@ -1,4 +1,4 @@
-// Second Monitor Desktop Host — Tauri v2
+// DualWeb Desktop Host — Tauri v2
 // Entrada binaria fina; toda a logica vive na crate de biblioteca.
 //
 // GUI subsystem SEMPRE (debug incluso): app de bandeja/painel nunca abre
@@ -7,5 +7,5 @@
 #![windows_subsystem = "windows"]
 
 fn main() {
-    second_monitor_desktop_host::run()
+    dualweb_desktop_host::run()
 }
