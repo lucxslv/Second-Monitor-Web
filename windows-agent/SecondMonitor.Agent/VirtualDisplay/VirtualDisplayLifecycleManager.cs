@@ -1,6 +1,7 @@
 using SecondMonitor.Agent.Capture;
 using SecondMonitor.Agent.Configuration;
 using SecondMonitor.Agent.Session;
+using SecondMonitor.Agent.Streaming;
 
 namespace SecondMonitor.Agent.VirtualDisplay;
 
@@ -326,21 +327,25 @@ public sealed class VirtualDisplayLifecycleManager : IVirtualDisplayController
     }
 
     /// <summary>
-    /// Põe o monitor virtual no lugar do monitor desligado, com a resolução que
-    /// ele tinha: as janelas ficam do mesmo tamanho e o vídeo, que já foi
-    /// negociado, mantém a proporção.
+    /// Põe o monitor virtual no lugar do monitor desligado, no tamanho do vídeo
+    /// da sessão: a tela do cliente passa a ser a única, e cada pixel do Windows
+    /// vira um pixel do vídeo. Antes copiava a resolução do monitor desligado, e
+    /// 1920x1080 encolhido em 1366x768 deixava o texto minúsculo no Chromebook.
+    /// A conta é a mesma do vídeo já negociado, então a proporção não muda.
     /// </summary>
     private async Task<VirtualDisplayActivationResult> CoverPcMonitorAsync(VirtualDisplaySessionRequest request, CancellationToken ct)
     {
         IReadOnlyList<DisplayInfo> displays = _captureSource.GetAvailableDisplays();
         DisplayInfo? empty = displays.FirstOrDefault(d => d.IsPrimary) ?? displays.FirstOrDefault();
+        var (width, height) = VideoFrameGeometry.FitToSource(
+            request.Width, request.Height, empty?.Width ?? 0, empty?.Height ?? 0);
         VirtualDisplayActivationResult result;
         try
         {
             result = await PlugAsync(
                 request,
-                empty?.Width ?? request.Width,
-                empty?.Height ?? request.Height,
+                width,
+                height,
                 pcWithoutMonitor: true,
                 ct).ConfigureAwait(false);
         }

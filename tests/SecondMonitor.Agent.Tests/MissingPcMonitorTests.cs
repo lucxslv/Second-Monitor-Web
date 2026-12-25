@@ -123,12 +123,12 @@ public sealed class MissingPcMonitorTests
         }
 
         /// <summary>Abre a transmissão até "conectado", em "Estender" ou "Duplicar".</summary>
-        public async Task<VirtualDisplayActivationResult> StartStreamAsync(bool extend = false)
+        public async Task<VirtualDisplayActivationResult> StartStreamAsync(bool extend = false, int width = 1366, int height = 768)
         {
             var result = await Lifecycle.AcquireForSessionAsync(
-                new VirtualDisplaySessionRequest(extend, 0, 1366, 768, 60, VirtualDisplayPlacement.Right),
+                new VirtualDisplaySessionRequest(extend, 0, width, height, 60, VirtualDisplayPlacement.Right),
                 CancellationToken.None);
-            var lease = await Sessions.BeginNegotiationAsync(_token, result.TargetDisplayIndex, 1366, 768, 60, Now);
+            var lease = await Sessions.BeginNegotiationAsync(_token, result.TargetDisplayIndex, width, height, 60, Now);
             await Sessions.MarkConnectedAsync(lease.GenerationId);
             return result;
         }
@@ -156,19 +156,23 @@ public sealed class MissingPcMonitorTests
 
     // ---------- "Duplicar" com a TV desligada no meio ----------
 
-    [Fact]
-    public async Task TvTurnedOff_VirtualDisplayBecomesTheOnlyScreenWithTheSameSize()
+    [Theory]
+    [InlineData(1366, 768, 1366, 768)]    // tela do Chromebook: texto em tamanho normal
+    [InlineData(1920, 1080, 1920, 1080)]  // quem escolheu Full HD continua com Full HD
+    [InlineData(2256, 1504, 1920, 1080)]  // nunca maior que o monitor do PC, e na proporção dele
+    public async Task TvTurnedOff_VirtualDisplayBecomesTheOnlyScreenWithTheStreamSize(
+        int requestedWidth, int requestedHeight, int width, int height)
     {
         var pc = new FakePc();
         await using var agent = await Agent.CreateAsync(pc);
-        Assert.False((await agent.StartStreamAsync()).IsVirtualDisplayActive);
+        Assert.False((await agent.StartStreamAsync(width: requestedWidth, height: requestedHeight)).IsVirtualDisplayActive);
         Assert.Empty(await agent.CheckAsync(20));
 
         pc.TvOn = false;
         Assert.Equal([PcMonitorChange.Covered], await agent.CheckAsync(20));
 
         var screen = Assert.Single(pc.GetAvailableDisplays());
-        Assert.Equal((Virtual, 1920, 1080, true), (screen.Name, screen.Width, screen.Height, screen.IsPrimary));
+        Assert.Equal((Virtual, width, height, true), (screen.Name, screen.Width, screen.Height, screen.IsPrimary));
     }
 
     [Fact]
@@ -306,7 +310,7 @@ public sealed class MissingPcMonitorTests
 
         Assert.True(started.IsVirtualDisplayActive);
         Assert.Contains("desligado", started.StatusMessage);
-        Assert.Equal((Virtual, 1920, 1080), (started.VirtualDisplayInfo!.Name, started.VirtualDisplayInfo.Width, started.VirtualDisplayInfo.Height));
+        Assert.Equal((Virtual, 1366, 768), (started.VirtualDisplayInfo!.Name, started.VirtualDisplayInfo.Width, started.VirtualDisplayInfo.Height));
         Assert.Equal(Assert.Single(pc.GetAvailableDisplays()).Index, started.TargetDisplayIndex);
 
         pc.TvOn = true;

@@ -158,7 +158,7 @@ Quando o agente estiver em execução no modo interativo, basta pressionar as te
 2. Caso o driver não esteja instalado, o agente operará no modo de espelhamento do monitor principal.
 
 ### Posso desligar a TV ou o monitor do PC durante a transmissão?
-Pode. Sem nenhum monitor ligado, o Windows passa a desenhar a tela só umas 11 vezes por segundo, e a imagem ficaria lenta em qualquer aparelho. O agente percebe isso em cerca de 1 segundo e passa a transmissão para o monitor virtual, com a mesma resolução. Quando o monitor do PC é ligado de novo, a transmissão volta para ele.
+Pode. Sem nenhum monitor ligado, o Windows passa a desenhar a tela só umas 11 vezes por segundo, e a imagem ficaria lenta em qualquer aparelho. O agente percebe isso em cerca de 1 segundo e passa a transmissão para o monitor virtual, na **Resolução da transmissão** escolhida no painel (por padrão, a que melhor cabe na tela do Chromebook). Assim o texto fica em tamanho normal, sem mexer na resolução do Windows. Quando o monitor do PC é ligado de novo, a transmissão volta para ele, com a resolução dele.
 
 Isso usa o driver `Parsec VDD`. Sem ele, o Chromebook mostra um aviso pedindo para ligar o monitor do PC.
 
