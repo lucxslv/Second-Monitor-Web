@@ -32,10 +32,10 @@
 ### Task 1: Provedor de Credenciais STUN/TURN (`TurnCredentialsProvider`) e Configuração
 
 **Files:**
-- Modify: `windows-agent/SecondMonitor.Agent/Configuration/AgentOptions.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Networking/ITurnCredentialsProvider.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Networking/TurnCredentialsProvider.cs`
-- Create: `tests/SecondMonitor.Agent.Tests/TurnCredentialsProviderTests.cs`
+- Modify: `windows-agent/DualWeb.Agent/Configuration/AgentOptions.cs`
+- Create: `windows-agent/DualWeb.Agent/Networking/ITurnCredentialsProvider.cs`
+- Create: `windows-agent/DualWeb.Agent/Networking/TurnCredentialsProvider.cs`
+- Create: `tests/DualWeb.Agent.Tests/TurnCredentialsProviderTests.cs`
 
 - [ ] **Step 1: Escrever teste com falha (RED) para `TurnCredentialsProvider`**
   - Criar `TurnCredentialsProviderTests.cs` cobrindo:
@@ -45,13 +45,13 @@
     - Sanitização correta e proteção do segredo compartilhado (nunca expor `TurnSharedSecret` na lista pública para o cliente web);
     - Manipulação segura de tokens com caracteres especiais (Review Focus #5).
 - [ ] **Step 2: Executar teste para confirmar falha de compilação/execução**
-  - `$env:DOTNET_ROOT="C:\Users\lucas\.dotnet"; $env:PATH="C:\Users\lucas\.dotnet;$env:PATH"; dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --filter "FullyQualifiedName~TurnCredentialsProviderTests"`
+  - `$env:DOTNET_ROOT="C:\Users\lucas\.dotnet"; $env:PATH="C:\Users\lucas\.dotnet;$env:PATH"; dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --filter "FullyQualifiedName~TurnCredentialsProviderTests"`
 - [ ] **Step 3: Implementar `AgentOptions` atualizado e `TurnCredentialsProvider`**
   - Atualizar `AgentOptions.cs` com campos `StunServers`, `TurnServerUrl`, `TurnUsername`, `TurnCredential`, `TurnSharedSecret`, `TurnCredentialTtlSeconds`;
   - Implementar interface `ITurnCredentialsProvider` e classe selada `TurnCredentialsProvider` com criptografia `HMACSHA1` padrão do .NET;
   - Garantir tratamento nulo/seguro.
 - [ ] **Step 4: Executar testes e verificar GREEN**
-  - `$env:DOTNET_ROOT="C:\Users\lucas\.dotnet"; $env:PATH="C:\Users\lucas\.dotnet;$env:PATH"; dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --filter "FullyQualifiedName~TurnCredentialsProviderTests"`
+  - `$env:DOTNET_ROOT="C:\Users\lucas\.dotnet"; $env:PATH="C:\Users\lucas\.dotnet;$env:PATH"; dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --filter "FullyQualifiedName~TurnCredentialsProviderTests"`
 - [ ] **Step 5: Commit da Task 1**
   - `git commit -m "feat(networking): implement TurnCredentialsProvider with RFC 5766 HMAC-SHA1 ephemeral credentials"`
 
@@ -60,11 +60,11 @@
 ### Task 2: Controle Adaptativo de Qualidade (`AdaptiveQualityController`)
 
 **Files:**
-- Create: `windows-agent/SecondMonitor.Agent/Streaming/QualityModels.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Streaming/IAdaptiveQualityController.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Streaming/AdaptiveQualityController.cs`
-- Modify: `windows-agent/SecondMonitor.Agent/Streaming/IScreenStreamPublisher.cs`
-- Create: `tests/SecondMonitor.Agent.Tests/AdaptiveQualityControllerTests.cs`
+- Create: `windows-agent/DualWeb.Agent/Streaming/QualityModels.cs`
+- Create: `windows-agent/DualWeb.Agent/Streaming/IAdaptiveQualityController.cs`
+- Create: `windows-agent/DualWeb.Agent/Streaming/AdaptiveQualityController.cs`
+- Modify: `windows-agent/DualWeb.Agent/Streaming/IScreenStreamPublisher.cs`
+- Create: `tests/DualWeb.Agent.Tests/AdaptiveQualityControllerTests.cs`
 
 - [ ] **Step 1: Escrever teste com falha (RED) para `AdaptiveQualityController`**
   - Criar `AdaptiveQualityControllerTests.cs` cobrindo:
@@ -76,13 +76,13 @@
     - Bloqueio de teto máximo no Perfil P4 (10000 kbps / 60 FPS) ou teto configurado pelo operador;
     - Notificação via evento `OnQualityProfileChanged` quando o perfil mudar.
 - [ ] **Step 2: Executar teste para confirmar falha (RED)**
-  - `$env:DOTNET_ROOT="C:\Users\lucas\.dotnet"; $env:PATH="C:\Users\lucas\.dotnet;$env:PATH"; dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --filter "FullyQualifiedName~AdaptiveQualityControllerTests"`
+  - `$env:DOTNET_ROOT="C:\Users\lucas\.dotnet"; $env:PATH="C:\Users\lucas\.dotnet;$env:PATH"; dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --filter "FullyQualifiedName~AdaptiveQualityControllerTests"`
 - [ ] **Step 3: Implementar `QualityModels.cs`, `AdaptiveQualityController.cs` e atualizar `IScreenStreamPublisher`**
   - Definir enum `QualityProfileLevel` (0 a 4) e record `QualityProfile`;
   - Implementar lógica AIMD com contadores de estabilidade e janelas deslizantes;
   - Adicionar método `SetTargetQuality(int bitrateKbps, int fps)` em `IScreenStreamPublisher`.
 - [ ] **Step 4: Executar testes e verificar GREEN**
-  - `$env:DOTNET_ROOT="C:\Users\lucas\.dotnet"; $env:PATH="C:\Users\lucas\.dotnet;$env:PATH"; dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --filter "FullyQualifiedName~AdaptiveQualityControllerTests"`
+  - `$env:DOTNET_ROOT="C:\Users\lucas\.dotnet"; $env:PATH="C:\Users\lucas\.dotnet;$env:PATH"; dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --filter "FullyQualifiedName~AdaptiveQualityControllerTests"`
 - [ ] **Step 5: Commit da Task 2**
   - `git commit -m "feat(streaming): implement AdaptiveQualityController with discrete AIMD quality scaling"`
 
@@ -91,12 +91,12 @@
 ### Task 3: Coordenador de Reconexão e ICE Restart em Duas Fases (`IceRestartCoordinator`)
 
 **Files:**
-- Create: `windows-agent/SecondMonitor.Agent/Networking/IIceRestartCoordinator.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Networking/IceRestartCoordinator.cs`
-- Modify: `windows-agent/SecondMonitor.Agent/Networking/SignalingWebSocketHandler.cs`
-- Modify: `windows-agent/SecondMonitor.Agent/Program.cs`
-- Create: `tests/SecondMonitor.Agent.Tests/IceRestartCoordinatorTests.cs`
-- Modify: `tests/SecondMonitor.Agent.Tests/SignalingProtocolValidationTests.cs`
+- Create: `windows-agent/DualWeb.Agent/Networking/IIceRestartCoordinator.cs`
+- Create: `windows-agent/DualWeb.Agent/Networking/IceRestartCoordinator.cs`
+- Modify: `windows-agent/DualWeb.Agent/Networking/SignalingWebSocketHandler.cs`
+- Modify: `windows-agent/DualWeb.Agent/Program.cs`
+- Create: `tests/DualWeb.Agent.Tests/IceRestartCoordinatorTests.cs`
+- Modify: `tests/DualWeb.Agent.Tests/SignalingProtocolValidationTests.cs`
 
 - [ ] **Step 1: Escrever teste com falha (RED) para `IceRestartCoordinator` e Sinalização M5**
   - Criar `IceRestartCoordinatorTests.cs` cobrindo:
@@ -108,14 +108,14 @@
     - Preservação do slot do monitor virtual e descarte controlado de fila de entrada durante a recuperação (Review Focus #4);
     - Expiração aos 8s acionando encerramento de sessão e liberação do monitor virtual.
 - [ ] **Step 2: Executar testes para confirmar falha (RED)**
-  - `$env:DOTNET_ROOT="C:\Users\lucas\.dotnet"; $env:PATH="C:\Users\lucas\.dotnet;$env:PATH"; dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --filter "FullyQualifiedName~IceRestartCoordinatorTests"`
+  - `$env:DOTNET_ROOT="C:\Users\lucas\.dotnet"; $env:PATH="C:\Users\lucas\.dotnet;$env:PATH"; dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --filter "FullyQualifiedName~IceRestartCoordinatorTests"`
 - [ ] **Step 3: Implementar `IceRestartCoordinator.cs` e integrar com `SignalingWebSocketHandler` e `Program.cs`**
   - Implementar lógica de duas fases com timers de precisão;
   - Integrar handler para mensagens `client_metrics` no `SignalingWebSocketHandler`, repassando para `AdaptiveQualityController`;
   - Integrar disparo de `quality_changed` e respostas a `ice_restart`;
   - Registrar serviços em `Program.cs`.
 - [ ] **Step 4: Executar testes unitários e verificar GREEN**
-  - `$env:DOTNET_ROOT="C:\Users\lucas\.dotnet"; $env:PATH="C:\Users\lucas\.dotnet;$env:PATH"; dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --filter "FullyQualifiedName~IceRestartCoordinatorTests"`
+  - `$env:DOTNET_ROOT="C:\Users\lucas\.dotnet"; $env:PATH="C:\Users\lucas\.dotnet;$env:PATH"; dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --filter "FullyQualifiedName~IceRestartCoordinatorTests"`
 - [ ] **Step 5: Commit da Task 3**
   - `git commit -m "feat(networking): implement two-phase IceRestartCoordinator and signaling extensions"`
 
@@ -127,7 +127,7 @@
 - Modify: `web-client/src/app.js`
 - Modify: `web-client/src/session-builder.js`
 - Modify: `web-client/tests/client-unit.test.mjs`
-- Create: `tests/SecondMonitor.Agent.Tests/LongevityStressTests.cs`
+- Create: `tests/DualWeb.Agent.Tests/LongevityStressTests.cs`
 - Modify: `README.md`
 
 - [ ] **Step 1: Escrever teste com falha (RED) para cliente web (M5)**
@@ -149,7 +149,7 @@
   - Validar zero teclas presas.
 - [ ] **Step 5: Executar todas as suítes e verificar GREEN**
   - `node --test web-client/tests/client-unit.test.mjs`
-  - `$env:DOTNET_ROOT="C:\Users\lucas\.dotnet"; $env:PATH="C:\Users\lucas\.dotnet;$env:PATH"; dotnet test SecondMonitor.sln --no-restore`
+  - `$env:DOTNET_ROOT="C:\Users\lucas\.dotnet"; $env:PATH="C:\Users\lucas\.dotnet;$env:PATH"; dotnet test DualWeb.sln --no-restore`
 - [ ] **Step 6: Atualizar documentação em `README.md` com arquitetura M5**
 - [ ] **Step 7: Commit da Task 4**
   - `git commit -m "feat(m5): add web client adaptive metrics, ICE restart handling, and longevity stress tests"`

@@ -47,3 +47,8 @@
 - **Contexto:** O `CppSharp` guarda em um mapa estático cada `VpxFixedBuf` lido do codificador (dois por quadro) e nunca os remove. Em dias de uso o agente chegou a 5 GB; a coleta de lixo trazia tudo do disco e congelava o processo por 8 a 11 s, o que derrubava a sessão.
 - **Decisão:** `VpxBufferCollector` retira esses descritores do mapa e os libera uma coleta depois (quarentena de 1 s, para não tocar em um que outra sessão ainda use). O codificador é liberado ao fim de cada transmissão.
 - **Consequências:** Depende de um campo interno do `SIPSorceryMedia.Encoders` 8.0.7, acessado por reflexão. `EncoderMemoryTests` falha se uma atualização do pacote mudar isso.
+
+## ADR-008: Nome DualWeb
+- **Contexto:** O app nasceu com o nome provisório SecondMonitor, usado até a 1.0.11 em pastas, registro, executáveis e no armazenamento do navegador. Para o Windows, um nome novo é outro programa.
+- **Decisão:** O nome muda em tudo. O instalador `.exe` remove o SecondMonitor (do `.exe` ou do `.msi`) e mantém o início com o Windows; o `.msi` conserva o `UpgradeCode` antigo. Na primeira execução, o agente copia os aparelhos pareados e o painel lê a configuração antiga; a página aceita a chave salva com o nome antigo.
+- **Consequências:** Quem já pareou não digita PIN de novo. Os nomes antigos continuam só nesses pontos de migração. O firewall libera por caminho: o Windows pode pedir permissão de novo na primeira abertura. O repositório no GitHub segue como `Second-Monitor-Web`.

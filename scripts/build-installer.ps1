@@ -1,13 +1,13 @@
 <#
 .SYNOPSIS
-    Pipeline automatizado do Second Monitor: agente .NET + sidecars + app Tauri + instalador Windows.
+    Pipeline automatizado do DualWeb: agente .NET + sidecars + app Tauri + instalador Windows.
 .DESCRIPTION
-    1. Publica o SecondMonitor.Agent (.NET 8, Release, win-x64) direto em desktop-host/src-tauri/sidecars
+    1. Publica o DualWeb.Agent (.NET 8, Release, win-x64) direto em desktop-host/src-tauri/sidecars
     2. Copia o web-client (o proprio agente serve a interface estaticamente)
     3. Copia os scripts/driver de tela virtual (virtual-display)
     4. Copia (ou baixa) o cloudflared.exe para o tunel remoto zero-config
     5. Executa o Tauri Build (alvos nsis/msi)
-    6. Valida o pacote e publica em dist/installer/SecondMonitor-Setup.exe
+    6. Valida o pacote e publica em dist/installer/DualWeb-Setup.exe
 .PARAMETER Configuration
     Configuracao do build .NET (padrao: Release).
 .PARAMETER Targets
@@ -32,7 +32,7 @@ $repoRoot = (Resolve-Path "$PSScriptRoot\..").Path
 $desktopHost = Join-Path $repoRoot "desktop-host"
 $srcTauri = Join-Path $desktopHost "src-tauri"
 $sidecars = Join-Path $srcTauri "sidecars"
-$projectPath = Join-Path $repoRoot "windows-agent\SecondMonitor.Agent\SecondMonitor.Agent.csproj"
+$projectPath = Join-Path $repoRoot "windows-agent\DualWeb.Agent\DualWeb.Agent.csproj"
 
 function Write-Etapa([string]$Texto) {
     Write-Host "`n==> $Texto" -ForegroundColor Cyan
@@ -62,7 +62,7 @@ if (Test-Path $sidecars) {
 }
 
 # ---------------------------------------------------------------------------
-Write-Etapa "[2/6] Publicando o SecondMonitor.Agent ($Configuration win-x64)"
+Write-Etapa "[2/6] Publicando o DualWeb.Agent ($Configuration win-x64)"
 # ---------------------------------------------------------------------------
 $dotnet = Resolve-Dotnet
 $selfContained = if ($FrameworkDependent) { "false" } else { "true" }
@@ -70,7 +70,7 @@ Write-Host "dotnet: $dotnet | self-contained: $selfContained"
 
 & $dotnet publish $projectPath -c $Configuration -r win-x64 --self-contained $selfContained -o $sidecars
 if ($LASTEXITCODE -ne 0) {
-    throw "Falha na publicacao do SecondMonitor.Agent (codigo $LASTEXITCODE)."
+    throw "Falha na publicacao do DualWeb.Agent (codigo $LASTEXITCODE)."
 }
 
 # ---------------------------------------------------------------------------
@@ -123,7 +123,7 @@ Write-Etapa "[5/6] Tauri Build (targets: $Targets)"
 # do WebView2Loader.dll para <target> com "os error 32". Compilar com o target
 # fora da pasta sincronizada elimina o problema (e acelera o build).
 if (-not $env:CARGO_TARGET_DIR) {
-    $env:CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA "SecondMonitor-tauri-target"
+    $env:CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA "DualWeb-tauri-target"
 }
 Write-Host "CARGO_TARGET_DIR: $env:CARGO_TARGET_DIR"
 
@@ -185,7 +185,7 @@ $bundleDir = Join-Path $releaseDir "bundle"
 $outDir = Join-Path $repoRoot "dist\installer"
 
 # O painel e os instaladores TEM de ser desta execucao (painel antigo nunca mais).
-$painel = Get-Item (Join-Path $releaseDir "second-monitor-desktop-host.exe") -ErrorAction SilentlyContinue
+$painel = Get-Item (Join-Path $releaseDir "dualweb-desktop-host.exe") -ErrorAction SilentlyContinue
 if (-not $painel -or $painel.LastWriteTime -lt $inicioBuild) {
     throw "O painel em $releaseDir nao foi compilado nesta execucao; abortando para nao publicar uma versao antiga."
 }
@@ -210,7 +210,7 @@ foreach ($pacote in @($setupExe, $setupMsi) | Where-Object { $_ }) {
 }
 
 if ($setupExe) {
-    $destino = Join-Path $outDir "SecondMonitor-Setup.exe"
+    $destino = Join-Path $outDir "DualWeb-Setup.exe"
     Copy-Item $setupExe.FullName $destino -Force
     $tamanho = (Get-Item $destino).Length
     if ($tamanho -lt 1MB) {
@@ -223,7 +223,7 @@ if ($setupExe) {
     Write-Host "Versao    : $($versao.ProductVersion)  |  Produto: $($versao.ProductName)" -ForegroundColor Green
 }
 if ($setupMsi) {
-    $destinoMsi = Join-Path $outDir "SecondMonitor-Setup.msi"
+    $destinoMsi = Join-Path $outDir "DualWeb-Setup.msi"
     Copy-Item $setupMsi.FullName $destinoMsi -Force
     Write-Host "MSI        : $destinoMsi ($([math]::Round((Get-Item $destinoMsi).Length/1MB,1)) MB)" -ForegroundColor Green
 }

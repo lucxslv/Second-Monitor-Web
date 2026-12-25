@@ -1,4 +1,4 @@
-//! Supervisor do sidecar `SecondMonitor.Agent.exe` (C# .NET 8).
+//! Supervisor do sidecar `DualWeb.Agent.exe` (C# .NET 8).
 //!
 //! Responsabilidades:
 //! - Localizar o executavel do agente (sidecar instalado ou `dist/` em dev).
@@ -70,12 +70,12 @@ pub fn is_agent_running() -> bool {
 }
 
 /// Localiza o executavel do agente:
-/// 1. sidecar empacotado (`<recurso>/sidecars/SecondMonitor.Agent.exe`);
-/// 2. arvore ascendente do executavel atual — modo dev via `dist/SecondMonitor-Windows-x64`.
+/// 1. sidecar empacotado (`<recurso>/sidecars/DualWeb.Agent.exe`);
+/// 2. arvore ascendente do executavel atual — modo dev via `dist/DualWeb-Windows-x64`.
 pub fn resolve_agent_exe(app: &tauri::AppHandle) -> Option<PathBuf> {
     use tauri::Manager;
 
-    const AGENT_EXE: &str = "SecondMonitor.Agent.exe";
+    const AGENT_EXE: &str = "DualWeb.Agent.exe";
     let mut candidates: Vec<PathBuf> = Vec::new();
 
     if let Ok(resource_dir) = app.path().resource_dir() {
@@ -92,7 +92,7 @@ pub fn resolve_agent_exe(app: &tauri::AppHandle) -> Option<PathBuf> {
                 candidates.push(
                     ancestor
                         .join("dist")
-                        .join("SecondMonitor-Windows-x64")
+                        .join("DualWeb-Windows-x64")
                         .join(AGENT_EXE),
                 );
                 match ancestor.parent() {
@@ -116,7 +116,7 @@ pub fn start_agent(app: &tauri::AppHandle) -> Result<(), String> {
     }
 
     let exe = resolve_agent_exe(app).ok_or_else(|| {
-        "SecondMonitor.Agent.exe nao encontrado. Gere os sidecars com \
+        "DualWeb.Agent.exe nao encontrado. Gere os sidecars com \
          scripts/build-installer.ps1 ou publique o agente com scripts/publish-agent.ps1 \
          e tente novamente."
             .to_string()
@@ -130,7 +130,7 @@ pub fn start_agent(app: &tauri::AppHandle) -> Result<(), String> {
     if !job::is_port_available(port) {
         return Err(format!(
             "A porta {port} ja esta em uso por outro programa. Feche a instancia anterior \
-             do Second Monitor (ou do Agente) antes de iniciar o servidor."
+             do DualWeb (ou do Agente) antes de iniciar o servidor."
         ));
     }
 

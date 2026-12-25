@@ -5,11 +5,11 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use second_monitor_desktop_host::agent_supervisor::is_agent_running;
-use second_monitor_desktop_host::job::{
+use dualweb_desktop_host::agent_supervisor::is_agent_running;
+use dualweb_desktop_host::job::{
     is_port_available, spawn_with_job_object, TrackedChild, CREATION_FLAGS_NO_WINDOW,
 };
-use second_monitor_desktop_host::ringbuf::RingBuffer;
+use dualweb_desktop_host::ringbuf::RingBuffer;
 
 /// Spawna `cmd.exe` completo (com o TrackedChild inteiro — nunca mover o
 /// `child` para fora, pois isso fecha o handle do job e mata o processo).
@@ -99,7 +99,7 @@ fn stdout_do_filho_e_capturado_assincronamente() {
         sink.lock().unwrap().push(l);
     }) as Arc<dyn Fn(String) + Send + Sync>;
 
-    let mut tracked = spawn_cmd_tracked(&["/c", "echo", "SECOND-MONITOR-PROBE-42"], Some(on_line));
+    let mut tracked = spawn_cmd_tracked(&["/c", "echo", "DUALWEB-PROBE-42"], Some(on_line));
     let _ = tracked.child.wait();
 
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -108,7 +108,7 @@ fn stdout_do_filho_e_capturado_assincronamente() {
             .lock()
             .unwrap()
             .iter()
-            .any(|l| l.contains("SECOND-MONITOR-PROBE-42"));
+            .any(|l| l.contains("DUALWEB-PROBE-42"));
         if found || Instant::now() >= deadline {
             assert!(found, "log do stdout deveria chegar ao callback: {:?}", received.lock().unwrap());
             break;

@@ -1,7 +1,7 @@
 // Node.js 24 has native global WebSocket
 
 async function main() {
-  console.log('Testing SecondMonitor.Agent published distribution...');
+  console.log('Testing DualWeb.Agent published distribution...');
   
   // 1. Wait for server to be up
   let health = null;

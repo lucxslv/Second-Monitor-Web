@@ -1071,7 +1071,7 @@ signaling.on('close', () => {
 });
 
 // ---------- Recuperação automática (ver session-recovery.js) ----------
-const PC_FORA_DO_AR = 'Não foi possível falar com o PC. Confira se o Second Monitor está aberto no Windows e se os dois aparelhos estão na mesma rede.';
+const PC_FORA_DO_AR = 'Não foi possível falar com o PC. Confira se o DualWeb está aberto no Windows e se os dois aparelhos estão na mesma rede.';
 const SEM_RESPOSTA_MS = 10000;
 const VIDEO_PARADO_TICKS = 8;
 const ABRIR_VIDEO_MS = 25000;
@@ -1181,7 +1181,7 @@ function desistirDoVideo() {
   stateMachine.transitionTo(SessionStates.Failed, 'WebRTC connection failed');
   mostrarAvisoRtc(
     'O vídeo não encontrou caminho direto entre este aparelho e o PC pela internet. ' +
-    'No PC, abra o painel do Second Monitor › Internet › Relay de vídeo (TURN), configure e conecte de novo.',
+    'No PC, abra o painel do DualWeb › Internet › Relay de vídeo (TURN), configure e conecte de novo.',
     'erro'
   );
 }
@@ -1425,7 +1425,7 @@ els.connectBtn.addEventListener('click', async () => {
     return;
   }
   if (!/^\d{6}$/.test(pin)) {
-    showError('O PIN tem 6 dígitos. Ele aparece no painel do Second Monitor, no PC.');
+    showError('O PIN tem 6 dígitos. Ele aparece no painel do DualWeb, no PC.');
     if (els.pinInput) els.pinInput.focus();
     return;
   }

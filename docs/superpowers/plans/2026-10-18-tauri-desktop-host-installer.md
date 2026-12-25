@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Criar um aplicativo desktop nativo para Windows em Tauri v2 que empacota o Second Monitor Host com System Tray, painel visual com PIN e QR Code, túnel de acesso remoto WAN e instalador oficial do Windows (`.exe` NSIS / `.msi`).
+**Goal:** Criar um aplicativo desktop nativo para Windows em Tauri v2 que empacota o DualWeb Host com System Tray, painel visual com PIN e QR Code, túnel de acesso remoto WAN e instalador oficial do Windows (`.exe` NSIS / `.msi`).
 
-**Architecture:** A aplicação Tauri em Rust atua como shell supervisor gerenciando o `SecondMonitor.Agent.exe` silenciosamente via Win32 Job Object (com encerramento automático garantido). O frontend WebView2 nativo conecta à API local do agente para telemetria/PIN e ao gerenciador de túnel remoto (Cloudflare Tunnel zero-config). O Tauri Bundler empacota o sidecar .NET, recursos estáticos web e scripts em um instalador oficial do Windows.
+**Architecture:** A aplicação Tauri em Rust atua como shell supervisor gerenciando o `DualWeb.Agent.exe` silenciosamente via Win32 Job Object (com encerramento automático garantido). O frontend WebView2 nativo conecta à API local do agente para telemetria/PIN e ao gerenciador de túnel remoto (Cloudflare Tunnel zero-config). O Tauri Bundler empacota o sidecar .NET, recursos estáticos web e scripts em um instalador oficial do Windows.
 
 **Tech Stack:** Tauri v2 (Rust 1.98+, Cargo), Win32 API (`windows-sys` / `windows` crate), HTML5/CSS/Vanilla JS (com gerador de QR Code embutido), .NET 8 SDK (C# Agent sidecar).
 
@@ -21,7 +21,7 @@
 
 ## Review Focus
 
-1. **Processo Órfão do Agente**: Se o app Tauri for encerrado abruptamente pelo usuário via Gerenciador de Tarefas, o processo `SecondMonitor.Agent.exe` deve ser eliminado automaticamente pelo kernel do Windows via Job Object.
+1. **Processo Órfão do Agente**: Se o app Tauri for encerrado abruptamente pelo usuário via Gerenciador de Tarefas, o processo `DualWeb.Agent.exe` deve ser eliminado automaticamente pelo kernel do Windows via Job Object.
 2. **Colisão de Portas (5000/5001)**: Se uma instância anterior já estiver em execução ou as portas estiverem ocupadas, o supervisor deve detectar o conflito e exibir aviso claro na interface em vez de travar silenciosamente.
 3. **Falha na Conexão do Túnel Remoto**: Se a rede do usuário estiver instável ou offline durante a ativação do túnel, o estado deve retornar a "Erro de Conexão" com botão de tentar novamente, sem travar o painel local.
 4. **Fechamento para o Tray**: Clicar no `[X]` deve esconder a janela e emitir tooltip suave na primeira vez, permitindo restaurar a janela pelo clique no ícone do relógio do Windows.
@@ -43,7 +43,7 @@
 - Produces: Estrutura inicial do Tauri v2 com janela configurada (480x640), System Tray habilitado e bundle targets definidos para `nsis` e `msi`.
 
 - [x] **Step 1: Criar a estrutura do `Cargo.toml` com dependências do Tauri v2 e crates Windows**
-- [x] **Step 2: Configurar o `tauri.conf.json` com identificador `com.secondmonitor.host`, janela 480x640, tray icon e sidecar definitions**
+- [x] **Step 2: Configurar o `tauri.conf.json` com identificador `com.dualweb.host`, janela 480x640, tray icon e sidecar definitions**
 - [x] **Step 3: Criar esqueleto do `src/main.rs` inicializando a aplicação Tauri**
 - [x] **Step 4: Criar UI HTML/CSS/JS inicial com layout dark mode Fluent**
 - [x] **Step 5: Executar `cargo check` em `desktop-host/src-tauri/` para validar a compilação do scaffolding**
@@ -59,7 +59,7 @@
 - Test: `desktop-host/src-tauri/tests/agent_supervisor_tests.rs`
 
 **Interfaces:**
-- Consumes: Binário compilado `SecondMonitor.Agent.exe` em `dist/SecondMonitor-Windows-x64/` ou sidecar.
+- Consumes: Binário compilado `DualWeb.Agent.exe` em `dist/DualWeb-Windows-x64/` ou sidecar.
 - Produces: 
   - `pub fn start_agent(app_handle: &tauri::AppHandle) -> Result<(), String>`
   - `pub fn stop_agent() -> Result<(), String>`
@@ -111,7 +111,7 @@
 - Produces: Painel desktop interativo completo com QR Code, System Tray com menu de contexto e minimização para bandeja ao fechar.
 
 - [x] **Step 1: Implementar os comandos IPC em `commands.rs` (`get_status`, `copy_pin`, `get_network_addresses`, `toggle_tunnel`, `install_driver`, `toggle_autostart`)**
-- [x] **Step 2: Configurar o System Tray nativo com ícone do Second Monitor e menu com *Abrir*, *Copiar PIN*, *Reiniciar*, *Sair***
+- [x] **Step 2: Configurar o System Tray nativo com ícone do DualWeb e menu com *Abrir*, *Copiar PIN*, *Reiniciar*, *Sair***
 - [x] **Step 3: Implementar o interceptador do evento fechar janela (`tauri::WindowEvent::CloseRequested`) para ocultar a janela para a bandeja em vez de fechar**
 - [x] **Step 4: Adicionar renderizador local de QR Code (`qrcode.min.js`) e sincronização de dados via polling com `/api/health`, `/api/pin` e `/api/metrics`**
 - [x] **Step 5: Testar interatividade do painel, cópia de PIN e alternância de abas Local/Remoto**
@@ -127,8 +127,8 @@
 - Test: Validação end-to-end do pacote `.exe` gerado em `dist/installer/`
 
 **Interfaces:**
-- Consumes: Agente C# em `windows-agent/SecondMonitor.Agent`, `web-client`, scripts de driver e código Rust em `desktop-host/`.
-- Produces: Arquivo `dist/installer/SecondMonitor-Setup.exe` (Instalador oficial NSIS) pronto para distribuição.
+- Consumes: Agente C# em `windows-agent/DualWeb.Agent`, `web-client`, scripts de driver e código Rust em `desktop-host/`.
+- Produces: Arquivo `dist/installer/DualWeb-Setup.exe` (Instalador oficial NSIS) pronto para distribuição.
 
 - [x] **Step 1: Criar o script `scripts/build-installer.ps1` que automatiza a publicação do .NET 8 em Release, copia os recursos para a pasta do sidecar e executa `cargo tauri build`**
 - [x] **Step 2: Executar o script `build-installer.ps1` gerando o instalador `.exe` em `dist/installer/`**

@@ -9,7 +9,7 @@
 
 ## 1. Visão Geral e Objetivos
 
-O projeto Second Monitor Web consiste em um agente servidor C# .NET 8 que estende a área de trabalho do Windows e transmite a tela via WebRTC a 60 FPS com baixa latência, enquanto clientes leves (como Chromebooks, tablets ou outros computadores) conectam-se pelo navegador.
+O projeto DualWeb consiste em um agente servidor C# .NET 8 que estende a área de trabalho do Windows e transmite a tela via WebRTC a 60 FPS com baixa latência, enquanto clientes leves (como Chromebooks, tablets ou outros computadores) conectam-se pelo navegador.
 
 Atualmente, o agente é executado via script `.bat`, abrindo uma janela de console (CMD) no Windows.
 
@@ -41,7 +41,7 @@ flowchart TD
         end
 
         subgraph ManagedSidecar ["Sidecar em Segundo Plano (Invisível)"]
-            JobObject -.-> AgentProc["SecondMonitor.Agent.exe"]
+            JobObject -.-> AgentProc["DualWeb.Agent.exe"]
             AgentProc --> Kestrel["Kestrel HTTP / WebSocket (5000 / 5001)"]
             AgentProc --> ScreenCapture["DXGI / GDI 32-bit Screen Capture (60 FPS)"]
             AgentProc --> VDD["Parsec VDD Virtual Display Adapter"]
@@ -57,14 +57,14 @@ flowchart TD
 
 ### 2.1 Estrutura de Diretórios
 ```text
-Second-Monitor-Web/
+DualWeb/
 ├── desktop-host/                         <-- Novo projeto desktop Tauri
 │   ├── src-tauri/
 │   │   ├── Cargo.toml                    <-- Dependências Rust (tauri v2, autostart, reqwest)
 │   │   ├── tauri.conf.json               <-- Configuração da janela, tray, sidecar e bundler
 │   │   ├── src/
 │   │   │   ├── main.rs                   <-- Inicialização do Tauri, setup de tray e plugins
-│   │   │   ├── agent_supervisor.rs       <-- Spawn e monitoramento do SecondMonitor.Agent via Job Object
+│   │   │   ├── agent_supervisor.rs       <-- Spawn e monitoramento do DualWeb.Agent via Job Object
 │   │   │   ├── tunnel_manager.rs         <-- Gerenciamento do túnel remoto seguro
 │   │   │   └── commands.rs               <-- Comandos IPC expostos ao frontend
 │   │   └── icons/                        <-- Ícones da aplicação (32x32, 128x128, .ico)
@@ -90,7 +90,7 @@ Second-Monitor-Web/
 - **Associação com Job Object Win32**:
   - O Rust cria um `CreateJobObjectW` com o limite `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
   - Associa o processo filho ao Job via `AssignProcessToJobObject`.
-  - **Garantia**: Se o app Tauri for fechado, travar ou for encerrado no Gerenciador de Tarefas, o Windows encerra imediatamente o processo `SecondMonitor.Agent.exe`, liberando as portas 5000/5001 e o driver virtual.
+  - **Garantia**: Se o app Tauri for fechado, travar ou for encerrado no Gerenciador de Tarefas, o Windows encerra imediatamente o processo `DualWeb.Agent.exe`, liberando as portas 5000/5001 e o driver virtual.
 - **Coleta e Rotação de Logs**:
   - `stdout` e `stderr` do agente são capturados assincronamente e armazenados em um ring buffer de 500 linhas em memória, acessível via comando IPC `get_agent_logs`.
 
@@ -132,8 +132,8 @@ Second-Monitor-Web/
   - `bundle.targets = ["nsis", "msi"]`
   - `bundle.icon = ["icons/icon.ico"]`
   - `bundle.resources = ["sidecars/**", "drivers/**"]`
-- O instalador NSIS (`SecondMonitor-Setup.exe`) gerado:
-  - Cria pasta em `C:\Program Files\SecondMonitor`.
+- O instalador NSIS (`DualWeb-Setup.exe`) gerado:
+  - Cria pasta em `C:\Program Files\DualWeb`.
   - Instala o executável desktop e suas dependências.
   - Cria atalhos no Menu Iniciar e na Área de Trabalho.
   - Registra o aplicativo no Painel de Controle do Windows para desinstalação segura e completa.
@@ -143,8 +143,8 @@ Second-Monitor-Web/
 ## 4. Plano de Testes e Validação
 
 1. **Testes do Sidecar**:
-   - Iniciar o app Tauri e verificar se `SecondMonitor.Agent.exe` inicializa sem nenhuma janela preta.
-   - Encerramento forçado do app Tauri e validação de que nenhum processo `SecondMonitor.Agent.exe` permanece ativo na memória (Job Object).
+   - Iniciar o app Tauri e verificar se `DualWeb.Agent.exe` inicializa sem nenhuma janela preta.
+   - Encerramento forçado do app Tauri e validação de que nenhum processo `DualWeb.Agent.exe` permanece ativo na memória (Job Object).
 2. **Testes da Interface e System Tray**:
    - Minimizar para a bandeja ao fechar a janela.
    - Copiar PIN e abrir o painel pelo menu do System Tray.
@@ -152,7 +152,7 @@ Second-Monitor-Web/
    - Conexão do Chromebook via Wi-Fi local a 60 FPS com PIN.
    - Ativação do túnel remoto, obtenção da URL pública e teste de handshake de sinalização fora da rede local.
 4. **Testes do Instalador**:
-   - Execução do instalador `SecondMonitor-Setup.exe` em ambiente Windows limpo.
+   - Execução do instalador `DualWeb-Setup.exe` em ambiente Windows limpo.
    - Verificação dos atalhos e da inicialização com o Windows.
 
 ---
@@ -162,5 +162,5 @@ Second-Monitor-Web/
 - [ ] Processo .NET controlado silenciosamente como sidecar com kill-on-close via Job Object.
 - [ ] System Tray funcional com menu interativo.
 - [ ] Acesso local com QR Code e acesso remoto com túnel funcional.
-- [ ] Script `build-installer.ps1` gera com sucesso o instalador `SecondMonitor-Setup.exe` na pasta `dist/installer/`.
+- [ ] Script `build-installer.ps1` gera com sucesso o instalador `DualWeb-Setup.exe` na pasta `dist/installer/`.
 - [ ] Suítes de testes (.NET 166 testes e frontend 11 testes) mantidas 100% aprovadas.

@@ -4,7 +4,7 @@
 
 **Goal:** Construir e validar o Marco 1 (M1) do Segundo Monitor Virtual via Navegador: Agente Windows em C# / .NET com captura de tela modular, codificação e transmissão WebRTC (Agente como Ofertante SDP), sinalização WebSocket autenticada com PIN de uso único e máquina de estados explícita, cliente web para Chromebook com métricas separadas por estágio e marcador experimental de latência, além da investigação comparativa de drivers de monitor virtual (IDD).
 
-**Architecture:** Solução modular em C# / .NET (`SecondMonitor.Agent`) hospedando servidor Kestrel (HTTP/HTTPS + WebSocket `/ws/signaling`) e pilha WebRTC (`SIPSorcery` + codificação VP8), desacoplada em 4 domínios (`Capture`, `Session`, `Networking`, `Input`) e acompanhada por um cliente web vanilla JS (`web-client/`) sem dependências de instalação no Chromebook. Tanto o Agente quanto o Cliente Web operam sobre uma máquina de estados determinística (`Disconnected`, `Authenticating`, `Authorized`, `Negotiating`, `Connected`, `Recovering`, `Revoked`, `Expired`, `Failed`) com fila de candidatos ICE pré-SDP (`PendingIceCandidateQueue`).
+**Architecture:** Solução modular em C# / .NET (`DualWeb.Agent`) hospedando servidor Kestrel (HTTP/HTTPS + WebSocket `/ws/signaling`) e pilha WebRTC (`SIPSorcery` + codificação VP8), desacoplada em 4 domínios (`Capture`, `Session`, `Networking`, `Input`) e acompanhada por um cliente web vanilla JS (`web-client/`) sem dependências de instalação no Chromebook. Tanto o Agente quanto o Cliente Web operam sobre uma máquina de estados determinística (`Disconnected`, `Authenticating`, `Authorized`, `Negotiating`, `Connected`, `Recovering`, `Revoked`, `Expired`, `Failed`) com fila de candidatos ICE pré-SDP (`PendingIceCandidateQueue`).
 
 **Tech Stack:** C# / .NET 8+, ASP.NET Core (Kestrel, WebSockets), `SIPSorcery` / `SIPSorceryMedia.Encoders`, Windows GDI / DXGI (`System.Drawing.Common` / Direct3D11 interop), `xUnit` (testes .NET), Vanilla JavaScript ES Modules + `node:test` (testes do cliente web).
 
@@ -32,12 +32,12 @@
 
 **Files:**
 - Create: `.gitignore`
-- Create: `SecondMonitor.sln`
-- Create: `windows-agent/SecondMonitor.Agent/SecondMonitor.Agent.csproj`
-- Create: `windows-agent/SecondMonitor.Agent/Configuration/AgentOptions.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Input/IInputCommandChannel.cs`
-- Create: `tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj`
-- Create: `tests/SecondMonitor.Agent.Tests/AgentOptionsTests.cs`
+- Create: `DualWeb.sln`
+- Create: `windows-agent/DualWeb.Agent/DualWeb.Agent.csproj`
+- Create: `windows-agent/DualWeb.Agent/Configuration/AgentOptions.cs`
+- Create: `windows-agent/DualWeb.Agent/Input/IInputCommandChannel.cs`
+- Create: `tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj`
+- Create: `tests/DualWeb.Agent.Tests/AgentOptionsTests.cs`
 - Create: `docs/scope.md`
 - Create: `docs/architecture.md`
 - Create: `docs/decisions.md`
@@ -46,7 +46,7 @@
 **Interfaces:**
 - Consumes: Nenhuma (tarefa fundacional).
 - Produces:
-  - `SecondMonitor.Agent.Configuration.AgentOptions`:
+  - `DualWeb.Agent.Configuration.AgentOptions`:
     - `int HttpPort { get; set; } = 5000`
     - `string? TlsCertificatePath { get; set; }`
     - `string? TlsCertificatePassword { get; set; }`
@@ -64,7 +64,7 @@
     - `int TurnCredentialTtlSeconds { get; set; } = 3600`
     - `List<string> AllowedOrigins { get; set; }`
     - `string MetricsLogDirectory { get; set; } = "logs"`
-  - `SecondMonitor.Agent.Input.IInputCommandChannel` (contrato preparatório para o M2).
+  - `DualWeb.Agent.Input.IInputCommandChannel` (contrato preparatório para o M2).
 
 - [ ] **Step 1: Verificar/instalar `.NET SDK` e inicializar a solução e projetos**
 
@@ -74,15 +74,15 @@ dotnet --list-sdks
 # Caso vazio, instalar Microsoft.DotNet.SDK.8 ou 10 via winget:
 winget install Microsoft.DotNet.SDK.8 --accept-package-agreements --accept-source-agreements --silent
 ```
-Criar `SecondMonitor.sln`, `windows-agent/SecondMonitor.Agent/SecondMonitor.Agent.csproj` (Web SDK, `net8.0-windows` ou compatível com o SDK instalado, `AllowUnsafeBlocks=true`) e `tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj` (`xUnit`).
+Criar `DualWeb.sln`, `windows-agent/DualWeb.Agent/DualWeb.Agent.csproj` (Web SDK, `net8.0-windows` ou compatível com o SDK instalado, `AllowUnsafeBlocks=true`) e `tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj` (`xUnit`).
 
 - [ ] **Step 2: Escrever o teste de configuração inicial (`AgentOptionsTests.cs`)**
 
 ```csharp
-using SecondMonitor.Agent.Configuration;
+using DualWeb.Agent.Configuration;
 using Xunit;
 
-namespace SecondMonitor.Agent.Tests;
+namespace DualWeb.Agent.Tests;
 
 public class AgentOptionsTests
 {
@@ -103,7 +103,7 @@ public class AgentOptionsTests
 
 - [ ] **Step 3: Executar o teste para confirmar que falha antes da implementação**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj`
 Expected: FAIL (`AgentOptions` não encontrado).
 
 - [ ] **Step 4: Implementar `AgentOptions.cs`, `IInputCommandChannel.cs` e documentação (`docs/scope.md`, `docs/architecture.md`, `docs/decisions.md`, `virtual-display/README.md`)**
@@ -112,11 +112,11 @@ Implementar `AgentOptions` com os valores exatos da Spec e redigir `virtual-disp
 
 - [ ] **Step 5: Executar os testes e commitar**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj`
 Expected: PASS
 
 ```powershell
-git add .gitignore SecondMonitor.sln windows-agent/ tests/ docs/ virtual-display/
+git add .gitignore DualWeb.sln windows-agent/ tests/ docs/ virtual-display/
 git commit -m "chore(m1): scaffold solution, agent options, docs and IDD investigation"
 ```
 
@@ -125,33 +125,33 @@ git commit -m "chore(m1): scaffold solution, agent options, docs and IDD investi
 ### Task 2: Autenticação por PIN de Uso Único, Rate-Limiter (IP + Global) e Tokens de Sessão
 
 **Files:**
-- Create: `windows-agent/SecondMonitor.Agent/Session/PairingPinManager.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Session/AuthRateLimiter.cs`
-- Create: `tests/SecondMonitor.Agent.Tests/PairingAndRateLimiterTests.cs`
+- Create: `windows-agent/DualWeb.Agent/Session/PairingPinManager.cs`
+- Create: `windows-agent/DualWeb.Agent/Session/AuthRateLimiter.cs`
+- Create: `tests/DualWeb.Agent.Tests/PairingAndRateLimiterTests.cs`
 
 **Interfaces:**
-- Consumes: `SecondMonitor.Agent.Configuration.AgentOptions`
+- Consumes: `DualWeb.Agent.Configuration.AgentOptions`
 - Produces:
-  - `SecondMonitor.Agent.Session.PairingPinManager`:
+  - `DualWeb.Agent.Session.PairingPinManager`:
     - `string GenerateNewPin(DateTimeOffset nowUtc)`
     - `string? GetActivePin(DateTimeOffset nowUtc)`
     - `void InvalidateActivePin()`
     - `bool TryConsumePin(string candidatePin, DateTimeOffset nowUtc)`
-  - `SecondMonitor.Agent.Session.AuthRateLimiter`:
+  - `DualWeb.Agent.Session.AuthRateLimiter`:
     - `RateLimitDecision CheckPreAuth(string clientIp, DateTimeOffset nowUtc)`
     - `RateLimitOutcome RecordFailure(string clientIp, DateTimeOffset nowUtc)`
     - `void RecordSuccess(string clientIp)`
-  - `SecondMonitor.Agent.Session.RateLimitDecision` (`bool IsAllowed`, `TimeSpan RetryAfter`, `string Reason`)
-  - `SecondMonitor.Agent.Session.RateLimitOutcome` (`bool GlobalLimitTriggered`, `TimeSpan NextDelay`, `bool IpLockedOut`)
+  - `DualWeb.Agent.Session.RateLimitDecision` (`bool IsAllowed`, `TimeSpan RetryAfter`, `string Reason`)
+  - `DualWeb.Agent.Session.RateLimitOutcome` (`bool GlobalLimitTriggered`, `TimeSpan NextDelay`, `bool IpLockedOut`)
 
 - [ ] **Step 1: Escrever os testes falhos em `PairingAndRateLimiterTests.cs` (incluindo o item 3 do Review Focus: ataque distribuído de 10 IPs distintos)**
 
 ```csharp
 using System;
-using SecondMonitor.Agent.Session;
+using DualWeb.Agent.Session;
 using Xunit;
 
-namespace SecondMonitor.Agent.Tests;
+namespace DualWeb.Agent.Tests;
 
 public class PairingAndRateLimiterTests
 {
@@ -221,7 +221,7 @@ public class PairingAndRateLimiterTests
 
 - [ ] **Step 2: Executar os testes para verificar que falham**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --filter PairingAndRateLimiterTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --filter PairingAndRateLimiterTests`
 Expected: FAIL (`PairingPinManager` e `AuthRateLimiter` não definidos).
 
 - [ ] **Step 3: Implementar `PairingPinManager.cs` e `AuthRateLimiter.cs`**
@@ -230,13 +230,13 @@ Usar `RandomNumberGenerator.GetInt32(0, 1_000_000)` para o PIN e `CryptographicO
 
 - [ ] **Step 4: Executar os testes para confirmar que passam**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --filter PairingAndRateLimiterTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --filter PairingAndRateLimiterTests`
 Expected: PASS (4 passed).
 
 - [ ] **Step 5: Commitar**
 
 ```powershell
-git add windows-agent/SecondMonitor.Agent/Session/PairingPinManager.cs windows-agent/SecondMonitor.Agent/Session/AuthRateLimiter.cs tests/SecondMonitor.Agent.Tests/PairingAndRateLimiterTests.cs
+git add windows-agent/DualWeb.Agent/Session/PairingPinManager.cs windows-agent/DualWeb.Agent/Session/AuthRateLimiter.cs tests/DualWeb.Agent.Tests/PairingAndRateLimiterTests.cs
 git commit -m "feat(auth): add one-time pairing PIN manager and IP/global progressive rate limiter"
 ```
 
@@ -245,32 +245,32 @@ git commit -m "feat(auth): add one-time pairing PIN manager and IP/global progre
 ### Task 3: Fila de Candidatos ICE Pré-SDP e Configuração STUN/TURN com Credenciais Efêmeras
 
 **Files:**
-- Create: `windows-agent/SecondMonitor.Agent/Networking/PendingIceCandidateQueue.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Networking/IceServerConfigurationService.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Networking/SignalingMessages.cs`
-- Create: `tests/SecondMonitor.Agent.Tests/PendingIceCandidateQueueTests.cs`
-- Create: `tests/SecondMonitor.Agent.Tests/IceServerConfigurationTests.cs`
+- Create: `windows-agent/DualWeb.Agent/Networking/PendingIceCandidateQueue.cs`
+- Create: `windows-agent/DualWeb.Agent/Networking/IceServerConfigurationService.cs`
+- Create: `windows-agent/DualWeb.Agent/Networking/SignalingMessages.cs`
+- Create: `tests/DualWeb.Agent.Tests/PendingIceCandidateQueueTests.cs`
+- Create: `tests/DualWeb.Agent.Tests/IceServerConfigurationTests.cs`
 
 **Interfaces:**
-- Consumes: `SecondMonitor.Agent.Configuration.AgentOptions`
+- Consumes: `DualWeb.Agent.Configuration.AgentOptions`
 - Produces:
-  - `SecondMonitor.Agent.Networking.IceCandidateDto(string Candidate, string? SdpMid, int? SdpMLineIndex)`
-  - `SecondMonitor.Agent.Networking.PendingIceCandidateQueue`:
+  - `DualWeb.Agent.Networking.IceCandidateDto(string Candidate, string? SdpMid, int? SdpMLineIndex)`
+  - `DualWeb.Agent.Networking.PendingIceCandidateQueue`:
     - `bool IsRemoteDescriptionSet { get; }`
     - `int Count { get; }`
     - `bool EnqueueOrReady(IceCandidateDto candidate, out IceCandidateDto? immediateCandidate)`
     - `IReadOnlyList<IceCandidateDto> MarkRemoteDescriptionSetAndDrain()`
     - `void Reset()`
-  - `SecondMonitor.Agent.Networking.IceServerConfigurationService`:
+  - `DualWeb.Agent.Networking.IceServerConfigurationService`:
     - `IReadOnlyList<IceServerDto> BuildClientIceServers(string sessionId, DateTimeOffset nowUtc)`
 
 - [ ] **Step 1: Escrever os testes falhos em `PendingIceCandidateQueueTests.cs` e `IceServerConfigurationTests.cs` (incluindo o item 2 do Review Focus: retenção FIFO e limite de 64 candidatos)**
 
 ```csharp
-using SecondMonitor.Agent.Networking;
+using DualWeb.Agent.Networking;
 using Xunit;
 
-namespace SecondMonitor.Agent.Tests;
+namespace DualWeb.Agent.Tests;
 
 public class PendingIceCandidateQueueTests
 {
@@ -315,7 +315,7 @@ E em `IceServerConfigurationTests.cs`: testar que quando `TurnSharedSecret` est�
 
 - [ ] **Step 2: Executar os testes para verificar que falham**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --filter "PendingIceCandidateQueueTests|IceServerConfigurationTests"`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --filter "PendingIceCandidateQueueTests|IceServerConfigurationTests"`
 Expected: FAIL.
 
 - [ ] **Step 3: Implementar `SignalingMessages.cs`, `PendingIceCandidateQueue.cs` e `IceServerConfigurationService.cs`**
@@ -324,13 +324,13 @@ Garantir sincronização thread-safe em `PendingIceCandidateQueue` (usando `lock
 
 - [ ] **Step 4: Executar os testes para confirmar que passam**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --filter "PendingIceCandidateQueueTests|IceServerConfigurationTests"`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --filter "PendingIceCandidateQueueTests|IceServerConfigurationTests"`
 Expected: PASS.
 
 - [ ] **Step 5: Commitar**
 
 ```powershell
-git add windows-agent/SecondMonitor.Agent/Networking/ tests/SecondMonitor.Agent.Tests/PendingIceCandidateQueueTests.cs tests/SecondMonitor.Agent.Tests/IceServerConfigurationTests.cs
+git add windows-agent/DualWeb.Agent/Networking/ tests/DualWeb.Agent.Tests/PendingIceCandidateQueueTests.cs tests/DualWeb.Agent.Tests/IceServerConfigurationTests.cs
 git commit -m "feat(networking): add pre-SDP ICE candidate queue and ephemeral TURN credential generator"
 ```
 
@@ -339,16 +339,16 @@ git commit -m "feat(networking): add pre-SDP ICE candidate queue and ephemeral T
 ### Task 4: Máquina de Estados da Sessão, Tolerância a `disconnected` e Exclusão Mútua (`SessionManager`)
 
 **Files:**
-- Create: `windows-agent/SecondMonitor.Agent/Session/SessionState.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Session/SessionContext.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Session/SessionManager.cs`
-- Create: `tests/SecondMonitor.Agent.Tests/SessionStateMachineTests.cs`
+- Create: `windows-agent/DualWeb.Agent/Session/SessionState.cs`
+- Create: `windows-agent/DualWeb.Agent/Session/SessionContext.cs`
+- Create: `windows-agent/DualWeb.Agent/Session/SessionManager.cs`
+- Create: `tests/DualWeb.Agent.Tests/SessionStateMachineTests.cs`
 
 **Interfaces:**
 - Consumes: `PairingPinManager`, `AuthRateLimiter`, `AgentOptions`
 - Produces:
-  - `SecondMonitor.Agent.Session.SessionState` (`Disconnected`, `Authenticating`, `Authorized`, `Negotiating`, `Connected`, `Recovering`, `Revoked`, `Expired`, `Failed`)
-  - `SecondMonitor.Agent.Session.SessionManager`:
+  - `DualWeb.Agent.Session.SessionState` (`Disconnected`, `Authenticating`, `Authorized`, `Negotiating`, `Connected`, `Recovering`, `Revoked`, `Expired`, `Failed`)
+  - `DualWeb.Agent.Session.SessionManager`:
     - `SessionState CurrentState { get; }`
     - `long GenerationId { get; }`
     - `bool IsCaptureAllowed { get; }`
@@ -368,11 +368,11 @@ git commit -m "feat(networking): add pre-SDP ICE candidate queue and ephemeral T
 ```csharp
 using System;
 using System.Threading.Tasks;
-using SecondMonitor.Agent.Configuration;
-using SecondMonitor.Agent.Session;
+using DualWeb.Agent.Configuration;
+using DualWeb.Agent.Session;
 using Xunit;
 
-namespace SecondMonitor.Agent.Tests;
+namespace DualWeb.Agent.Tests;
 
 public class SessionStateMachineTests
 {
@@ -460,7 +460,7 @@ public class SessionStateMachineTests
 
 - [ ] **Step 2: Executar os testes para verificar que falham**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --filter SessionStateMachineTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --filter SessionStateMachineTests`
 Expected: FAIL.
 
 - [ ] **Step 3: Implementar `SessionState.cs`, `SessionContext.cs` e `SessionManager.cs`**
@@ -469,13 +469,13 @@ Garantir que `AuthenticateAsync` invoque `AuthRateLimiter` e, caso `GlobalLimitT
 
 - [ ] **Step 4: Executar os testes para confirmar que passam**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --filter SessionStateMachineTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --filter SessionStateMachineTests`
 Expected: PASS.
 
 - [ ] **Step 5: Commitar**
 
 ```powershell
-git add windows-agent/SecondMonitor.Agent/Session/ tests/SecondMonitor.Agent.Tests/SessionStateMachineTests.cs
+git add windows-agent/DualWeb.Agent/Session/ tests/DualWeb.Agent.Tests/SessionStateMachineTests.cs
 git commit -m "feat(session): implement explicit session state machine, recovery grace period and concurrency lock"
 ```
 
@@ -484,29 +484,29 @@ git commit -m "feat(session): implement explicit session state machine, recovery
 ### Task 5: Subsistema de Captura de Tela Modular (`Capture/`) e Coletor de Métricas por Estágio (`PerformanceMetricsCollector`)
 
 **Files:**
-- Create: `windows-agent/SecondMonitor.Agent/Capture/DisplayInfo.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Capture/RawFrame.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Capture/IScreenCaptureSource.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Capture/GdiScreenCapture.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Capture/DxgiScreenCapture.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Capture/CompositeScreenCaptureFactory.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Session/PerformanceMetricsCollector.cs`
-- Create: `tests/SecondMonitor.Agent.Tests/ScreenCaptureTests.cs`
-- Create: `tests/SecondMonitor.Agent.Tests/MetricsCollectorTests.cs`
+- Create: `windows-agent/DualWeb.Agent/Capture/DisplayInfo.cs`
+- Create: `windows-agent/DualWeb.Agent/Capture/RawFrame.cs`
+- Create: `windows-agent/DualWeb.Agent/Capture/IScreenCaptureSource.cs`
+- Create: `windows-agent/DualWeb.Agent/Capture/GdiScreenCapture.cs`
+- Create: `windows-agent/DualWeb.Agent/Capture/DxgiScreenCapture.cs`
+- Create: `windows-agent/DualWeb.Agent/Capture/CompositeScreenCaptureFactory.cs`
+- Create: `windows-agent/DualWeb.Agent/Session/PerformanceMetricsCollector.cs`
+- Create: `tests/DualWeb.Agent.Tests/ScreenCaptureTests.cs`
+- Create: `tests/DualWeb.Agent.Tests/MetricsCollectorTests.cs`
 
 **Interfaces:**
 - Consumes: `AgentOptions`
 - Produces:
-  - `SecondMonitor.Agent.Capture.DisplayInfo(int Index, string Name, int Width, int Height, int BoundsX, int BoundsY, bool IsPrimary)`
-  - `SecondMonitor.Agent.Capture.RawFrame(byte[] Buffer, int DataLength, int Width, int Height, int Stride, double CaptureDurationMs, long TimestampTicks, IDisposable? Lease)`
-  - `SecondMonitor.Agent.Capture.IScreenCaptureSource`:
+  - `DualWeb.Agent.Capture.DisplayInfo(int Index, string Name, int Width, int Height, int BoundsX, int BoundsY, bool IsPrimary)`
+  - `DualWeb.Agent.Capture.RawFrame(byte[] Buffer, int DataLength, int Width, int Height, int Stride, double CaptureDurationMs, long TimestampTicks, IDisposable? Lease)`
+  - `DualWeb.Agent.Capture.IScreenCaptureSource`:
     - `IReadOnlyList<DisplayInfo> GetAvailableDisplays()`
     - `Task StartAsync(int displayIndex, int targetWidth, int targetHeight, CancellationToken ct)`
     - `ValueTask<RawFrame?> CaptureFrameAsync(CancellationToken ct)`
     - `ValueTask StopAsync()`
-  - `SecondMonitor.Agent.Session.StageMetricsSnapshot`:
+  - `DualWeb.Agent.Session.StageMetricsSnapshot`:
     - `DateTimeOffset TimestampUtc`, `string SessionId`, `int Width`, `int Height`, `double CaptureDurationMs`, `double EncodeDurationMs`, `double EncodedFps`, `double? RttMs`, `double? JitterMs`, `long? PacketsLost`, `double? BitrateKbps`, `long? FramesDecoded`, `double? AvgDecodeTimeMs`, `double? RenderedFps`, `long? FramesDropped`, `double AgentCpuPercent`, `double AgentMemoryMb`
-  - `SecondMonitor.Agent.Session.PerformanceMetricsCollector`:
+  - `DualWeb.Agent.Session.PerformanceMetricsCollector`:
     - `void RecordServerFrame(double captureDurationMs, double encodeDurationMs, int width, int height)`
     - `void UpdateClientStats(ClientMetricsPayload payload)`
     - `Task<StageMetricsSnapshot> EmitSnapshotAsync(string sessionId, CancellationToken ct)`
@@ -523,7 +523,7 @@ Testar em `MetricsCollectorTests`:
 
 - [ ] **Step 2: Executar os testes para verificar que falham**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --filter "ScreenCaptureTests|MetricsCollectorTests"`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --filter "ScreenCaptureTests|MetricsCollectorTests"`
 Expected: FAIL.
 
 - [ ] **Step 3: Implementar os módulos de `Capture/` e `PerformanceMetricsCollector.cs`**
@@ -532,13 +532,13 @@ Usar Win32 `EnumDisplayMonitors` / `GetMonitorInfo` + `BitBlt` / `StretchBlt` (G
 
 - [ ] **Step 4: Executar os testes para confirmar que passam**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --filter "ScreenCaptureTests|MetricsCollectorTests"`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --filter "ScreenCaptureTests|MetricsCollectorTests"`
 Expected: PASS.
 
 - [ ] **Step 5: Commitar**
 
 ```powershell
-git add windows-agent/SecondMonitor.Agent/Capture/ windows-agent/SecondMonitor.Agent/Session/PerformanceMetricsCollector.cs tests/SecondMonitor.Agent.Tests/ScreenCaptureTests.cs tests/SecondMonitor.Agent.Tests/MetricsCollectorTests.cs
+git add windows-agent/DualWeb.Agent/Capture/ windows-agent/DualWeb.Agent/Session/PerformanceMetricsCollector.cs tests/DualWeb.Agent.Tests/ScreenCaptureTests.cs tests/DualWeb.Agent.Tests/MetricsCollectorTests.cs
 git commit -m "feat(capture,metrics): add Windows screen capture with ArrayPool and staged JSONL metrics collector"
 ```
 
@@ -547,24 +547,24 @@ git commit -m "feat(capture,metrics): add Windows screen capture with ArrayPool 
 ### Task 6: Sessão de Vídeo WebRTC (`SIPSorcery`) e Servidor de Sinalização WebSocket (`SignalingWebSocketHandler` + `Program.cs`)
 
 **Files:**
-- Create: `windows-agent/SecondMonitor.Agent/Networking/IVideoStreamSession.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Networking/SipsorceryVideoStreamSession.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Networking/SignalingWebSocketHandler.cs`
-- Create: `windows-agent/SecondMonitor.Agent/Program.cs`
-- Create: `windows-agent/SecondMonitor.Agent/appsettings.json`
-- Create: `tests/SecondMonitor.Agent.Tests/SignalingProtocolValidationTests.cs`
+- Create: `windows-agent/DualWeb.Agent/Networking/IVideoStreamSession.cs`
+- Create: `windows-agent/DualWeb.Agent/Networking/SipsorceryVideoStreamSession.cs`
+- Create: `windows-agent/DualWeb.Agent/Networking/SignalingWebSocketHandler.cs`
+- Create: `windows-agent/DualWeb.Agent/Program.cs`
+- Create: `windows-agent/DualWeb.Agent/appsettings.json`
+- Create: `tests/DualWeb.Agent.Tests/SignalingProtocolValidationTests.cs`
 
 **Interfaces:**
 - Consumes: `SessionManager`, `PendingIceCandidateQueue`, `IceServerConfigurationService`, `IScreenCaptureSource`, `PerformanceMetricsCollector`, `AgentOptions`
 - Produces:
-  - `SecondMonitor.Agent.Networking.IVideoStreamSession`:
+  - `DualWeb.Agent.Networking.IVideoStreamSession`:
     - `event Action<IceCandidateDto>? OnLocalIceCandidate`
     - `event Action<string>? OnConnectionStateChanged`
     - `Task<string> InitializeAndCreateOfferAsync(int displayIndex, int width, int height, int fps, IReadOnlyList<IceServerDto> iceServers, string iceTransportPolicy, CancellationToken ct)`
     - `Task ApplyRemoteAnswerAsync(string sdpAnswer, CancellationToken ct)`
     - `Task AddRemoteIceCandidateAsync(IceCandidateDto candidate, CancellationToken ct)`
     - `IAsyncDisposable` (para parar captura e fechar `RTCPeerConnection` imediatamente)
-  - `SecondMonitor.Agent.Networking.SignalingWebSocketHandler`:
+  - `DualWeb.Agent.Networking.SignalingWebSocketHandler`:
     - `bool IsOriginAllowed(string? originHeader, string hostHeader)`
     - `Task<SignalingResponseEnvelope> ProcessMessageAsync(string clientIp, string rawJson, CancellationToken ct)`
 
@@ -575,12 +575,12 @@ using System;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using SecondMonitor.Agent.Configuration;
-using SecondMonitor.Agent.Networking;
-using SecondMonitor.Agent.Session;
+using DualWeb.Agent.Configuration;
+using DualWeb.Agent.Networking;
+using DualWeb.Agent.Session;
 using Xunit;
 
-namespace SecondMonitor.Agent.Tests;
+namespace DualWeb.Agent.Tests;
 
 public class SignalingProtocolValidationTests
 {
@@ -654,7 +654,7 @@ public class SignalingProtocolValidationTests
 
 - [ ] **Step 2: Executar os testes para verificar que falham**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --filter SignalingProtocolValidationTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --filter SignalingProtocolValidationTests`
 Expected: FAIL.
 
 - [ ] **Step 3: Adicionar pacotes NuGet (`SIPSorcery`, `SIPSorceryMedia.Encoders`) e implementar `SipsorceryVideoStreamSession.cs`, `SignalingWebSocketHandler.cs` e `Program.cs`**
@@ -667,13 +667,13 @@ Em `Program.cs`:
 
 - [ ] **Step 4: Executar os testes para confirmar que passam**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj`
 Expected: PASS.
 
 - [ ] **Step 5: Commitar**
 
 ```powershell
-git add windows-agent/ tests/SecondMonitor.Agent.Tests/SignalingProtocolValidationTests.cs
+git add windows-agent/ tests/DualWeb.Agent.Tests/SignalingProtocolValidationTests.cs
 git commit -m "feat(webrtc,signaling): implement SIPSorcery offerer session and authenticated WebSocket signaling"
 ```
 
@@ -737,7 +737,7 @@ git commit -m "feat(web-client): add Chromebook web client, ICE queue, staged me
 ### Task 8: Bateria de Validação dos 7 Testes de Aceitação do M1 e Documentação de Execução (`README.md`)
 
 **Files:**
-- Create: `tests/SecondMonitor.Agent.Tests/M1AcceptanceIntegrationTests.cs`
+- Create: `tests/DualWeb.Agent.Tests/M1AcceptanceIntegrationTests.cs`
 - Create: `README.md`
 
 **Interfaces:**
@@ -759,7 +759,7 @@ Cobrir:
 
 Run:
 ```powershell
-dotnet test SecondMonitor.sln --logger "console;verbosity=detailed"
+dotnet test DualWeb.sln --logger "console;verbosity=detailed"
 node --test web-client/tests/client-unit.test.mjs
 ```
 Expected: PASS em 100% dos testes unitários e de integração.
@@ -771,6 +771,6 @@ Documentar com precisão técnica todos os comandos, configurações de `appsett
 - [ ] **Step 4: Commitar versão final do M1**
 
 ```powershell
-git add tests/SecondMonitor.Agent.Tests/M1AcceptanceIntegrationTests.cs README.md
+git add tests/DualWeb.Agent.Tests/M1AcceptanceIntegrationTests.cs README.md
 git commit -m "test(m1): add end-to-end M1 acceptance tests and complete project documentation"
 ```

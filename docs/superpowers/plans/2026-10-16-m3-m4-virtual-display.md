@@ -30,43 +30,43 @@
 ### Task 1: Modelos, Adaptadores de Driver IDD (`ParsecVdd`, `CustomIddPipe`, `Composite`) e Configurador de Topologia (`Win32DisplayTopologyConfigurator`)
 
 **Files:**
-- Create: `windows-agent/SecondMonitor.Agent/VirtualDisplay/VirtualDisplayModels.cs`
-- Create: `windows-agent/SecondMonitor.Agent/VirtualDisplay/IVirtualDisplayDriverAdapter.cs`
-- Create: `windows-agent/SecondMonitor.Agent/VirtualDisplay/IDisplayTopologyConfigurator.cs`
-- Create: `windows-agent/SecondMonitor.Agent/VirtualDisplay/ParsecVddDriverAdapter.cs`
-- Create: `windows-agent/SecondMonitor.Agent/VirtualDisplay/CustomIddPipeDriverAdapter.cs`
-- Create: `windows-agent/SecondMonitor.Agent/VirtualDisplay/CompositeVirtualDisplayAdapter.cs`
-- Create: `windows-agent/SecondMonitor.Agent/VirtualDisplay/Win32DisplayTopologyConfigurator.cs`
-- Create: `tests/SecondMonitor.Agent.Tests/VirtualDisplayAdapterAndTopologyTests.cs`
+- Create: `windows-agent/DualWeb.Agent/VirtualDisplay/VirtualDisplayModels.cs`
+- Create: `windows-agent/DualWeb.Agent/VirtualDisplay/IVirtualDisplayDriverAdapter.cs`
+- Create: `windows-agent/DualWeb.Agent/VirtualDisplay/IDisplayTopologyConfigurator.cs`
+- Create: `windows-agent/DualWeb.Agent/VirtualDisplay/ParsecVddDriverAdapter.cs`
+- Create: `windows-agent/DualWeb.Agent/VirtualDisplay/CustomIddPipeDriverAdapter.cs`
+- Create: `windows-agent/DualWeb.Agent/VirtualDisplay/CompositeVirtualDisplayAdapter.cs`
+- Create: `windows-agent/DualWeb.Agent/VirtualDisplay/Win32DisplayTopologyConfigurator.cs`
+- Create: `tests/DualWeb.Agent.Tests/VirtualDisplayAdapterAndTopologyTests.cs`
 
 **Interfaces:**
-- Consumes: `SecondMonitor.Agent.Capture.DisplayInfo`, `SecondMonitor.Agent.Capture.IScreenCaptureSource`
+- Consumes: `DualWeb.Agent.Capture.DisplayInfo`, `DualWeb.Agent.Capture.IScreenCaptureSource`
 - Produces:
-  - `SecondMonitor.Agent.VirtualDisplay.VirtualDisplayPlacement` (`Right`, `Left`)
-  - `SecondMonitor.Agent.VirtualDisplay.VirtualDisplayDriverStatus(bool IsAvailable, string DriverName, string Details)`
-  - `SecondMonitor.Agent.VirtualDisplay.VirtualDisplaySessionRequest(bool UseVirtualDisplay, int FallbackDisplayIndex, int Width, int Height, int RefreshRateHz, VirtualDisplayPlacement Placement)`
-  - `SecondMonitor.Agent.VirtualDisplay.VirtualDisplayActivationResult(bool IsVirtualDisplayActive, int TargetDisplayIndex, string DriverName, string StatusMessage, DisplayInfo? VirtualDisplayInfo)`
-  - `SecondMonitor.Agent.VirtualDisplay.IVirtualDisplayDriverAdapter` (`DriverName`, `Probe()`, `PlugMonitorAsync(ct)`, `UnplugMonitorAsync(slotIndex, ct)`, `PingWatchdogAsync(slotIndex, ct)`)
-  - `SecondMonitor.Agent.VirtualDisplay.IDisplayTopologyConfigurator` (`ConfigureAndLocateVirtualDisplayAsync(previousDisplays, width, height, refreshRateHz, placement, ct)`)
+  - `DualWeb.Agent.VirtualDisplay.VirtualDisplayPlacement` (`Right`, `Left`)
+  - `DualWeb.Agent.VirtualDisplay.VirtualDisplayDriverStatus(bool IsAvailable, string DriverName, string Details)`
+  - `DualWeb.Agent.VirtualDisplay.VirtualDisplaySessionRequest(bool UseVirtualDisplay, int FallbackDisplayIndex, int Width, int Height, int RefreshRateHz, VirtualDisplayPlacement Placement)`
+  - `DualWeb.Agent.VirtualDisplay.VirtualDisplayActivationResult(bool IsVirtualDisplayActive, int TargetDisplayIndex, string DriverName, string StatusMessage, DisplayInfo? VirtualDisplayInfo)`
+  - `DualWeb.Agent.VirtualDisplay.IVirtualDisplayDriverAdapter` (`DriverName`, `Probe()`, `PlugMonitorAsync(ct)`, `UnplugMonitorAsync(slotIndex, ct)`, `PingWatchdogAsync(slotIndex, ct)`)
+  - `DualWeb.Agent.VirtualDisplay.IDisplayTopologyConfigurator` (`ConfigureAndLocateVirtualDisplayAsync(previousDisplays, width, height, refreshRateHz, placement, ct)`)
 
 - [ ] **Step 1: Escrever os testes falhos em `VirtualDisplayAdapterAndTopologyTests.cs` (incluindo item 4 do Review Focus)**
 
 - [ ] **Step 2: Executar `dotnet test` para verificar a falha (RED)**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --no-restore --filter VirtualDisplayAdapterAndTopologyTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --no-restore --filter VirtualDisplayAdapterAndTopologyTests`
 Expected: FAIL.
 
 - [ ] **Step 3: Implementar `VirtualDisplayModels.cs`, `IVirtualDisplayDriverAdapter.cs`, `IDisplayTopologyConfigurator.cs`, `ParsecVddDriverAdapter.cs`, `CustomIddPipeDriverAdapter.cs`, `CompositeVirtualDisplayAdapter.cs` e `Win32DisplayTopologyConfigurator.cs`**
 
 - [ ] **Step 4: Executar `dotnet test` para verificar aprovação (GREEN)**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --no-restore --filter VirtualDisplayAdapterAndTopologyTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --no-restore --filter VirtualDisplayAdapterAndTopologyTests`
 Expected: PASS.
 
 - [ ] **Step 5: Commitar**
 
 ```powershell
-git add windows-agent/SecondMonitor.Agent/VirtualDisplay/ tests/SecondMonitor.Agent.Tests/VirtualDisplayAdapterAndTopologyTests.cs
+git add windows-agent/DualWeb.Agent/VirtualDisplay/ tests/DualWeb.Agent.Tests/VirtualDisplayAdapterAndTopologyTests.cs
 git commit -m "feat(virtual-display): add IDD driver adapters and Win32 extended display topology configurator"
 ```
 
@@ -75,16 +75,16 @@ git commit -m "feat(virtual-display): add IDD driver adapters and Win32 extended
 ### Task 2: Orquestrador de Ciclo de Vida Efêmero (`VirtualDisplayLifecycleManager`) + Comando de Console `[V]`
 
 **Files:**
-- Modify: `windows-agent/SecondMonitor.Agent/Configuration/AgentOptions.cs`
-- Create: `windows-agent/SecondMonitor.Agent/VirtualDisplay/IVirtualDisplayController.cs`
-- Create: `windows-agent/SecondMonitor.Agent/VirtualDisplay/VirtualDisplayLifecycleManager.cs`
-- Modify: `windows-agent/SecondMonitor.Agent/Session/AgentConsoleCommandProcessor.cs`
-- Create: `tests/SecondMonitor.Agent.Tests/VirtualDisplayLifecycleTests.cs`
+- Modify: `windows-agent/DualWeb.Agent/Configuration/AgentOptions.cs`
+- Create: `windows-agent/DualWeb.Agent/VirtualDisplay/IVirtualDisplayController.cs`
+- Create: `windows-agent/DualWeb.Agent/VirtualDisplay/VirtualDisplayLifecycleManager.cs`
+- Modify: `windows-agent/DualWeb.Agent/Session/AgentConsoleCommandProcessor.cs`
+- Create: `tests/DualWeb.Agent.Tests/VirtualDisplayLifecycleTests.cs`
 
 **Interfaces:**
 - Consumes: `SessionManager`, `IScreenCaptureSource`, `IVirtualDisplayDriverAdapter`, `IDisplayTopologyConfigurator`, `AgentOptions`
 - Produces:
-  - `SecondMonitor.Agent.VirtualDisplay.IVirtualDisplayController`:
+  - `DualWeb.Agent.VirtualDisplay.IVirtualDisplayController`:
     - `bool IsVirtualDisplayActive { get; }`
     - `int? ActiveVirtualDisplayIndex { get; }`
     - `VirtualDisplayDriverStatus GetDriverStatus()`
@@ -96,20 +96,20 @@ git commit -m "feat(virtual-display): add IDD driver adapters and Win32 extended
 
 - [ ] **Step 2: Executar `dotnet test` para verificar a falha (RED)**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --no-restore --filter VirtualDisplayLifecycleTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --no-restore --filter VirtualDisplayLifecycleTests`
 Expected: FAIL.
 
 - [ ] **Step 3: Implementar `IVirtualDisplayController.cs`, `VirtualDisplayLifecycleManager.cs`, atualizar `AgentOptions.cs` e `AgentConsoleCommandProcessor.cs` (`[V]` diagnóstico/liberação de monitor virtual)**
 
 - [ ] **Step 4: Executar `dotnet test` para verificar aprovação (GREEN)**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --no-restore --filter VirtualDisplayLifecycleTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --no-restore --filter VirtualDisplayLifecycleTests`
 Expected: PASS.
 
 - [ ] **Step 5: Commitar**
 
 ```powershell
-git add windows-agent/SecondMonitor.Agent/ tests/SecondMonitor.Agent.Tests/VirtualDisplayLifecycleTests.cs
+git add windows-agent/DualWeb.Agent/ tests/DualWeb.Agent.Tests/VirtualDisplayLifecycleTests.cs
 git commit -m "feat(virtual-display): implement ephemeral VirtualDisplayLifecycleManager with anti-orphan hooks and safe fallback"
 ```
 
@@ -118,12 +118,12 @@ git commit -m "feat(virtual-display): implement ephemeral VirtualDisplayLifecycl
 ### Task 3: Integração com Sinalização (`SignalingWebSocketHandler`), `Program.cs` e Artefatos do Driver IDD (`virtual-display/`)
 
 **Files:**
-- Modify: `windows-agent/SecondMonitor.Agent/Networking/SignalingWebSocketHandler.cs`
-- Modify: `windows-agent/SecondMonitor.Agent/Program.cs`
+- Modify: `windows-agent/DualWeb.Agent/Networking/SignalingWebSocketHandler.cs`
+- Modify: `windows-agent/DualWeb.Agent/Program.cs`
 - Create: `virtual-display/driver/Driver.h`
 - Create: `virtual-display/driver/Driver.cpp`
 - Create: `virtual-display/scripts/install-virtual-display.ps1`
-- Modify: `tests/SecondMonitor.Agent.Tests/SignalingProtocolValidationTests.cs`
+- Modify: `tests/DualWeb.Agent.Tests/SignalingProtocolValidationTests.cs`
 
 **Interfaces:**
 - Consumes: `IVirtualDisplayController`
@@ -135,20 +135,20 @@ git commit -m "feat(virtual-display): implement ephemeral VirtualDisplayLifecycl
 
 - [ ] **Step 2: Executar `dotnet test` para verificar a falha (RED)**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --no-restore --filter SignalingProtocolValidationTests`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --no-restore --filter SignalingProtocolValidationTests`
 Expected: FAIL.
 
 - [ ] **Step 3: Atualizar `SignalingWebSocketHandler.cs`, `Program.cs` e criar `virtual-display/driver/Driver.h`, `virtual-display/driver/Driver.cpp` e `virtual-display/scripts/install-virtual-display.ps1`**
 
 - [ ] **Step 4: Executar `dotnet test` para verificar aprovação (GREEN)**
 
-Run: `dotnet test tests/SecondMonitor.Agent.Tests/SecondMonitor.Agent.Tests.csproj --no-restore`
+Run: `dotnet test tests/DualWeb.Agent.Tests/DualWeb.Agent.Tests.csproj --no-restore`
 Expected: PASS.
 
 - [ ] **Step 5: Commitar**
 
 ```powershell
-git add windows-agent/SecondMonitor.Agent/ virtual-display/ tests/SecondMonitor.Agent.Tests/SignalingProtocolValidationTests.cs
+git add windows-agent/DualWeb.Agent/ virtual-display/ tests/DualWeb.Agent.Tests/SignalingProtocolValidationTests.cs
 git commit -m "feat(m3-m4): integrate virtual display into signaling, capture, input and add reference IDD driver"
 ```
 
@@ -160,7 +160,7 @@ git commit -m "feat(m3-m4): integrate virtual display into signaling, capture, i
 - Modify: `web-client/public/index.html`
 - Modify: `web-client/src/app.js`
 - Modify: `web-client/tests/client-unit.test.mjs`
-- Modify: `tests/SecondMonitor.Agent.Tests/M1AcceptanceIntegrationTests.cs`
+- Modify: `tests/DualWeb.Agent.Tests/M1AcceptanceIntegrationTests.cs`
 - Modify: `README.md`
 
 **Interfaces:**
@@ -169,20 +169,20 @@ git commit -m "feat(m3-m4): integrate virtual display into signaling, capture, i
   - Opção `"➕ Criar Monitor Virtual Estendido"` e seletor de posição (`Direita` / `Esquerda`) na UI do Chromebook (`index.html` / `app.js`).
   - Teste de integração ponta a ponta validando a criação do monitor virtual estendido à direita (`BoundsX = 1920`), captura e clique do mouse mapeados para a tela virtual (`DisplayIndex = 1`) e remoção automática ao encerrar a sessão.
 
-- [ ] **Step 1: Adicionar testes falhos em `web-client/tests/client-unit.test.mjs` e `tests/SecondMonitor.Agent.Tests/M1AcceptanceIntegrationTests.cs`**
+- [ ] **Step 1: Adicionar testes falhos em `web-client/tests/client-unit.test.mjs` e `tests/DualWeb.Agent.Tests/M1AcceptanceIntegrationTests.cs`**
 
 - [ ] **Step 2: Executar testes para verificar a falha (RED)**
 
-Run: `dotnet test SecondMonitor.sln --no-restore`
+Run: `dotnet test DualWeb.sln --no-restore`
 Expected: FAIL.
 
-- [ ] **Step 3: Atualizar `web-client/public/index.html`, `web-client/src/app.js`, `tests/SecondMonitor.Agent.Tests/M1AcceptanceIntegrationTests.cs` e `README.md`**
+- [ ] **Step 3: Atualizar `web-client/public/index.html`, `web-client/src/app.js`, `tests/DualWeb.Agent.Tests/M1AcceptanceIntegrationTests.cs` e `README.md`**
 
 - [ ] **Step 4: Executar suíte completa (.NET + Node.js) para verificar aprovação (GREEN)**
 
 Run:
 ```powershell
-dotnet test SecondMonitor.sln --no-restore
+dotnet test DualWeb.sln --no-restore
 node --test web-client/tests/client-unit.test.mjs
 ```
 Expected: PASS em 100% dos testes.

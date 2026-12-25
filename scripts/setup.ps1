@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Configuração guiada e instalação inicial do SecondMonitor.Agent no Windows 11.
+    Configuração guiada e instalação inicial do DualWeb.Agent no Windows 11.
 .DESCRIPTION
     Configura regra de firewall na porta 5000, habilita inicialização automática,
     instala driver de monitor virtual estendido e cria atalho na Área de Trabalho.
@@ -17,7 +17,7 @@ param(
 $ErrorActionPreference = "Continue"
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host " Configuração Inicial do SecondMonitor.Agent" -ForegroundColor Cyan
+Write-Host " Configuração Inicial do DualWeb.Agent" -ForegroundColor Cyan
 Write-Host " Segundo Monitor Virtual via Navegador para Chromebook" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
@@ -25,10 +25,10 @@ $currentPrincipal = [Security.Principal.WindowsPrincipal][Security.Principal.Win
 $isAdmin = $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 $baseDir = $PSScriptRoot
-$exePath = Join-Path $baseDir "SecondMonitor.Agent.exe"
+$exePath = Join-Path $baseDir "DualWeb.Agent.exe"
 if (-not (Test-Path $exePath)) {
     # Procura na pasta de compilação ou na pasta pai
-    $devExe = Join-Path $baseDir "..\windows-agent\SecondMonitor.Agent\bin\Debug\net8.0-windows\SecondMonitor.Agent.exe"
+    $devExe = Join-Path $baseDir "..\windows-agent\DualWeb.Agent\bin\Debug\net8.0-windows\DualWeb.Agent.exe"
     if (Test-Path $devExe) {
         $exePath = (Resolve-Path $devExe).Path
     }
@@ -37,17 +37,17 @@ if (-not (Test-Path $exePath)) {
 # 1. Regra de Firewall do Windows
 if ($ConfigureFirewall) {
     Write-Host "`n[1/4] Verificando Regra de Firewall do Windows..." -ForegroundColor Yellow
-    $ruleCheck = netsh advfirewall firewall show rule name="SecondMonitorAgent" 2>&1
-    if ($ruleCheck -match "SecondMonitorAgent") {
-        Write-Host " -> Regra de firewall 'SecondMonitorAgent' já está configurada." -ForegroundColor Green
+    $ruleCheck = netsh advfirewall firewall show rule name="DualWebAgent" 2>&1
+    if ($ruleCheck -match "DualWebAgent") {
+        Write-Host " -> Regra de firewall 'DualWebAgent' já está configurada." -ForegroundColor Green
     } else {
         if ($isAdmin) {
             Write-Host " -> Adicionando regra de entrada para porta TCP $Port..." -ForegroundColor Cyan
-            netsh advfirewall firewall add rule name="SecondMonitorAgent" dir=in action=allow protocol=TCP localport=$Port | Out-Null
+            netsh advfirewall firewall add rule name="DualWebAgent" dir=in action=allow protocol=TCP localport=$Port | Out-Null
             Write-Host " -> Regra de firewall adicionada com sucesso!" -ForegroundColor Green
         } else {
             Write-Host " -> AVISO: É necessário executar como Administrador para adicionar a regra de Firewall." -ForegroundColor Yellow
-            Write-Host "    Comando manual: netsh advfirewall firewall add rule name=`"SecondMonitorAgent`" dir=in action=allow protocol=TCP localport=$Port" -ForegroundColor DarkGray
+            Write-Host "    Comando manual: netsh advfirewall firewall add rule name=`"DualWebAgent`" dir=in action=allow protocol=TCP localport=$Port" -ForegroundColor DarkGray
         }
     }
 }
@@ -87,12 +87,12 @@ Write-Host "`n[4/4] Criando Atalho na Área de Trabalho..." -ForegroundColor Yel
 if (Test-Path $exePath) {
     try {
         $desktopPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::Desktop)
-        $shortcutPath = Join-Path $desktopPath "Second Monitor Agent.lnk"
+        $shortcutPath = Join-Path $desktopPath "DualWeb Agent.lnk"
         $wshShell = New-Object -ComObject WScript.Shell
         $shortcut = $wshShell.CreateShortcut($shortcutPath)
         $shortcut.TargetPath = $exePath
         $shortcut.WorkingDirectory = [System.IO.Path]::GetDirectoryName($exePath)
-        $shortcut.Description = "Iniciar Second Monitor Agent"
+        $shortcut.Description = "Iniciar DualWeb Agent"
         $shortcut.Save()
         Write-Host " -> Atalho criado com sucesso em: $shortcutPath" -ForegroundColor Green
     } catch {

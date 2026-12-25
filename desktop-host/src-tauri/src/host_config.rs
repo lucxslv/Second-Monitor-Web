@@ -1,4 +1,4 @@
-//! Config persistida do host (painel) em `%APPDATA%\SecondMonitorHost\config.json`.
+//! Config persistida do host (painel) em `%APPDATA%\DualWebHost\config.json`.
 //!
 //! Hoje guarda as credenciais do Cloudflare Realtime TURN — sem TURN, a midia
 //! WebRTC (UDP ponto-a-ponto) nao atravessa NATs cruzados e o acesso pela
@@ -22,20 +22,29 @@ pub struct HostConfig {
     pub cf_turn_api_token: String,
 }
 
-fn config_path() -> Result<PathBuf, String> {
-    let base = std::env::var_os("APPDATA")
+fn appdata() -> Result<PathBuf, String> {
+    std::env::var_os("APPDATA")
         .map(PathBuf::from)
-        .ok_or_else(|| "APPDATA nao disponivel".to_string())?;
-    let dir = base.join("SecondMonitorHost");
+        .ok_or_else(|| "APPDATA nao disponivel".to_string())
+}
+
+/// Config de quando o app se chamava SecondMonitor (ate a 1.0.11). So leitura:
+/// vale enquanto o usuario nao salvar nada com o nome novo.
+fn legacy_config_path() -> Result<PathBuf, String> {
+    Ok(appdata()?.join("SecondMonitorHost").join("config.json"))
+}
+
+fn config_path() -> Result<PathBuf, String> {
+    let dir = appdata()?.join("DualWebHost");
     std::fs::create_dir_all(&dir).map_err(|e| format!("falha ao criar {dir:?}: {e}"))?;
     Ok(dir.join("config.json"))
 }
 
 /// Le a config do disco; ausencia ou JSON invalido = config default (sem TURN).
 pub fn load() -> HostConfig {
-    config_path()
-        .ok()
-        .and_then(|path| std::fs::read_to_string(path).ok())
+    let ler = |path: Result<PathBuf, String>| std::fs::read_to_string(path.ok()?).ok();
+    ler(config_path())
+        .or_else(|| ler(legacy_config_path()))
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
 }
